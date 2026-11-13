@@ -1,6 +1,7 @@
 name: Android
 on:
   push:
+    tags: ['v*-debug']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -16,7 +17,11 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Android SDK
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3; source reviewed
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
       - name: Test, lint, and build
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
@@ -30,3 +35,36 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/reports/lint-results-debug.html
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DandelionReader-debug
+          path: apk
+      - name: Publish debug release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          mkdir release
+          cp apk/app-debug.apk release/DandelionReader-debug.apk
+          git archive --format=zip --prefix=DandelionReader/ --output=release/DandelionReader-source.zip "$SOURCE_SHA"
+          cat > release-notes.md <<'NOTES'
+          Native Calibre-Web PDF library with continuous and book-style reading, precise two-finger zoom, offline downloads, and persistent local reading progress. Includes original SVG branding and adaptive/themed icons.
+
+          Verification: 46 local tests and seven device checks, including offline restoration after an actual host force-stop. Debug and optimized release builds pass; lint has no errors. See `docs/testing.md` for the complete record and screenshots.
+
+          The private live server and physical Galaxy S24+ were unavailable for verification. Password-protected PDFs require an unprotected copy. This APK uses a debug signing key; sign updates with the same key to retain local data.
+          NOTES
+          cd release
+          sha256sum DandelionReader-debug.apk DandelionReader-source.zip > SHA256SUMS
+          gh release create "$RELEASE_TAG" --target "$SOURCE_SHA" --prerelease \
+            --title 'Dandelion Reader 1.0.0 — debug APK' --notes-file ../release-notes.md \
+            DandelionReader-debug.apk DandelionReader-source.zip SHA256SUMS
