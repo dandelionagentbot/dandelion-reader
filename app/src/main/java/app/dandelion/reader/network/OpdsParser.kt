@@ -1,0 +1,132 @@
+package app.dandelion.reader.network
+
+import app.dandelion.reader.data.BookEntity
+import app.dandelion.reader.data.normalizeSearch
+import app.dandelion.reader.data.stableHash
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+
+data class CatalogLink(val href: String, val rel: String, val type: String, val title: String = "", val length: Long = 0)
+data class CatalogFeed(val books: List<BookEntity>, val navigation: List<CatalogLink>, val next: String?, val search: CatalogLink?)
+
+/** OPDS 1.x/Atom, including Calibre-Web's XHTML metadata and relative proxy-prefixed links. */
+class OpdsParser {
+    private data class Node(val name: String, val attributes: Map<String, String>, val children: List<Node>, val text: String, val base: String) {
+        fun attr(name: String) = attributes[name].orEmpty()
+        fun child(name: String) = children.firstOrNull { it.name == name }
+        fun value(name: String) = child(name)?.text.orEmpty().trim()
+    }
+
+    fun parse(xml: String, source: String, libraryKey: String, generation: Long = 0): CatalogFeed {
+        val root = root(xml, source)
+        if (root.name != "feed" || root.attributes["namespace"] != "http://www.w3.org/2005/Atom")
+            throw CatalogException("This address did not return an OPDS catalog.")
+        val links = root.children.filter { it.name == "link" }.mapNotNull(::link)
+        val books = ArrayList<BookEntity>()
+        val navigation = ArrayList<CatalogLink>()
+        root.children.filter { it.name == "entry" }.forEach { entry ->
+            val entryLinks = entry.children.filter { it.name == "link" }.mapNotNull(::link)
+            val acquisitions = entryLinks.filter { it.rel.startsWith("http://opds-spec.org/acquisition") || it.rel.startsWith("https://opds-spec.org/acquisition") }
+            val remoteId = entry.value("id")
+            val cover = entryLinks.firstOrNull { it.rel.endsWith("/image") }
+                ?: entryLinks.firstOrNull { it.rel.endsWith("/image/thumbnail") }
+            if (acquisitions.isNotEmpty() || remoteId.startsWith("urn:uuid:")) {
+                val title = entry.value("title").ifBlank { "Untitled" }
+                val authors = entry.children.filter { it.name == "author" }.map { it.value("name") }.filter(String::isNotBlank)
+                val tags = entry.children.filter { it.name == "category" }.map { it.attr("label").ifBlank { it.attr("term") } }.filter(String::isNotBlank).distinct()
+                val description = plainText(entry.value("content").ifBlank { entry.value("summary") })
+                val meta = entry.children.filter { it.name == "meta" }
+                val series = meta.firstOrNull { it.attr("name") == "calibre:series" }?.attr("content")
+                    ?: entry.child("series")?.let { it.attr("name").ifBlank { it.text.trim() } }
+                    ?: meta.firstOrNull { it.attr("property") == "belongs-to-collection" }?.text?.trim()
+                    ?: Regex("(?im)^\\s*SERIES:\\s*(.+)$").find(description)?.groupValues?.get(1).orEmpty()
+                val pdf = acquisitions.firstOrNull { it.type.substringBefore(';').trim().lowercase() in setOf("application/pdf", "application/x-pdf") }
+                    ?: acquisitions.firstOrNull { it.title.equals("PDF", true) && it.type.substringBefore(';') in listOf("application/octet-stream", "") }
+                val id = remoteId.ifBlank { acquisitions.firstOrNull()?.href ?: cover?.href.orEmpty() }
+                if (id.isNotBlank()) books += BookEntity(
+                    id = stableHash("$libraryKey|$id"), libraryKey = libraryKey, remoteId = id,
+                    title = title, authors = authors, description = description, tags = tags, series = series,
+                    coverUrl = cover?.href, pdfUrl = pdf?.href, pdfBytes = pdf?.length ?: 0,
+                    revision = entry.value("updated"), seenAt = generation,
+                    searchText = normalizeSearch(listOf(title, authors.joinToString(" "), tags.joinToString(" "), series, description).joinToString(" ")),
+                )
+            } else {
+                navigation += entryLinks.filter { it.type.contains("atom+xml") && it.rel !in setOf("alternate", "search", "up", "start", "self") }
+            }
+        }
+        val search = links.firstOrNull { it.rel == "search" && it.type.contains("atom+xml") && it.href.contains("searchTerms", true) }
+            ?: links.firstOrNull { it.rel == "search" }
+        return CatalogFeed(books, navigation.distinctBy { it.href }, links.firstOrNull { it.rel == "next" }?.href, search)
+    }
+
+    fun searchDescription(xml: String, source: String): String? {
+        val root = root(xml, source)
+        if (root.name != "OpenSearchDescription") return null
+        return root.children.firstOrNull { it.name == "Url" && it.attr("type").contains("atom+xml") }
+            ?.let { resolve(it.base, it.attr("template")) }
+    }
+
+    private fun link(node: Node): CatalogLink? {
+        val href = resolve(node.base, node.attr("href")) ?: return null
+        return CatalogLink(href, node.attr("rel"), node.attr("type"), node.attr("title"), node.attr("length").toLongOrNull()?.coerceAtLeast(0) ?: 0)
+    }
+
+    private fun root(xml: String, source: String): Node {
+        if (Regex("<!\\s*(DOCTYPE|ENTITY)", RegexOption.IGNORE_CASE).containsMatchIn(xml))
+            throw CatalogException("The catalog contains an unsafe XML declaration.")
+        try {
+            val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
+            // Android KXml always reports DOCDECL processing on; desktop KXml may reject the flag.
+            // The declaration rejection above is the security boundary on every runtime.
+            runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+            parser.setInput(StringReader(xml))
+            while (parser.eventType != XmlPullParser.START_TAG && parser.eventType != XmlPullParser.END_DOCUMENT) parser.next()
+            var nodes = 0
+            fun read(base: String, depth: Int): Node {
+                if (depth > 48 || ++nodes > 200_000) throw CatalogException("The catalog is too complex.")
+                val name = parser.name
+                val attrs = mutableMapOf("namespace" to parser.namespace.orEmpty())
+                for (i in 0 until parser.attributeCount) attrs[parser.getAttributeName(i)] = parser.getAttributeValue(i)
+                val inherited = attrs["base"]?.let { resolve(base, it) } ?: base
+                val children = ArrayList<Node>()
+                val text = StringBuilder()
+                while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                    when (parser.eventType) {
+                        XmlPullParser.START_TAG -> {
+                            val child = read(inherited, depth + 1)
+                            children += child
+                            if (child.name in setOf("br", "p", "div")) text.append('\n')
+                            text.append(child.text)
+                            if (child.name in setOf("p", "div")) text.append('\n')
+                        }
+                        XmlPullParser.TEXT, XmlPullParser.CDSECT -> text.append(parser.text)
+                        XmlPullParser.END_TAG -> return Node(name, attrs, children, text.toString(), inherited)
+                    }
+                }
+                throw CatalogException("The catalog ended unexpectedly.")
+            }
+            if (parser.eventType != XmlPullParser.START_TAG) throw CatalogException("The catalog is empty.")
+            return read(source, 0)
+        } catch (e: CatalogException) { throw e }
+        catch (e: Exception) { throw CatalogException("The server returned an unreadable OPDS catalog.", e) }
+    }
+
+    companion object {
+        fun resolve(base: String, href: String): String? {
+            if (href.isBlank()) return null
+            // HttpUrl percent-encodes braces; keep URI templates intact until a query is supplied.
+            val templates = Regex("\\{[^}]+\\}").findAll(href).map { it.value }.toList()
+            var safe = href
+            templates.forEachIndexed { i, value -> safe = safe.replace(value, "DANDELIONTEMPLATE${i}END") }
+            var result = base.toHttpUrlOrNull()?.resolve(safe)?.toString() ?: return null
+            templates.forEachIndexed { i, value -> result = result.replace("DANDELIONTEMPLATE${i}END", value) }
+            return result
+        }
+        fun plainText(value: String): String = value.replace(Regex("(?i)<br\\s*/?>|</p>|</div>"), "\n")
+            .replace(Regex("<[^>]*>"), "").replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+            .replace(Regex("[ \\t]+"), " ").replace(Regex("\\n[ \\t]*\\n+"), "\n\n").trim()
+    }
+}

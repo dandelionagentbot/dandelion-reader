@@ -1,0 +1,39 @@
+package app.dandelion.reader.ui
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.unit.dp
+
+/** A small original outline set. Keeping only used symbols avoids shipping a whole icon font/catalog. */
+object Symbols {
+    private fun outline(name: String, geometry: String, mirror: Boolean = false) = ImageVector.Builder(
+        name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f, autoMirror = mirror,
+    ).addPath(pathData = addPathNodes(geometry), stroke = SolidColor(Color.White), strokeLineWidth = 1.7f,
+        strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
+
+    val Back by lazy { outline("Back", "M14 5 L7 12 L14 19 M7 12 H21", true) }
+    val Forward by lazy { outline("Forward", "M10 5 L17 12 L10 19 M17 12 H3", true) }
+    val Lock by lazy { outline("Lock", "M8 10 V7 A4 4 0 0 1 16 7 V10 M7 10 H17 Q19 10 19 12 V19 Q19 21 17 21 H7 Q5 21 5 19 V12 Q5 10 7 10 Z M12 14 V17") }
+    val Search by lazy { outline("Search", "M17 10 A7 7 0 1 1 3 10 A7 7 0 1 1 17 10 M15 15 L21 21") }
+    val Close by lazy { outline("Close", "M6 6 L18 18 M18 6 L6 18") }
+    val Cancel by lazy { outline("Clear", "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M9 9 L15 15 M15 9 L9 15") }
+    val Filter by lazy { outline("Filter", "M4 6 H20 M7 12 H17 M10 18 H14") }
+    val Settings by lazy { outline("Settings", "M6 3 V7 M6 13 V21 M12 3 V13 M12 19 V21 M18 3 V5 M18 11 V21 M9 10 A3 3 0 1 1 3 10 A3 3 0 1 1 9 10 M15 16 A3 3 0 1 1 9 16 A3 3 0 1 1 15 16 M21 8 A3 3 0 1 1 15 8 A3 3 0 1 1 21 8") }
+    val Refresh by lazy { outline("Refresh", "M20 9 A8 8 0 1 0 20 15 M20 3 V9 H14") }
+    val CloudOff by lazy { outline("Offline", "M5 8 A5 5 0 0 0 7 19 H17 M10 5 A6 6 0 0 1 18 10 A4 4 0 0 1 21 16 M3 3 L21 21") }
+    val Download by lazy { outline("Download", "M12 3 V16 M7 11 L12 16 L17 11 M4 17 V21 H20 V17") }
+    val Downloaded by lazy { outline("Downloaded", "M6 8 L10 12 L18 4 M4 17 V21 H20 V17") }
+    val Library by lazy { outline("Library", "M4 4 H8 V21 H4 Z M10 4 H14 V21 H10 Z M16 5 L19 4 L23 20 L20 21 Z M4 8 H8 M10 8 H14") }
+    val Book by lazy { outline("Book", "M12 6 C9 4 5 3 2 4 V19 C6 18 9 19 12 21 C15 19 18 18 22 19 V4 C18 3 15 4 12 6 Z M12 6 V21", true) }
+    val Continuous by lazy { outline("Continuous", "M5 2 H19 Q20 2 20 3 V9 H4 V3 Q4 2 5 2 Z M4 13 H20 V21 Q20 22 19 22 H5 Q4 22 4 21 Z") }
+    val Check by lazy { outline("Check", "M4 12 L9 17 L20 6") }
+    val Delete by lazy { outline("Remove", "M4 6 H20 M9 6 V3 H15 V6 M6 6 L7 21 H17 L18 6 M10 10 V17 M14 10 V17") }
+    val Server by lazy { outline("Server", "M5 3 H19 Q21 3 21 5 V8 Q21 10 19 10 H5 Q3 10 3 8 V5 Q3 3 5 3 Z M5 14 H19 Q21 14 21 16 V19 Q21 21 19 21 H5 Q3 21 3 19 V16 Q3 14 5 14 Z M7 6.5 H8 M7 17.5 H8 M13 6.5 H17 M13 17.5 H17") }
+    val Unread by lazy { outline("Unread", "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12") }
+    val Restart by lazy { outline("Restart", "M4 9 A8 8 0 1 1 4 15 M4 3 V9 H10 M12 8 V13 L15 15") }
+    val All by lazy { outline("All books", "M8 6 H21 M8 12 H21 M8 18 H21 M3 6 H3.1 M3 12 H3.1 M3 18 H3.1") }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2</id>
+  <title>Calibre-Web</title>
+  <link rel="self" href="/calibre/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="/calibre/opds/osd" type="application/opensearchdescription+xml"/>
+  <link type="application/atom+xml" rel="search" title="Search" href="/calibre/opds/search/{searchTerms}"/>
+  <entry><title>Alphabetical Books</title><id>/calibre/opds/books</id><link href="/calibre/opds/books" type="application/atom+xml;profile=opds-catalog"/></entry>
+  <entry><title>Authors</title><id>/calibre/opds/author</id><link href="/calibre/opds/author" type="application/atom+xml;profile=opds-catalog"/></entry>
+  <entry><title>Recently added</title><link href="/calibre/opds/new" type="application/atom+xml;profile=opds-catalog"/></entry>
+</feed>

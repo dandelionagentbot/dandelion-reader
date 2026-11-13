@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2</id><title>Calibre-Web</title>
+  <entry><title>Wild Gardens</title><id>urn:uuid:47f048a9-8ac9-40e8-9f69-452b6c494b2e</id>
+    <author><name>José Wilder</name></author><category term="Botánica" label="Botánica"/>
+    <link type="image/jpeg" href="/calibre/opds/cover/3" rel="http://opds-spec.org/image"/>
+    <link rel="http://opds-spec.org/acquisition" href="/calibre/opds/download/3/pdf" title="PDF" type="application/pdf"/>
+  </entry>
+</feed>

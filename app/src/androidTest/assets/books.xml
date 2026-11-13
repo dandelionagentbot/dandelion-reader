@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dcterms="http://purl.org/dc/terms/">
+  <id>urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2</id><title>Calibre-Web</title>
+  <link rel="next" title="Next" href="/calibre/opds/books/letter/00?offset=2" type="application/atom+xml;profile=opds-catalog"/>
+  <entry>
+    <title>Field Notes</title><id>urn:uuid:f015d244-59e8-42d4-b32d-bdbd6912a5aa</id><updated>2026-10-12T15:30:00+00:00</updated>
+    <author><name>Émilie Laurent</name></author><author><name>Martin North</name></author>
+    <category term="Nature" label="Nature"/><category term="Essays" label="Essays"/>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">TAGS: Nature, Essays<br/>SERIES: Quiet Places [2.00]<br/><p>A book about wild gardens &amp; close observation.</p></div></content>
+    <link type="image/jpeg" href="/calibre/opds/cover/1" rel="http://opds-spec.org/image"/>
+    <link type="image/jpeg" href="/calibre/opds/cover/1" rel="http://opds-spec.org/image/thumbnail"/>
+    <link rel="http://opds-spec.org/acquisition" href="/calibre/opds/download/1/epub" length="8341" title="EPUB" type="application/epub+zip"/>
+    <link rel="http://opds-spec.org/acquisition" href="/calibre/opds/download/1/pdf" length="12345" title="PDF" type="application/pdf"/>
+  </entry>
+  <entry>
+    <title>The Quiet Atlas</title><id>urn:uuid:71b0b27b-aa61-4e56-a664-a262ced2bd1c</id><updated>2026-10-10T12:00:00+00:00</updated>
+    <author><name>Martin North</name></author><category term="Travel" label="Travel"/>
+    <content type="text">A journey in maps.</content>
+    <link type="image/jpeg" href="/calibre/opds/cover/2" rel="http://opds-spec.org/image"/>
+    <link rel="http://opds-spec.org/acquisition" href="/calibre/opds/download/2/epub" title="EPUB" type="application/epub+zip"/>
+    <link rel="http://opds-spec.org/acquisition" href="/calibre/opds/download/2/mobi" title="MOBI" type="application/x-mobipocket-ebook"/>
+  </entry>
+</feed>

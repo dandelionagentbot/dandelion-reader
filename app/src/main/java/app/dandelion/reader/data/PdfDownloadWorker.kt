@@ -1,0 +1,85 @@
+package app.dandelion.reader.data
+
+import android.content.Context
+import android.content.Intent
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.pm.ServiceInfo
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.work.ForegroundInfo
+import androidx.work.WorkManager
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import app.dandelion.reader.DandelionApplication
+import app.dandelion.reader.MainActivity
+import app.dandelion.reader.R
+import app.dandelion.reader.network.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val app = applicationContext as DandelionApplication
+        app.initialized.await()
+        val repository = app.repository
+        val id = inputData.getString("bookId") ?: return@withContext Result.failure()
+        val book = repository.dao.book(id) ?: return@withContext Result.failure()
+        val connection = repository.connections.connection.value ?: return@withContext Result.failure()
+        if (book.libraryKey != connection.libraryKey) {
+            repository.dao.putDownload(DownloadEntity(id, DownloadEntity.FAILED, error = "Reconnect to this book's server to download it."))
+            return@withContext Result.failure()
+        }
+        repository.localPdf(id)?.let { return@withContext Result.success() }
+        val file = repository.pdfFile(id)
+        val owner = this@PdfDownloadWorker.id.toString()
+        try {
+            repository.beginDownload(id, owner)
+            val started = SystemClock.elapsedRealtime()
+            var lastNotification = started
+            PdfDownload(AndroidPdfValidator(), attemptId = owner, commit = { partial, destination -> repository.commitPdf(id, owner, partial, destination) })
+                .fetch(TrustedHttp(connection), book, file) { bytes, total ->
+                repository.downloadProgress(id, owner, bytes, total)
+                // Only sustained downloads need a foreground service. Short downloads stay quiet.
+                val now = SystemClock.elapsedRealtime()
+                if (now - started > 10_000 && now - lastNotification > 1000) {
+                    setForeground(notification(book.title, bytes, total))
+                    lastNotification = now
+                }
+            }
+            Result.success()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { repository.cleanupCancelledDownload(id, owner) }
+            throw e
+        } catch (e: Exception) {
+            val retry = e is IOException && e !is AuthenticationException && e !is CatalogException && runAttemptCount < 3 &&
+                e.message?.contains("storage", true) != true && e.message?.contains("PDF", true) != true
+            repository.failDownload(id, owner, DownloadEntity(id, if (retry) DownloadEntity.QUEUED else DownloadEntity.FAILED,
+                error = when {
+                    e is AuthenticationException -> "Sign in again to download this PDF."
+                    e is SecurityException -> "This PDF is password-protected or uses unsupported security."
+                    e.message?.contains("PDF", true) == true -> "The server returned an incomplete or invalid PDF. Try downloading it again."
+                    else -> LibraryRepository.userMessage(e)
+                }))
+            if (retry) Result.retry() else Result.failure()
+        }
+    }
+
+    private fun notification(title: String, bytes: Long, total: Long): ForegroundInfo {
+        val manager = applicationContext.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("pdf-downloads", "PDF downloads", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(applicationContext, 0, Intent(applicationContext, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notification = NotificationCompat.Builder(applicationContext, "pdf-downloads")
+            .setSmallIcon(R.drawable.ic_download).setContentTitle(title).setContentText("Saving PDF for offline reading")
+            .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true).setSilent(true)
+            .setProgress(100, if (total > 0) (bytes * 100 / total).toInt().coerceIn(0, 100) else 0, total <= 0)
+            .addAction(0, "Cancel", WorkManager.getInstance(applicationContext).createCancelPendingIntent(this.id)).build()
+        val notificationId = (this.id.hashCode() and Int.MAX_VALUE).coerceAtLeast(1)
+        return if (android.os.Build.VERSION.SDK_INT >= 29) ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else ForegroundInfo(notificationId, notification)
+    }
+}
