@@ -1,0 +1,22 @@
+name: Publish signed APK
+on:
+  push:
+    branches: [apk-releases]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish verified pre-signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version release.json)
+          source_sha=$(jq -r .source_commit release.json)
+          cd "v$version"
+          sha256sum -c SHA256SUMS
+          gh release create "v$version" --target "$source_sha" \
+            --title "Dandelion Reader $version" --notes-file ../release-notes.md \
+            DandelionReader.apk SHA256SUMS
