@@ -1,9 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-labelledby="title">
-  <title id="title">Dandelion Reader — pages taking flight</title>
-  <path d="M54 78 C46 72 37 69 27 70 L27 54 C38 53 47 57 54 63 C61 57 70 53 81 54 L81 70 C71 69 62 72 54 78 Z" fill="none" stroke="#F0EEE4" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M54 64 L54 77 M32 60 C39 60 45 62 49 65 M59 65 C64 62 70 60 76 60" fill="none" stroke="#F0EEE4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M54 62 C54 54 57 49 55 42" fill="none" stroke="#F0EEE4" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M54 41 L54 28 M54 38 L44 31 M54 38 L64 31 M54 38 L42 39 M54 38 L65 40 M54 38 L47 46 M54 38 L62 46" fill="none" stroke="#F0EEE4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M51 26 L54 28 L57 26 M41 29 L44 31 L44 27 M64 27 L64 31 L68 30 M39 36 L42 39 L39 42 M67 37 L65 40 L68 43 M44 46 L47 46 L47 49 M62 49 L62 46 L65 46" fill="none" stroke="#F0EEE4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M70 36 L74 31 M71 29 L74 31 L77 32" fill="none" stroke="#F0EEE4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <title id="title">Dandelion Reader — monochrome mark</title>
+  <path d="M52.5 75.6 C45.4 70.8 36.8 69.4 28.6 70.4 L28.6 56.8 C37.0 55.6 45.8 57.8 52.5 63.6 Z" fill="#F0EEE4"/>
+  <path d="M55.5 75.6 C62.6 70.8 71.2 69.4 79.4 70.4 L79.4 56.8 C71.0 55.6 62.2 57.8 55.5 63.6 Z" fill="#F0EEE4"/>
+  <path d="M54 62.2 C53.8 55.4 51.6 50.2 49.8 44.6" fill="none" stroke="#F0EEE4" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M50.42 37.81 L52.5 29.47 M48.2 37.93 L45.26 29.85 M46.43 39.27 L39.47 34.21 M45.7 41.37 L37.11 41.07 M46.28 43.51 L38.98 48.07 M47.72 44.86 L43.68 52.45 M51.28 44.86 L55.32 52.45 M52.79 43.4 L60.24 47.7" fill="none" stroke="#F0EEE4" stroke-width="1.45" stroke-linecap="round"/>
+  <path d="M50.74 27.04 Q52.41 29.82 55.2 28.15 M42.44 28.82 Q45.38 30.19 46.76 27.25 M36.56 34.94 Q39.76 34.42 39.26 31.22 M35.1 43.3 Q37.47 41.08 35.26 38.7 M38.57 51.04 Q39.29 47.88 36.13 47.14 M44.8 55.23 Q43.85 52.13 40.74 53.07 M58.26 53.07 Q55.15 52.13 54.2 55.23 M63.06 46.67 Q59.93 47.52 60.76 50.65" fill="none" stroke="#F0EEE4" stroke-width="1.55" stroke-linecap="round"/>
+  <circle cx="49.5" cy="41.5" r="3.6" fill="#F0EEE4"/>
+  <path d="M64.2 37.8 L67.58 34.54 M74 30.6 L77.4 28.31" fill="none" stroke="#F0EEE4" stroke-width="1.35" stroke-linecap="round"/>
+  <path d="M67.58 31.64 Q67.37 34.74 70.48 34.64 M67.58 34.54 L69.08 33.08 M77.84 25.8 Q77.19 28.45 79.89 28.84 M77.4 28.31 L78.92 27.28" fill="none" stroke="#F0EEE4" stroke-width="1.45" stroke-linecap="round"/>
+  <path d="M64.2 37.8 Q64.1 39.28 62.62 39.33 Q62.71 37.84 64.2 37.8 Z M74 30.6 Q73.65 32.04 72.18 31.83 Q72.53 30.39 74 30.6 Z" fill="#F0EEE4"/>
 </svg>
