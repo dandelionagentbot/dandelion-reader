@@ -1,8 +1,36 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+}
+
+val releaseSigningProperties: Properties? = run {
+    val candidates = listOfNotNull(
+        System.getenv("DANDELION_SIGNING_PROPERTIES")?.takeIf { it.isNotBlank() }?.let(::file),
+        rootProject.file("signing.properties"),
+        file("${System.getProperty("user.home")}/.config/dandelion-reader/signing.properties"),
+    )
+    val propsFile = candidates.firstOrNull { it.isFile }
+    if (propsFile != null) {
+        Properties().apply { FileInputStream(propsFile).use(::load) }
+    } else {
+        val storePath = System.getenv("DANDELION_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        val storePass = System.getenv("DANDELION_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        val alias = System.getenv("DANDELION_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        val keyPass = System.getenv("DANDELION_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        if (storePath != null && storePass != null && alias != null && keyPass != null) {
+            Properties().apply {
+                setProperty("storeFile", storePath)
+                setProperty("storePassword", storePass)
+                setProperty("keyAlias", alias)
+                setProperty("keyPassword", keyPass)
+            }
+        } else null
+    }
 }
 
 android {
@@ -13,15 +41,28 @@ android {
         applicationId = "app.dandelion.reader"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    val hasReleaseKey = releaseSigningProperties?.getProperty("storeFile")?.let { file(it).isFile } == true
+    if (hasReleaseKey) {
+        signingConfigs {
+            create("release") {
+                val props = releaseSigningProperties!!
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
@@ -63,6 +104,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0") {
+        // Unprotected PDFs only; excluding BouncyCastle saves ~4 MB and avoids unused TLS lint warnings.
+        exclude(group = "org.bouncycastle")
+    }
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

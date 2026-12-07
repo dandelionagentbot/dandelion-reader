@@ -15,6 +15,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -39,6 +42,7 @@ import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (String) -> Unit, onFilters: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -47,6 +51,7 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
     val density = LocalDensity.current
     val topProtection = Ink.Background.copy(alpha = .96f)
     val tabOpacity = remember { Animatable(1f) }
+    val pullState = rememberPullToRefreshState()
     LaunchedEffect(ui.query.destination) {
         if (ValueAnimator.areAnimatorsEnabled()) { tabOpacity.snapTo(.5f); tabOpacity.animateTo(1f, tween(130)) }
         else tabOpacity.snapTo(1f)
@@ -54,7 +59,21 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
     val gridState = rememberSaveable(ui.query.destination, saver = LazyGridState.Saver) { LazyGridState() }
     val continueReading = remember(ui.allBooks) { ui.allBooks.filter { it.progress?.let { p -> p.started && !p.finished } == true }.maxByOrNull { it.progress?.lastRead ?: 0 } }
     Scaffold(containerColor = Ink.Background, bottomBar = { LibraryTabs(ui.query.destination, vm::destination) }) { insets ->
-        Box(Modifier.fillMaxSize()) {
+        PullToRefreshBox(
+            isRefreshing = status.active,
+            onRefresh = vm.repository::refresh,
+            state = pullState,
+            modifier = Modifier.fillMaxSize(),
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullState,
+                    isRefreshing = status.active,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
+                    containerColor = Ink.Raised,
+                    color = Ink.Accent,
+                )
+            },
+        ) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive((108 * density.fontScale.coerceIn(1f, 1.65f)).dp), state = gridState,
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = tabOpacity.value }.imePadding().consumeWindowInsets(insets),
@@ -81,7 +100,8 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
                     item(key = "status", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (ui.query.filter.isNotBlank()) {
-                                InputChip(selected = true, onClick = { vm.filter() }, label = { Text(ui.query.filter) }, trailingIcon = { Icon(Symbols.Close, "Clear filter", Modifier.size(16.dp)) })
+                                val filterLabel = if (ui.query.filterKind == "status") statusFilterLabel(ui.query.filter) else ui.query.filter
+                                InputChip(selected = true, onClick = { vm.filter() }, label = { Text(filterLabel) }, trailingIcon = { Icon(Symbols.Close, "Clear filter", Modifier.size(16.dp)) })
                             }
                             if (!ui.online) StatusLine(Symbols.CloudOff, "Offline · saved library")
                             else if (status.error != null) Row(verticalAlignment = Alignment.CenterVertically) {

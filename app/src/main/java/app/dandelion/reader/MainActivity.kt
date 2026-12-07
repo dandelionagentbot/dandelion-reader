@@ -37,6 +37,7 @@ fun DandelionApp(vm: LibraryViewModel = viewModel()) {
     val ready by vm.initialized.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val editing by vm.editingConnection.collectAsStateWithLifecycle()
+    val adding by vm.addingServer.collectAsStateWithLifecycle()
     val connecting by vm.connectionBusy.collectAsStateWithLifecycle()
     val error by vm.connectionError.collectAsStateWithLifecycle()
     val open by vm.openReader.collectAsStateWithLifecycle()
@@ -58,12 +59,23 @@ fun DandelionApp(vm: LibraryViewModel = viewModel()) {
     LaunchedEffect(message) { message?.let { snackbar.showSnackbar(it); vm.message.value = null } }
     when {
         !ready -> Box(Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Ink.Accent) }
-        connection == null || editing -> ConnectionScreen(connection, connecting, error, { vm.editConnection(false) }, vm::connect)
+        connection == null || editing || adding -> {
+            val target = if (adding) null else connection
+            ConnectionScreen(
+                existing = target,
+                canGoBack = connection != null,
+                busy = connecting,
+                error = error,
+                onBack = { vm.editConnection(false); vm.addServer(false) },
+                onConnect = { routes, user, pass, name -> vm.connect(routes, user, pass, target?.id, name) },
+                onRemove = target?.let { server -> { vm.removeServer(server.id) } },
+            )
+        }
         else -> Box(Modifier.fillMaxSize()) {
             LibraryScreen(vm, { sheet = "settings" }, { sheet = "book:$it" }, { sheet = "filters" })
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
             when {
-                sheet == "settings" -> SettingsSheet(vm) { sheet = null }
+                sheet == "settings" -> SettingsSheet(vm, ui.stats) { sheet = null }
                 sheet == "filters" -> FilterSheet(ui.allBooks, ui.query.filterKind, ui.query.filter, vm::filter) { sheet = null }
                 sheet?.startsWith("book:") == true -> ui.allBooks.firstOrNull { it.book.id == sheet?.removePrefix("book:") }?.let { BookDetailSheet(it, vm) { sheet = null } }
             }

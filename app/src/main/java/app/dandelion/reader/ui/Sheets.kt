@@ -85,12 +85,16 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
 }
 
 @Composable
-fun SettingsSheet(vm: LibraryViewModel, dismiss: () -> Unit) {
+fun SettingsSheet(vm: LibraryViewModel, stats: LibraryStats, dismiss: () -> Unit) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
+    val servers by vm.servers.collectAsStateWithLifecycle()
+    var confirmRemoveAll by remember { mutableStateOf(false) }
+
     ReaderSheet(dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text("Settings", style = MaterialTheme.typography.headlineMedium)
+
             SectionLabel("Reading")
             Text("Default reading mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
@@ -99,16 +103,94 @@ fun SettingsSheet(vm: LibraryViewModel, dismiss: () -> Unit) {
                 Text("Keep screen awake", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(preferences.keepAwake, onCheckedChange = null)
             }
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp).toggleable(value = preferences.cropMargins, role = Role.Switch, onValueChange = vm::cropMargins).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Crop white margins", style = MaterialTheme.typography.bodyMedium)
+                    Text("Trim empty page borders while reading", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(preferences.cropMargins, onCheckedChange = null)
+            }
+
+            if (stats.total > 0) {
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 12.dp, horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    StatCell(stats.total.toString(), "Books", Modifier.weight(1f))
+                    StatCell(stats.reading.toString(), "Reading", Modifier.weight(1f))
+                    StatCell(stats.finished.toString(), "Finished", Modifier.weight(1f))
+                }
+            }
+
             SectionLabel("Library")
-            Text(connection?.endpoint.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-            Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            ActionRow("Edit connection", Symbols.Server) { dismiss(); vm.editConnection(true) }
+            if (servers.size > 1) {
+                servers.forEach { server ->
+                    val active = server.id == connection?.id
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val routeHint = if (server.allRoutes.size > 1) "${server.endpoint} · ${server.allRoutes.size} routes" else server.endpoint
+                            Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (active) Icon(Symbols.Check, "Active server", Modifier.size(18.dp), tint = Ink.Accent)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
+            } else {
+                Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                val endpointLine = connection?.let { c ->
+                    if (c.allRoutes.size > 1) "${c.endpoint} · ${c.allRoutes.size} routes" else c.endpoint
+                }.orEmpty()
+                Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                if (!connection?.username.isNullOrBlank()) {
+                    Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            ActionRow("Edit server", Symbols.Server) { dismiss(); vm.editConnection(true) }
+            ActionRow("Add server", Symbols.Add) { dismiss(); vm.addServer(true) }
             ActionRow("Refresh library", Symbols.Refresh) { vm.repository.refresh(); dismiss() }
-            ActionRow("Manage downloads", Symbols.Download) { vm.destination(Destination.DOWNLOADED); dismiss() }
+
+            val storageSummary = if (stats.downloadedCount > 0) {
+                val noun = if (stats.downloadedCount == 1) "book" else "books"
+                "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}"
+            } else "No local downloads"
+            ActionRow("Manage downloads", Symbols.Download, storageSummary) { vm.destination(Destination.DOWNLOADED); dismiss() }
+            if (stats.downloadedCount > 0) {
+                ActionRow("Remove all downloads", Symbols.Delete, "Keeps your reading progress") { confirmRemoveAll = true }
+            }
+
             SectionLabel("About")
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
             Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
         }
+    }
+
+    if (confirmRemoveAll) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAll = false },
+            title = { Text("Remove all downloads?") },
+            text = { Text("Frees ${formatBytes(stats.downloadedBytes)} on this device. Your reading progress will be kept.") },
+            confirmButton = {
+                TextButton({ confirmRemoveAll = false; vm.removeAllDownloads(); dismiss() }) {
+                    Text("Remove", color = Ink.Error)
+                }
+            },
+            dismissButton = { TextButton({ confirmRemoveAll = false }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
+}
+
+@Composable
+private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, color = Ink.Text, style = MaterialTheme.typography.titleMedium)
+        Text(label, color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -127,14 +209,31 @@ fun ModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
     }
 }
 
+fun statusFilterLabel(value: String): String = when (value) {
+    "finished" -> "Finished"
+    "reading" -> "Reading"
+    "unread" -> "Unread"
+    else -> value
+}
+
 @Composable
 fun FilterSheet(books: List<LibraryBook>, kind: String, selected: String, onSelect: (String, String) -> Unit, dismiss: () -> Unit) {
     var category by rememberSaveable { mutableStateOf(kind.ifBlank { "author" }) }
     var query by rememberSaveable { mutableStateOf("") }
     val values = remember(books, category, query) {
-        val needle = normalizeSearch(query)
-        books.flatMap { if (category == "author") it.book.authors else it.book.tags }.distinct()
-            .filter { normalizeSearch(it).contains(needle) }.sortedBy(::normalizeSearch)
+        if (category == "status") emptyList()
+        else {
+            val needle = normalizeSearch(query)
+            books.flatMap { if (category == "author") it.book.authors else it.book.tags }.distinct()
+                .filter { normalizeSearch(it).contains(needle) }.sortedBy(::normalizeSearch)
+        }
+    }
+    val statusCounts = remember(books) {
+        Triple(
+            books.count { it.progress?.let { p -> p.started && !p.finished } == true },
+            books.count { it.progress?.finished == true },
+            books.count { it.progress == null || !it.progress.started },
+        )
     }
     ReaderSheet(dismiss) {
         Column(Modifier.padding(horizontal = 24.dp)) {
@@ -142,14 +241,32 @@ fun FilterSheet(books: List<LibraryBook>, kind: String, selected: String, onSele
             Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilterChip(category == "author", { category = "author"; query = "" }, label = { Text("Authors") })
                 FilterChip(category == "tag", { category = "tag"; query = "" }, label = { Text("Tags") })
+                FilterChip(category == "status", { category = "status"; query = "" }, label = { Text("Status") })
             }
-            SearchField(query, { query = it }, if (category == "author") "Find an author" else "Find a tag")
+            if (category != "status") {
+                SearchField(query, { query = it }, if (category == "author") "Find an author" else "Find a tag")
+            }
             LazyColumn(Modifier.heightIn(max = 380.dp).padding(top = 12.dp)) {
                 item(key = "all", contentType = "choice") { ActionRow("All books", Symbols.All) { onSelect("", ""); dismiss() } }
-                items(values, key = { "$category:$it" }, contentType = { "choice" }) { value ->
-                    Row(Modifier.fillMaxWidth().clickable { onSelect(category, value); dismiss() }.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        if (category == kind && value == selected) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                if (category == "status") {
+                    val statuses = listOf(
+                        Triple("reading", "Reading", statusCounts.first),
+                        Triple("finished", "Finished", statusCounts.second),
+                        Triple("unread", "Unread", statusCounts.third),
+                    )
+                    items(statuses, key = { "status:${it.first}" }, contentType = { "choice" }) { (key, label, count) ->
+                        Row(Modifier.fillMaxWidth().clickable { onSelect("status", key); dismiss() }.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text(count.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 10.dp))
+                            if (kind == "status" && key == selected) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                        }
+                    }
+                } else {
+                    items(values, key = { "$category:$it" }, contentType = { "choice" }) { value ->
+                        Row(Modifier.fillMaxWidth().clickable { onSelect(category, value); dismiss() }.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            if (category == kind && value == selected) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                        }
                     }
                 }
             }

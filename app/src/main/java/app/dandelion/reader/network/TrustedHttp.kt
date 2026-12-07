@@ -9,6 +9,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+class RangeNotSatisfiableException : IOException("The requested byte range is no longer valid.")
+
 /** A single approved origin is the entire credential boundary, including every redirect. */
 class TrustedHttp(val connection: Connection, private val client: OkHttpClient = baseClient) {
     fun checkedUrl(value: String): HttpUrl {
@@ -20,13 +22,16 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
         return url
     }
 
-    suspend fun get(value: String, accept: String? = null): TrustedResponse {
+    suspend fun get(value: String, accept: String? = null, headers: Map<String, String> = emptyMap()): TrustedResponse {
         var url = checkedUrl(value)
         repeat(6) {
             val request = Request.Builder().url(url)
                 .header("Authorization", Credentials.basic(connection.username, connection.password, Charsets.UTF_8))
                 .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}")
-                .apply { if (accept != null) header("Accept", accept) }.build()
+                .apply {
+                    if (accept != null) header("Accept", accept)
+                    headers.forEach { (k, v) -> header(k, v) }
+                }.build()
             val call = client.newCall(request)
             val response = call.await()
             if (response.code in listOf(301, 302, 303, 307, 308)) {
@@ -36,6 +41,9 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
             } else {
                 if (response.code == 401 || response.code == 403) {
                     response.close(); throw AuthenticationException()
+                }
+                if (response.code == 416) {
+                    response.close(); throw RangeNotSatisfiableException()
                 }
                 if (!response.isSuccessful) {
                     val code = response.code; response.close()
@@ -68,13 +76,17 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
         val baseClient: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS).build()
+        val probeClient: OkHttpClient = baseClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     }
 }
 
 /** Socket cancellation is thread-safe; response-body close/read must remain on one consumer. */
 class TrustedResponse(private val response: Response, private val call: Call) : java.io.Closeable {
+    val code get() = response.code
     val body get() = response.body
     val request get() = response.request
+    fun header(name: String): String? = response.header(name)
     override fun close() = response.close()
     suspend fun <T> consume(block: suspend (TrustedResponse) -> T): T = coroutineScope {
         val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {

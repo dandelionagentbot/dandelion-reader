@@ -36,4 +36,9 @@ object Symbols {
     val Unread by lazy { outline("Unread", "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12") }
     val Restart by lazy { outline("Restart", "M4 9 A8 8 0 1 1 4 15 M4 3 V9 H10 M12 8 V13 L15 15") }
     val All by lazy { outline("All books", "M8 6 H21 M8 12 H21 M8 18 H21 M3 6 H3.1 M3 12 H3.1 M3 18 H3.1") }
+    val Toc by lazy { outline("Table of contents", "M4 6 H16 M4 12 H20 M8 18 H20 M4 18 H4.1") }
+    val Up by lazy { outline("Previous", "M6 15 L12 9 L18 15") }
+    val Down by lazy { outline("Next", "M6 9 L12 15 L18 9") }
+    val Copy by lazy { outline("Copy", "M9 9 H19 Q20 9 20 10 V20 Q20 21 19 21 H9 Q8 21 8 20 V10 Q8 9 9 9 Z M15 9 V5 Q15 4 14 4 H5 Q4 4 4 5 V15 Q4 16 5 16 H8") }
+    val Add by lazy { outline("Add", "M12 5 V19 M5 12 H19") }
 }

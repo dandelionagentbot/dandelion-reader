@@ -29,7 +29,9 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
         val repository = app.repository
         val id = inputData.getString("bookId") ?: return@withContext Result.failure()
         val book = repository.dao.book(id) ?: return@withContext Result.failure()
-        val connection = repository.connections.connection.value ?: return@withContext Result.failure()
+        val connection = repository.connections.servers.value.firstOrNull { it.libraryKey == book.libraryKey }
+            ?: repository.connections.connection.value
+            ?: return@withContext Result.failure()
         if (book.libraryKey != connection.libraryKey) {
             repository.dao.putDownload(DownloadEntity(id, DownloadEntity.FAILED, error = "Reconnect to this book's server to download it."))
             return@withContext Result.failure()
@@ -41,28 +43,38 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
             repository.beginDownload(id, owner)
             val started = SystemClock.elapsedRealtime()
             var lastNotification = started
-            PdfDownload(AndroidPdfValidator(), attemptId = owner, commit = { partial, destination -> repository.commitPdf(id, owner, partial, destination) })
-                .fetch(TrustedHttp(connection), book, file) { bytes, total ->
-                repository.downloadProgress(id, owner, bytes, total)
-                // Only sustained downloads need a foreground service. Short downloads stay quiet.
-                val now = SystemClock.elapsedRealtime()
-                if (now - started > 10_000 && now - lastNotification > 1000) {
-                    try {
-                        setForeground(notification(book.title, bytes, total))
-                    } catch (_: IllegalStateException) {
-                        // Android 12+ may restrict starting a foreground service while backgrounded;
-                        // continue downloading without failing the transfer.
+            repository.withFailover(connection) { _, http ->
+                PdfDownload(
+                    validator = AndroidPdfValidator(),
+                    attemptId = owner,
+                    resumable = true,
+                    commit = { partial, destination -> repository.commitPdf(id, owner, partial, destination) },
+                ).fetch(http, book, file) { bytes, total ->
+                    repository.downloadProgress(id, owner, bytes, total)
+                    // Only sustained downloads need a foreground service. Short downloads stay quiet.
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - started > 10_000 && now - lastNotification > 1000) {
+                        try {
+                            setForeground(notification(book.title, bytes, total))
+                        } catch (_: IllegalStateException) {
+                            // Android 12+ may restrict starting a foreground service while backgrounded;
+                            // continue downloading without failing the transfer.
+                        }
+                        lastNotification = now
                     }
-                    lastNotification = now
                 }
             }
             Result.success()
         } catch (e: CancellationException) {
-            withContext(NonCancellable) { repository.cleanupCancelledDownload(id, owner) }
+            withContext(NonCancellable) {
+                repository.deletePartialFiles(id)
+                repository.cleanupCancelledDownload(id, owner)
+            }
             throw e
         } catch (e: Exception) {
             val retry = e is IOException && e !is AuthenticationException && e !is CatalogException &&
                 e !is InsufficientStorageException && e !is InvalidPdfException && runAttemptCount < 3
+            if (!retry) repository.deletePartialFiles(id)
             repository.failDownload(id, owner, DownloadEntity(id, if (retry) DownloadEntity.QUEUED else DownloadEntity.FAILED,
                 error = when (e) {
                     is AuthenticationException -> "Sign in again to download this PDF."
