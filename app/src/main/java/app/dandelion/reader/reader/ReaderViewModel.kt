@@ -1,6 +1,7 @@
 package app.dandelion.reader.reader
 
 import android.app.Application
+import android.graphics.PointF
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -19,8 +20,17 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val mode = MutableStateFlow(ReadingMode.CONTINUOUS)
     val error = MutableStateFlow<String?>(null)
     val pageError = MutableStateFlow(false)
+    val toc = MutableStateFlow<List<TocEntry>>(emptyList())
+    val searchQuery = MutableStateFlow("")
+    val searching = MutableStateFlow(false)
+    val searchMatches = MutableStateFlow<List<PdfSearchMatch>>(emptyList())
+    val activeMatchIndex = MutableStateFlow(-1)
+    val jumpMatch = MutableStateFlow<PdfSearchMatch?>(null)
+    val selection = MutableStateFlow<PdfSelection?>(null)
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     private var clock = 0L
+    private var searchJob: Job? = null
+    private var selectionJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -31,21 +41,27 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 val file = app.repository.localPdf(id) ?: throw IllegalArgumentException("Download this PDF again to read it.")
                 val old = app.repository.dao.progress(id)
                 clock = maxOf(clock, old?.lastRead ?: 0)
-                val preferred = old?.mode ?: app.preferences.values.first().mode
-                val engine = try { PdfEngine.open(file) }
+                val prefs = app.preferences.values.first()
+                val preferred = old?.mode ?: prefs.mode
+                val initialPage = (old?.page ?: 0).coerceAtLeast(0)
+                val engine = try { PdfEngine.open(file, app, initialPage, prefs.cropMargins) }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { app.repository.invalidatePdf(id); throw e }
                 opened = engine
                 ensureActive()
                 mode.value = preferred
                 progress.value = (old ?: ReadingProgress(id, mode = preferred)).copy(
-                    page = (old?.page ?: 0).coerceIn(engine.pages.indices), pageCount = engine.pages.size,
+                    page = initialPage.coerceIn(engine.pages.indices), pageCount = engine.pages.size,
                     offset = (old?.offset ?: 0f).coerceIn(0f, 1f), started = true, lastRead = nextTime(),
                 )
                 engine.onError = { pageError.value = true }
                 document.value = ReaderDocument(book, engine)
                 opened = null
                 persist()
+                launch(Dispatchers.IO) {
+                    val entries = PdfDocumentTools.readOutline(file, engine.pages.size, app)
+                    toc.value = entries
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 error.value = when (e) {
@@ -75,9 +91,98 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         persist()
         viewModelScope.launch { app.preferences.mode(value) }
     }
+
+    fun search(query: String) {
+        searchQuery.value = query
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            searching.value = false
+            searchMatches.value = emptyList()
+            activeMatchIndex.value = -1
+            return
+        }
+        val engine = document.value?.engine ?: return
+        val currentPage = progress.value.page
+        searchJob = viewModelScope.launch {
+            delay(250)
+            searching.value = true
+            searchMatches.value = emptyList()
+            activeMatchIndex.value = -1
+            var jumped = false
+            try {
+                val results = engine.searchText(trimmed) { batch ->
+                    searchMatches.value = batch
+                    if (!jumped && batch.isNotEmpty()) {
+                        val firstIdx = batch.indexOfFirst { it.page >= currentPage }.takeIf { it >= 0 } ?: 0
+                        activeMatchIndex.value = firstIdx
+                        jumpMatch.value = batch[firstIdx]
+                        jumped = true
+                    }
+                }
+                searchMatches.value = results
+                if (results.isEmpty()) {
+                    activeMatchIndex.value = -1
+                } else if (!jumped) {
+                    val firstIdx = results.indexOfFirst { it.page >= currentPage }.takeIf { it >= 0 } ?: 0
+                    activeMatchIndex.value = firstIdx
+                    jumpMatch.value = results[firstIdx]
+                }
+            } finally {
+                searching.value = false
+            }
+        }
+    }
+
+    fun nextMatch() {
+        val list = searchMatches.value
+        if (list.isEmpty()) return
+        val next = (activeMatchIndex.value + 1) % list.size
+        activeMatchIndex.value = next
+        jumpMatch.value = list[next]
+    }
+
+    fun previousMatch() {
+        val list = searchMatches.value
+        if (list.isEmpty()) return
+        val prev = if (activeMatchIndex.value <= 0) list.lastIndex else activeMatchIndex.value - 1
+        activeMatchIndex.value = prev
+        jumpMatch.value = list[prev]
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        searchQuery.value = ""
+        searching.value = false
+        searchMatches.value = emptyList()
+        activeMatchIndex.value = -1
+        jumpMatch.value = null
+    }
+
+    fun selectWord(page: Int, point: PointF) {
+        val engine = document.value?.engine ?: return
+        selectionJob?.cancel()
+        selectionJob = viewModelScope.launch {
+            selection.value = engine.selectWordAt(page, point)
+        }
+    }
+
+    fun updateSelection(page: Int, start: PointF, end: PointF) {
+        val engine = document.value?.engine ?: return
+        selectionJob?.cancel()
+        selectionJob = viewModelScope.launch {
+            engine.selectRange(page, start, end)?.let { selection.value = it }
+        }
+    }
+
+    fun clearSelection() {
+        selectionJob?.cancel()
+        selection.value = null
+    }
+
     fun persist() {
         if (!progress.value.started || progress.value.pageCount <= 0) return
         app.repository.saveProgress(progress.value)
     }
-    override fun onCleared() { persist(); document.value?.engine?.close() }
+    override fun onCleared() { searchJob?.cancel(); selectionJob?.cancel(); persist(); document.value?.engine?.close() }
 }

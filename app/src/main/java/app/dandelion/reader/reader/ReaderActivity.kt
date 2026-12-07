@@ -1,9 +1,12 @@
 package app.dandelion.reader.reader
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -11,13 +14,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -25,8 +30,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.ReadingMode
 import app.dandelion.reader.ui.*
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class ReaderActivity : ComponentActivity() {
@@ -64,14 +77,38 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val pageError by vm.pageError.collectAsStateWithLifecycle()
+    val toc by vm.toc.collectAsStateWithLifecycle()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val searching by vm.searching.collectAsStateWithLifecycle()
+    val searchMatches by vm.searchMatches.collectAsStateWithLifecycle()
+    val activeMatchIndex by vm.activeMatchIndex.collectAsStateWithLifecycle()
+    val jumpMatch by vm.jumpMatch.collectAsStateWithLifecycle()
+    val selection by vm.selection.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val snackbar = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     var controls by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var showToc by rememberSaveable { mutableStateOf(false) }
     var showModes by remember { mutableStateOf(false) }
     var showJump by remember { mutableStateOf(false) }
     var slider by remember { mutableStateOf<Float?>(null) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
+
+    BackHandler(enabled = selection != null || searchOpen) {
+        if (selection != null) vm.clearSelection()
+        else if (searchOpen) { searchOpen = false; vm.clearSearch() }
+    }
+
     LaunchedEffect(controls) { if (!controls) slider = null }
+    LaunchedEffect(jumpMatch) {
+        jumpMatch?.let { match ->
+            reference.view?.jumpToMatch(match)
+            vm.jumpMatch.value = null
+        }
+    }
     LaunchedEffect(mode) {
         if (android.animation.ValueAnimator.areAnimatorsEnabled()) { modeOpacity.snapTo(.5f); modeOpacity.animateTo(1f, tween(140)) }
         else modeOpacity.snapTo(1f)
@@ -87,7 +124,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         onDispose { reference.view?.savePosition(); vm.persist(); lifecycle.lifecycle.removeObserver(observer) }
     }
     SideEffect {
-        val visible = controls || error != null
+        val visible = controls || searchOpen || error != null
         if (reference.barsVisible != visible) {
             reference.barsVisible = visible
             bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -107,31 +144,94 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             else -> {
                 val loaded = document!!
                 AndroidView(
-                    factory = { context -> PdfReaderView(context).also { view ->
+                    factory = { ctx -> PdfReaderView(ctx).also { view ->
                         reference.view = view
                         view.onTap = { controls = !controls }
                         view.onPosition = vm::position
-                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode)
+                        view.onLongPressPage = { page, pt -> controls = false; vm.selectWord(page, pt) }
+                        view.onDragSelection = vm::updateSelection
+                        view.onSelectionCleared = vm::clearSelection
+                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins)
                     } },
                     update = { view ->
                         view.keepScreenOn = preferences.keepAwake
-                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode)
+                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins)
                         view.setReadingMode(mode)
+                        view.setSearchResults(searchMatches, activeMatchIndex)
+                        view.setSelection(selection)
                     },
-                    onRelease = { view -> view.savePosition(); view.onPosition = null; view.onTap = null; if (reference.view === view) reference.view = null },
+                    onRelease = { view ->
+                        view.savePosition()
+                        view.onPosition = null; view.onTap = null
+                        view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null
+                        if (reference.view === view) reference.view = null
+                    },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
                 )
             }
         }
-        AnimatedVisibility(visible = controls && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.TopCenter)) {
+
+        // Top controls bar (normal or search mode)
+        AnimatedVisibility(visible = (controls || searchOpen) && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.TopCenter)) {
             Surface(color = Ink.Background.copy(alpha = .95f)) {
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 18.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ reference.view?.savePosition(); activity.finish() }) { Icon(Symbols.Back, "Back to library", tint = Ink.Text) }
-                    Text(document?.book?.title.orEmpty(), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (searchOpen) {
+                    ReaderSearchBar(
+                        query = searchQuery,
+                        searching = searching,
+                        count = searchMatches.size,
+                        activeIndex = activeMatchIndex,
+                        onQuery = vm::search,
+                        onPrevious = vm::previousMatch,
+                        onNext = vm::nextMatch,
+                        onClose = { searchOpen = false; vm.clearSearch() },
+                    )
+                } else {
+                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ reference.view?.savePosition(); activity.finish() }) { Icon(Symbols.Back, "Back to library", tint = Ink.Text) }
+                        Text(document?.book?.title.orEmpty(), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (toc.isNotEmpty()) {
+                            IconButton({ showToc = true }) { Icon(Symbols.Toc, "Table of contents", tint = Ink.Text, modifier = Modifier.size(21.dp)) }
+                        }
+                        IconButton({ searchOpen = true; controls = false }) { Icon(Symbols.Search, "Search in document", tint = Ink.Text, modifier = Modifier.size(21.dp)) }
+                    }
                 }
             }
         }
-        AnimatedVisibility(visible = controls && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.BottomCenter)) {
+
+        // Selection floating copy pill
+        AnimatedVisibility(
+            visible = selection != null && !searchOpen,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
+        ) {
+            Surface(
+                color = Ink.Surface.copy(alpha = .96f),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(.5.dp, Ink.Line),
+                tonalElevation = 4.dp,
+            ) {
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        selection?.text?.let { selectedText ->
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Selected PDF text", selectedText))
+                            vm.clearSelection()
+                            coroutineScope.launch { snackbar.showSnackbar("Copied to clipboard") }
+                        }
+                    }) {
+                        Icon(Symbols.Copy, null, Modifier.size(17.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(7.dp))
+                        Text("Copy", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                    }
+                    IconButton({ vm.clearSelection() }) {
+                        Icon(Symbols.Close, "Clear selection", Modifier.size(17.dp), tint = Ink.Muted)
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = controls && !searchOpen && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Surface(color = Ink.Background.copy(alpha = .95f), shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -166,7 +266,17 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 }
             }
         }
+
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
     }
+
+    if (showToc && toc.isNotEmpty()) {
+        TocSheet(entries = toc, currentPage = progress.page, onSelect = { page ->
+            showToc = false
+            reference.view?.jumpTo(page)
+        }, onDismiss = { showToc = false })
+    }
+
     if (showJump) {
         var page by remember { mutableStateOf((progress.page + 1).toString()) }
         val valid = page.toIntOrNull()?.let { it in 1..progress.pageCount } == true
@@ -189,5 +299,94 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             },
             confirmButton = { TextButton({ jump() }, enabled = valid) { Text("Go") } },
             dismissButton = { TextButton({ showJump = false }) { Text("Cancel") } }, containerColor = Ink.Surface)
+    }
+}
+
+@Composable
+private fun ReaderSearchBar(
+    query: String,
+    searching: Boolean,
+    count: Int,
+    activeIndex: Int,
+    onQuery: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 6.dp).heightIn(min = 60.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClose) { Icon(Symbols.Close, "Close search", tint = Ink.Text, modifier = Modifier.size(20.dp)) }
+        BasicTextField(
+            value = query,
+            onValueChange = onQuery,
+            modifier = Modifier.weight(1f).focusRequester(focusRequester).padding(vertical = 12.dp).semantics { contentDescription = "Search in document" },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
+            cursorBrush = SolidColor(Ink.Accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            decorationBox = { inner ->
+                if (query.isEmpty()) Text("Search in document", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                inner()
+            },
+        )
+        if (searching) {
+            CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(16.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+        } else if (query.isNotBlank()) {
+            Text(
+                if (count > 0) "${activeIndex + 1}/$count" else "0",
+                color = Ink.Muted,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+        IconButton(onPrevious, enabled = count > 1) {
+            Icon(Symbols.Up, "Previous match", tint = if (count > 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
+        }
+        IconButton(onNext, enabled = count > 1) {
+            Icon(Symbols.Down, "Next match", tint = if (count > 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun TocSheet(entries: List<TocEntry>, currentPage: Int, onSelect: (Int) -> Unit, onDismiss: () -> Unit) {
+    val activeIdx = remember(entries, currentPage) { entries.indexOfLast { it.page <= currentPage } }
+    ReaderSheet(onDismiss) {
+        Column(Modifier.padding(horizontal = 24.dp)) {
+            Text("Table of contents", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(12.dp))
+            LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
+                itemsIndexed(entries, key = { idx, item -> "$idx:${item.page}:${item.title}" }, contentType = { _, _ -> "toc" }) { idx, entry ->
+                    val current = idx == activeIdx
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(entry.page) }
+                            .padding(start = (entry.depth.coerceIn(0, 4) * 16).dp, top = 14.dp, bottom = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            entry.title,
+                            Modifier.weight(1f).padding(end = 16.dp),
+                            color = if (current) Ink.Accent else Ink.Text,
+                            style = if (entry.depth == 0) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            (entry.page + 1).toString(),
+                            color = if (current) Ink.Accent else Ink.Muted,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -14,6 +14,7 @@ interface LibraryDao {
     fun observeBook(id: String): Flow<LibraryBook?>
     @Query("SELECT * FROM books WHERE id = :id") suspend fun book(id: String): BookEntity?
     @Query("SELECT * FROM books WHERE libraryKey = :key") suspend fun books(key: String): List<BookEntity>
+    @Query("DELETE FROM books WHERE libraryKey = :key") suspend fun deleteBooksForLibrary(key: String)
     @Upsert suspend fun upsertBooks(books: List<BookEntity>)
     @Query("UPDATE books SET coverPath = :path WHERE id = :id") suspend fun setCover(id: String, path: String?)
     @Query("UPDATE books SET available = 0 WHERE libraryKey = :key AND seenAt != :generation")

@@ -4,6 +4,7 @@ local.properties
 **/build/
 *.jks
 *.keystore
+signing.properties
 .idea/
 captures/
 artifacts/

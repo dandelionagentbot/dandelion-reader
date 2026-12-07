@@ -101,4 +101,72 @@ class PdfDownloadTest {
         val truncatedErr = runCatching { PdfDownload(validator).fetch(http(), book(), destination) { _, _ -> } }.exceptionOrNull()
         assertTrue(truncatedErr is InvalidPdfException)
     }
+
+    @Test fun `resumable download resumes with Range and If-Range on 206 Partial Content`() = runBlocking {
+        val destination = File(directory.root, "resumed.pdf")
+        val full = bytes
+        val split = full.size / 2
+        // First response drops midway after sending half the bytes + ETag.
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/pdf")
+                .setHeader("ETag", "\"v1-etag\"")
+                .setBody(Buffer().write(full.copyOfRange(0, split)))
+                .setHeader("Content-Length", full.size)
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END),
+        )
+        // Second response serves the remaining slice with 206 Partial Content.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Type", "application/pdf")
+                .setHeader("ETag", "\"v1-etag\"")
+                .setHeader("Content-Range", "bytes $split-${full.size - 1}/${full.size}")
+                .setBody(Buffer().write(full.copyOfRange(split, full.size))),
+        )
+        assertTrue(runCatching { PdfDownload(validator, resumable = true).fetch(http(), book(), destination) { _, _ -> } }.isFailure)
+        assertFalse(destination.exists())
+        assertTrue(PdfDownload.resumablePartialFile(destination).isFile)
+        assertEquals(split.toLong(), PdfDownload.resumablePartialFile(destination).length())
+
+        val count = PdfDownload(validator, resumable = true).fetch(http(), book(), destination) { _, _ -> }
+        assertEquals(24, count)
+        assertArrayEquals(full, destination.readBytes())
+        assertFalse(PdfDownload.resumablePartialFile(destination).exists())
+        assertFalse(PdfDownload.resumableMetaFile(destination).exists())
+
+        val req1 = server.takeRequest()
+        assertNull(req1.getHeader("Range"))
+        val req2 = server.takeRequest()
+        assertEquals("bytes=$split-", req2.getHeader("Range"))
+        assertEquals("\"v1-etag\"", req2.getHeader("If-Range"))
+    }
+
+    @Test fun `resumable download falls back cleanly on 200 OK and 416 Range Not Satisfiable`() = runBlocking {
+        val destination = File(directory.root, "fallback.pdf")
+        val full = bytes
+        val partial = PdfDownload.resumablePartialFile(destination)
+        val meta = PdfDownload.resumableMetaFile(destination)
+        partial.writeBytes(full.copyOfRange(0, full.size / 2))
+        meta.writeText("""{"owner":"test","url":"${book().pdfUrl}","validator":"\"old\""}""")
+
+        // Server rejects range with 416; client must clear partial and retry from 0.
+        server.enqueue(MockResponse().setResponseCode(416))
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/pdf").setBody(Buffer().write(full)))
+        val count = PdfDownload(validator, resumable = true).fetch(http(), book(), destination) { _, _ -> }
+        assertEquals(24, count)
+        assertArrayEquals(full, destination.readBytes())
+        assertEquals(2, server.requestCount)
+        assertNotNull(server.takeRequest().getHeader("Range"))
+        assertNull(server.takeRequest().getHeader("Range"))
+    }
+
+    @Test fun `ContentRangeParser parses valid ranges and rejects invalid headers`() {
+        assertEquals(ContentRange(100, 199, 500), ContentRangeParser.parse("bytes 100-199/500"))
+        assertEquals(ContentRange(0, 99, null), ContentRangeParser.parse("bytes 0-99/*"))
+        assertNull(ContentRangeParser.parse("bytes 200-100/500"))
+        assertNull(ContentRangeParser.parse("bytes 0-500/500"))
+        assertNull(ContentRangeParser.parse("items 0-10/20"))
+        assertNull(ContentRangeParser.parse(null))
+    }
 }
