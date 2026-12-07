@@ -47,7 +47,12 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
                 // Only sustained downloads need a foreground service. Short downloads stay quiet.
                 val now = SystemClock.elapsedRealtime()
                 if (now - started > 10_000 && now - lastNotification > 1000) {
-                    setForeground(notification(book.title, bytes, total))
+                    try {
+                        setForeground(notification(book.title, bytes, total))
+                    } catch (_: IllegalStateException) {
+                        // Android 12+ may restrict starting a foreground service while backgrounded;
+                        // continue downloading without failing the transfer.
+                    }
                     lastNotification = now
                 }
             }
@@ -56,13 +61,14 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
             withContext(NonCancellable) { repository.cleanupCancelledDownload(id, owner) }
             throw e
         } catch (e: Exception) {
-            val retry = e is IOException && e !is AuthenticationException && e !is CatalogException && runAttemptCount < 3 &&
-                e.message?.contains("storage", true) != true && e.message?.contains("PDF", true) != true
+            val retry = e is IOException && e !is AuthenticationException && e !is CatalogException &&
+                e !is InsufficientStorageException && e !is InvalidPdfException && runAttemptCount < 3
             repository.failDownload(id, owner, DownloadEntity(id, if (retry) DownloadEntity.QUEUED else DownloadEntity.FAILED,
-                error = when {
-                    e is AuthenticationException -> "Sign in again to download this PDF."
-                    e is SecurityException -> "This PDF is password-protected or uses unsupported security."
-                    e.message?.contains("PDF", true) == true -> "The server returned an incomplete or invalid PDF. Try downloading it again."
+                error = when (e) {
+                    is AuthenticationException -> "Sign in again to download this PDF."
+                    is SecurityException -> "This PDF is password-protected or uses unsupported security."
+                    is InsufficientStorageException -> "Not enough storage for this PDF."
+                    is InvalidPdfException -> "The server returned an incomplete or invalid PDF. Try downloading it again."
                     else -> LibraryRepository.userMessage(e)
                 }))
             if (retry) Result.retry() else Result.failure()
@@ -72,7 +78,9 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
     private fun notification(title: String, bytes: Long, total: Long): ForegroundInfo {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("pdf-downloads", "PDF downloads", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(applicationContext, 0, Intent(applicationContext, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val intent = Intent(applicationContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val open = PendingIntent.getActivity(applicationContext, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(applicationContext, "pdf-downloads")
             .setSmallIcon(R.drawable.ic_download).setContentTitle(title).setContentText("Saving PDF for offline reading")
             .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true).setSilent(true)

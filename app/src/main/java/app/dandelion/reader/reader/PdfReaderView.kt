@@ -32,6 +32,8 @@ class PdfReaderView(context: Context) : View(context) {
     private val pagePaint = Paint().apply { color = Color.WHITE }
     private val errorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics); textAlign = Paint.Align.CENTER }
     private val destination = RectF()
+    private val drawRequests = ArrayList<RenderKey>(48)
+    private val seenRequests = HashSet<RenderKey>(64)
     private val rendered: () -> Unit = { postInvalidateOnAnimation() }
     var onTap: (() -> Unit)? = null
     var onPosition: ((ReadingAnchor, Int, Boolean) -> Unit)? = null
@@ -109,15 +111,20 @@ class PdfReaderView(context: Context) : View(context) {
         }
     }
 
+    private fun enqueueRender(key: RenderKey) {
+        if (seenRequests.add(key)) drawRequests += key
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val document = engine ?: return
         val g = geometry ?: return
         val first = if (mode == ReadingMode.CONTINUOUS) g.pageAt(y / zoom) else (x / (width * zoom)).toInt().coerceIn(g.rects.indices)
         val last = if (mode == ReadingMode.CONTINUOUS) g.pageAt((y + height) / zoom) else min(g.rects.lastIndex, first + 1)
-        val requests = ArrayList<RenderKey>(48)
+        drawRequests.clear()
+        seenRequests.clear()
         // Paint previews first so a newly visible page immediately has content while sharp tiles finish.
-        for (page in first..last) requests += RenderKey(page)
+        for (page in first..last) enqueueRender(RenderKey(page))
         for (page in first..last) {
             val rect = g.rects[page]
             val left = (rect.left * zoom - x).toFloat()
@@ -134,8 +141,8 @@ class PdfReaderView(context: Context) : View(context) {
             val quality = min(1f, sqrt(document.tileBudget / (width.toFloat() * height * 4f * 1.8f)))
             val level = PdfEngine.levelForScale(actualScale * quality)
             val renderScale = PdfEngine.scaleForLevel(level)
-            val fullW = ceil(source.width * renderScale).toInt()
-            val fullH = ceil(source.height * renderScale).toInt()
+            val fullW = ceil(source.width * renderScale).toInt().coerceAtLeast(1)
+            val fullH = ceil(source.height * renderScale).toInt().coerceAtLeast(1)
             val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
             val startX = floor(max(0f, -left) / tileDisplaySize).toInt()
             val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullW - 1) / PdfEngine.TILE)
@@ -143,7 +150,7 @@ class PdfReaderView(context: Context) : View(context) {
             val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullH - 1) / PdfEngine.TILE)
             for (ty in startY..endY) for (tx in startX..endX) {
                 val key = RenderKey(page, level, tx, ty)
-                requests += key
+                enqueueRender(key)
                 document.bitmap(key)?.let { bitmap ->
                     val tileLeft = left + tx * tileDisplaySize
                     val tileTop = top + ty * tileDisplaySize
@@ -154,10 +161,10 @@ class PdfReaderView(context: Context) : View(context) {
         }
         // Nearby low-cost page previews bridge even fast flings; no bitmap per page is retained.
         for (distance in 1..3) {
-            if (last + distance < g.rects.size) requests += RenderKey(last + distance)
-            if (first - distance >= 0) requests += RenderKey(first - distance)
+            if (last + distance < g.rects.size) enqueueRender(RenderKey(last + distance))
+            if (first - distance >= 0) enqueueRender(RenderKey(first - distance))
         }
-        document.request(requests.distinct())
+        document.request(drawRequests)
     }
 
     private var pinchFirst = -1
@@ -173,7 +180,7 @@ class PdfReaderView(context: Context) : View(context) {
         val indices = (0 until event.pointerCount).filter { it != excluding }
         if (indices.size < 2) { finishPinch(); return }
         resetMotion(); multiTouch = true
-        if (mode == ReadingMode.BOOK && zoom <= 1.001f) {
+        if (mode == ReadingMode.BOOK && zoom <= 1.001f && width > 0) {
             bookPage = (x / width).roundToInt().coerceIn(0, (geometry?.rects?.size ?: 1) - 1)
             x = bookPage * width.toDouble(); y = 0.0; gesturePage = bookPage
         }
@@ -207,7 +214,7 @@ class PdfReaderView(context: Context) : View(context) {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean { performClick(); return true }
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val target = if (zoom > 1.025f) 1f else 2.5f
-            if (!ValueAnimator.areAnimatorsEnabled()) applyZoom(target, e.x, e.y)
+            if (!ValueAnimator.areAnimatorsEnabled()) { applyZoom(target, e.x, e.y); report(true) }
             else {
                 val start = zoom
                 zoomAnimator = ValueAnimator.ofFloat(start, target).apply {
@@ -241,11 +248,11 @@ class PdfReaderView(context: Context) : View(context) {
                     minX = 0; maxX = (width * (zoom - 1)).toInt().coerceAtLeast(0)
                     minY = 0; maxY = (g.documentHeight * zoom - height).toInt().coerceAtLeast(0)
                 } else {
-                    val rect = g.rects[bookPage]
-                    minX = ReadingGeometry.clampAxis(Double.NEGATIVE_INFINITY, rect.left * zoom, rect.width.toDouble() * zoom, width.toFloat()).toInt()
-                    maxX = ReadingGeometry.clampAxis(Double.POSITIVE_INFINITY, rect.left * zoom, rect.width.toDouble() * zoom, width.toFloat()).toInt()
-                    minY = ReadingGeometry.clampAxis(Double.NEGATIVE_INFINITY, rect.top * zoom, rect.height.toDouble() * zoom, height.toFloat()).toInt()
-                    maxY = ReadingGeometry.clampAxis(Double.POSITIVE_INFINITY, rect.top * zoom, rect.height.toDouble() * zoom, height.toFloat()).toInt()
+                    val rect = g.rects[bookPage.coerceIn(g.rects.indices)]
+                    minX = ReadingGeometry.clampAxis(Double.NEGATIVE_INFINITY, rect.left * zoom, rect.width.toDouble() * zoom, width.toFloat()).roundToInt()
+                    maxX = ReadingGeometry.clampAxis(Double.POSITIVE_INFINITY, rect.left * zoom, rect.width.toDouble() * zoom, width.toFloat()).roundToInt()
+                    minY = ReadingGeometry.clampAxis(Double.NEGATIVE_INFINITY, rect.top * zoom, rect.height.toDouble() * zoom, height.toFloat()).roundToInt()
+                    maxY = ReadingGeometry.clampAxis(Double.POSITIVE_INFINITY, rect.top * zoom, rect.height.toDouble() * zoom, height.toFloat()).roundToInt()
                 }
                 scroller.fling(x.toInt(), y.toInt(), -velocityX.toInt(), -velocityY.toInt(), minX, maxX, minY, maxY)
                 postInvalidateOnAnimation()
@@ -285,7 +292,7 @@ class PdfReaderView(context: Context) : View(context) {
         }
         gestures.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            if (mode == ReadingMode.BOOK && zoom <= 1.001f && !flung) {
+            if (mode == ReadingMode.BOOK && zoom <= 1.001f && !flung && width > 0) {
                 val displacement = x / width - gesturePage
                 val target = if (abs(displacement) > .18f) gesturePage + if (displacement > 0) 1 else -1 else gesturePage
                 animateToPage(target)

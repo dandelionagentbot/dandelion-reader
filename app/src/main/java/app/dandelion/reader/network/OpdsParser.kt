@@ -13,7 +13,7 @@ data class CatalogFeed(val books: List<BookEntity>, val navigation: List<Catalog
 
 /** OPDS 1.x/Atom, including Calibre-Web's XHTML metadata and relative proxy-prefixed links. */
 class OpdsParser {
-    private data class Node(val name: String, val attributes: Map<String, String>, val children: List<Node>, val text: String, val base: String) {
+    private data class Node(val name: String, val namespace: String, val attributes: Map<String, String>, val children: List<Node>, val text: String, val base: String) {
         fun attr(name: String) = attributes[name].orEmpty()
         fun child(name: String) = children.firstOrNull { it.name == name }
         fun value(name: String) = child(name)?.text.orEmpty().trim()
@@ -21,7 +21,7 @@ class OpdsParser {
 
     fun parse(xml: String, source: String, libraryKey: String, generation: Long = 0): CatalogFeed {
         val root = root(xml, source)
-        if (root.name != "feed" || root.attributes["namespace"] != "http://www.w3.org/2005/Atom")
+        if (root.name != "feed" || root.namespace != "http://www.w3.org/2005/Atom")
             throw CatalogException("This address did not return an OPDS catalog.")
         val links = root.children.filter { it.name == "link" }.mapNotNull(::link)
         val books = ArrayList<BookEntity>()
@@ -43,7 +43,7 @@ class OpdsParser {
                     ?: meta.firstOrNull { it.attr("property") == "belongs-to-collection" }?.text?.trim()
                     ?: Regex("(?im)^\\s*SERIES:\\s*(.+)$").find(description)?.groupValues?.get(1).orEmpty()
                 val pdf = acquisitions.firstOrNull { it.type.substringBefore(';').trim().lowercase() in setOf("application/pdf", "application/x-pdf") }
-                    ?: acquisitions.firstOrNull { it.title.equals("PDF", true) && it.type.substringBefore(';') in listOf("application/octet-stream", "") }
+                    ?: acquisitions.firstOrNull { it.title.equals("PDF", true) && it.type.substringBefore(';').trim().lowercase() in listOf("application/octet-stream", "") }
                 val id = remoteId.ifBlank { acquisitions.firstOrNull()?.href ?: cover?.href.orEmpty() }
                 if (id.isNotBlank()) books += BookEntity(
                     id = stableHash("$libraryKey|$id"), libraryKey = libraryKey, remoteId = id,
@@ -87,9 +87,18 @@ class OpdsParser {
             fun read(base: String, depth: Int): Node {
                 if (depth > 48 || ++nodes > 200_000) throw CatalogException("The catalog is too complex.")
                 val name = parser.name
-                val attrs = mutableMapOf("namespace" to parser.namespace.orEmpty())
-                for (i in 0 until parser.attributeCount) attrs[parser.getAttributeName(i)] = parser.getAttributeValue(i)
-                val inherited = attrs["base"]?.let { resolve(base, it) } ?: base
+                val namespace = parser.namespace.orEmpty()
+                val attrs = HashMap<String, String>(parser.attributeCount)
+                var xmlBase: String? = null
+                for (i in 0 until parser.attributeCount) {
+                    val attrName = parser.getAttributeName(i)
+                    val attrValue = parser.getAttributeValue(i)
+                    attrs[attrName] = attrValue
+                    if (attrName == "base" && (parser.getAttributeNamespace(i) == XML_NAMESPACE || parser.getAttributePrefix(i) == "xml")) {
+                        xmlBase = attrValue
+                    }
+                }
+                val inherited = xmlBase?.let { resolve(base, it) } ?: base
                 val children = ArrayList<Node>()
                 val text = StringBuilder()
                 while (parser.next() != XmlPullParser.END_DOCUMENT) {
@@ -102,7 +111,7 @@ class OpdsParser {
                             if (child.name in setOf("p", "div")) text.append('\n')
                         }
                         XmlPullParser.TEXT, XmlPullParser.CDSECT -> text.append(parser.text)
-                        XmlPullParser.END_TAG -> return Node(name, attrs, children, text.toString(), inherited)
+                        XmlPullParser.END_TAG -> return Node(name, namespace, attrs, children, text.toString(), inherited)
                     }
                 }
                 throw CatalogException("The catalog ended unexpectedly.")
@@ -114,6 +123,8 @@ class OpdsParser {
     }
 
     companion object {
+        private const val XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace"
+        private val NUMERIC_ENTITY = Regex("&#(x?[0-9a-fA-F]+);")
         fun resolve(base: String, href: String): String? {
             if (href.isBlank()) return null
             // HttpUrl percent-encodes braces; keep URI templates intact until a query is supplied.
@@ -125,8 +136,17 @@ class OpdsParser {
             return result
         }
         fun plainText(value: String): String = value.replace(Regex("(?i)<br\\s*/?>|</p>|</div>"), "\n")
-            .replace(Regex("<[^>]*>"), "").replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
-            .replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+            .replace(Regex("<[^>]*>"), "")
+            .replace(NUMERIC_ENTITY) { match ->
+                val raw = match.groupValues[1]
+                val codePoint = if (raw.startsWith("x", true)) raw.substring(1).toIntOrNull(16) else raw.toIntOrNull(10)
+                if (codePoint != null && Character.isValidCodePoint(codePoint) && codePoint > 0) String(Character.toChars(codePoint)) else match.value
+            }
+            .replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'")
+            .replace("&mdash;", "—").replace("&ndash;", "–").replace("&hellip;", "…")
+            .replace("&lsquo;", "‘").replace("&rsquo;", "’").replace("&ldquo;", "“").replace("&rdquo;", "”")
+            .replace("&amp;", "&")
             .replace(Regex("[ \\t]+"), " ").replace(Regex("\\n[ \\t]*\\n+"), "\n\n").trim()
     }
 }

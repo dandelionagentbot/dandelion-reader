@@ -46,4 +46,18 @@ class DownloadOwnershipTest {
             assertEquals(DownloadEntity.READY, db.library().download("book")?.state)
         } finally { partial.delete() }
     }
+
+    @Test fun `invalidating a corrupt PDF deletes the file so retry cancellation cannot resurrect it`() = runBlocking {
+        val file = repository.pdfFile("book").apply { parentFile?.mkdirs(); writeText("corrupt bytes") }
+        db.library().putDownload(DownloadEntity("book", DownloadEntity.READY, file.length(), file.length(), file.path))
+        repository.invalidatePdf("book")
+        assertFalse(file.exists())
+        val failed = db.library().download("book")
+        assertEquals(DownloadEntity.FAILED, failed?.state)
+        assertNull(failed?.path)
+        db.library().putDownload(DownloadEntity("book", DownloadEntity.QUEUED))
+        repository.beginDownload("book", "retry-1")
+        repository.cleanupCancelledDownload("book", "retry-1")
+        assertNull(db.library().download("book"))
+    }
 }

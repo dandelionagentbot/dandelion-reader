@@ -3,6 +3,7 @@ package app.dandelion.reader.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.work.*
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
@@ -12,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ExecutionException
 
 data class SyncStatus(val active: Boolean = false, val count: Int = 0, val error: String? = null, val needsAuthentication: Boolean = false)
 
@@ -51,8 +53,8 @@ class LibraryRepository(
         throw failure ?: CatalogException("Could not connect to the OPDS catalog.")
     }
 
-    fun refresh() {
-        if (mutableSync.value.active) return
+    @Synchronized fun refresh() {
+        if (refreshJob?.isActive == true || mutableSync.value.active) return
         refreshJob = scope.launch { synchronize() }
     }
 
@@ -79,9 +81,10 @@ class LibraryRepository(
                     connections.save(connection.at(connection.endpoint, template))
                 // Durable private cover files, independent of Coil's evictable memory cache.
                 val queue = kotlinx.coroutines.channels.Channel<BookEntity>(3)
+                val uniqueCovers = covers.distinctBy { it.id }
                 coroutineScope {
                     repeat(3) { launch { for (book in queue) cacheCover(http, book) } }
-                    covers.forEach { queue.send(it) }
+                    uniqueCovers.forEach { queue.send(it) }
                     queue.close()
                 }
                 preferences.synced(connection.libraryKey)
@@ -93,12 +96,13 @@ class LibraryRepository(
 
     suspend fun searchServer(query: String) = withContext(Dispatchers.IO) {
         val connection = connections.connection.value ?: return@withContext
-        OpdsClient(TrustedHttp(connection)).search(query) { batch ->
+        val http = TrustedHttp(connection)
+        OpdsClient(http).search(query) { batch ->
             val merged = batch.map { incoming -> dao.book(incoming.id)?.let {
-                incoming.copy(coverPath = it.coverPath, seenAt = it.seenAt)
+                incoming.copy(coverPath = it.coverPath?.takeIf { path -> File(path).isFile }, seenAt = it.seenAt)
             } ?: incoming }
             dao.upsertBooks(merged)
-            merged.filter { it.coverPath == null }.forEach { cacheCover(TrustedHttp(connection), it) }
+            merged.filter { it.coverUrl != null && it.coverPath == null }.forEach { cacheCover(http, it) }
         }
     }
 
@@ -134,7 +138,8 @@ class LibraryRepository(
             while (maxOf(options.outWidth, options.outHeight) / sample > 1200) sample *= 2
             options.inJustDecodeBounds = false; options.inSampleSize = sample
             val bitmap = BitmapFactory.decodeFile(raw.path, options) ?: return
-            try { partial.outputStream().use { bitmap.compress(Bitmap.CompressFormat.WEBP, 88, it) } }
+            val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+            try { partial.outputStream().use { bitmap.compress(format, 88, it) } }
             finally { bitmap.recycle() }
             if (partial.renameTo(target)) {
                 dao.setCover(book.id, target.path)
@@ -148,29 +153,34 @@ class LibraryRepository(
     fun pdfFile(id: String): File = File(pdfDirectory, "${stableHash(id)}.pdf")
 
     suspend fun localPdf(id: String): File? = withContext(Dispatchers.IO) {
-        downloadMutation.withLock {
-            val download = dao.download(id) ?: return@withLock null
-            val file = pdfFile(id)
-            if (download.state == DownloadEntity.READY && download.path == file.path && file.isFile && file.length() > 0) file
-            else if (file.isFile && download.active && runCatching { AndroidPdfValidator().validate(file) }.isSuccess) {
-                // Recover the narrow crash window between atomic file promotion and the Room commit.
-                dao.putDownload(DownloadEntity(id, DownloadEntity.READY, file.length(), file.length(), file.path))
-                file
-            } else { if (download.state == DownloadEntity.READY) dao.deleteDownload(id); null }
-        }
+        downloadMutation.withLock { localPdfLocked(id) }
     }
 
-    suspend fun enqueue(book: BookEntity) {
-        if (book.pdfUrl == null || localPdf(book.id) != null) return
-        val existing = dao.download(book.id)
-        if (existing?.active != true) dao.putDownload(DownloadEntity(book.id))
-        val request = OneTimeWorkRequestBuilder<PdfDownloadWorker>()
-            .setInputData(workDataOf("bookId" to book.id))
-            // CONNECTED requires Android internet validation on modern WorkManager. A LAN-only
-            // Calibre server can be reachable without public internet; try the approved server directly.
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
-            .addTag("pdf-download").build()
-        work.enqueueUniqueWork(workName(book.id), ExistingWorkPolicy.KEEP, request).result.awaitResult()
+    private suspend fun localPdfLocked(id: String): File? {
+        val download = dao.download(id) ?: return null
+        val file = pdfFile(id)
+        return if (download.state == DownloadEntity.READY && download.path == file.path && file.isFile && file.length() > 0) file
+        else if (file.isFile && download.active && runCatching { AndroidPdfValidator().validate(file) }.isSuccess) {
+            // Recover the narrow crash window between atomic file promotion and the Room commit.
+            dao.putDownload(DownloadEntity(id, DownloadEntity.READY, file.length(), file.length(), file.path))
+            file
+        } else { if (download.state == DownloadEntity.READY) dao.deleteDownload(id); null }
+    }
+
+    suspend fun enqueue(book: BookEntity) = withContext(Dispatchers.IO) {
+        if (book.pdfUrl == null) return@withContext
+        downloadMutation.withLock {
+            if (localPdfLocked(book.id) != null) return@withLock
+            val existing = dao.download(book.id)
+            if (existing?.active != true) dao.putDownload(DownloadEntity(book.id))
+            val request = OneTimeWorkRequestBuilder<PdfDownloadWorker>()
+                .setInputData(workDataOf("bookId" to book.id))
+                // CONNECTED requires Android internet validation on modern WorkManager. A LAN-only
+                // Calibre server can be reachable without public internet; try the approved server directly.
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
+                .addTag("pdf-download").build()
+            work.enqueueUniqueWork(workName(book.id), ExistingWorkPolicy.KEEP, request).result.awaitResult()
+        }
     }
 
     suspend fun cancelDownload(id: String) {
@@ -237,21 +247,29 @@ class LibraryRepository(
             // Check each owner immediately before deletion: work may start during reconciliation.
             if (owner == null || work.getWorkInfoById(owner).awaitResult()?.state?.isFinished != false) partial.delete()
         }
-        for (download in dao.downloads()) {
-            val file = pdfFile(download.bookId)
-            if (download.state == DownloadEntity.READY) {
-                if (!file.isFile) dao.deleteDownload(download.bookId)
-                else if (file.length() != download.bytes || runCatching { PdfIntegrity.check(file) }.isFailure)
-                    dao.putDownload(download.copy(state = DownloadEntity.FAILED, error = "The saved PDF is damaged. Download it again."))
-            }
-            if (download.active) {
-                val infos = work.getWorkInfosForUniqueWork(workName(download.bookId)).awaitResult()
-                if (infos.none { !it.state.isFinished }) {
-                    if (file.isFile) {
-                        val valid = runCatching { AndroidPdfValidator().validate(file) }.isSuccess
-                        if (valid) dao.putDownload(download.copy(state = DownloadEntity.READY, bytes = file.length(), total = file.length(), path = file.path, error = null))
-                        else { file.delete(); dao.putDownload(download.copy(state = DownloadEntity.FAILED, error = "The PDF is damaged. Download it again.")) }
-                    } else dao.putDownload(download.copy(state = DownloadEntity.FAILED, error = "Download interrupted. Tap to retry."))
+        coverDirectory.listFiles()?.filter { it.name.endsWith(".incoming") || it.name.endsWith(".part") }?.forEach { temp ->
+            val bookId = temp.name.substringBeforeLast('.')
+            if (bookId !in coversInFlight) temp.delete()
+        }
+        for (snapshot in dao.downloads()) {
+            downloadMutation.withLock {
+                val download = dao.download(snapshot.bookId) ?: return@withLock
+                val file = pdfFile(download.bookId)
+                if (download.state == DownloadEntity.READY) {
+                    if (!file.isFile) dao.deleteDownload(download.bookId)
+                    else if (file.length() != download.bytes || runCatching { PdfIntegrity.check(file) }.isFailure) {
+                        file.delete()
+                        dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "The saved PDF is damaged. Download it again."))
+                    }
+                } else if (download.active && download.bookId !in downloadOwners) {
+                    val infos = work.getWorkInfosForUniqueWork(workName(download.bookId)).awaitResult()
+                    if (infos.none { !it.state.isFinished }) {
+                        if (file.isFile) {
+                            val valid = runCatching { AndroidPdfValidator().validate(file) }.isSuccess
+                            if (valid) dao.putDownload(download.copy(state = DownloadEntity.READY, bytes = file.length(), total = file.length(), path = file.path, error = null))
+                            else { file.delete(); dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "The PDF is damaged. Download it again.")) }
+                        } else dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "Download interrupted. Tap to retry."))
+                    }
                 }
             }
         }
@@ -261,15 +279,22 @@ class LibraryRepository(
         scope.launch { progressMutex.withLock { dao.saveProgress(progress) } }
     }
 
+    suspend fun markUnread(id: String) = progressMutex.withLock { dao.markUnread(id) }
+
     suspend fun invalidatePdf(id: String) = downloadMutation.withLock {
         val old = dao.download(id) ?: return@withLock
-        if (!old.active) dao.putDownload(old.copy(state = DownloadEntity.FAILED, error = "The saved PDF could not be opened. Download it again."))
+        if (!old.active) {
+            pdfFile(id).delete()
+            dao.putDownload(old.copy(state = DownloadEntity.FAILED, path = null, error = "The saved PDF could not be opened. Download it again."))
+        }
     }
 
     companion object {
         fun workName(id: String) = "pdf-${stableHash(id)}"
         fun userMessage(error: Throwable): String = when (error) {
             is AuthenticationException -> "Check your username and password."
+            is InsufficientStorageException -> "Not enough storage for this PDF."
+            is InvalidPdfException -> "The server returned an incomplete or invalid PDF. Try downloading it again."
             is javax.net.ssl.SSLException -> "The server's TLS certificate could not be verified."
             is java.net.UnknownHostException -> "Server not found. Check the address and your network."
             is java.net.SocketTimeoutException -> "The server took too long to respond. Try again."
@@ -282,5 +307,10 @@ class LibraryRepository(
 }
 
 private suspend fun <T> com.google.common.util.concurrent.ListenableFuture<T>.awaitResult(): T = suspendCancellableCoroutine { continuation ->
-    addListener({ try { continuation.resumeWith(Result.success(get())) } catch (e: Exception) { continuation.resumeWith(Result.failure(e)) } }, java.util.concurrent.Executor { it.run() })
+    addListener({
+        if (!continuation.isActive) return@addListener
+        try { continuation.resumeWith(Result.success(get())) }
+        catch (e: ExecutionException) { continuation.resumeWith(Result.failure(e.cause ?: e)) }
+        catch (e: Exception) { continuation.resumeWith(Result.failure(e)) }
+    }, java.util.concurrent.Executor { it.run() })
 }

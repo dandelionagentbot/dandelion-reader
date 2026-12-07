@@ -71,8 +71,31 @@ class OpdsClientTest {
         val base = connection().at(connection().endpoint, server.url("/calibre/opds/search").toString() + "/{searchTerms}")
         val books = mutableListOf<BookEntity>()
         OpdsClient(TrustedHttp(base)).search("José / garden") { books += it }
-        assertEquals("/calibre/opds/search/Jos%C3%A9%20%2F%20garden", server.takeRequest().path)
+        val recorded = server.takeRequest()
+        assertEquals("/calibre/opds/search/Jos%C3%A9%20%2F%20garden", recorded.path)
+        assertEquals("DandelionReader/${BuildConfig.VERSION_NAME}", recorded.getHeader("User-Agent"))
         assertEquals(1, books.size)
+    }
+    @Test fun `server search strips optional OpenSearch parameters while rejecting unknown required ones`() = runBlocking {
+        server.enqueue(MockResponse().setBody(OpdsParserTest.fixture("books-next.xml")))
+        val optionalTemplate = server.url("/calibre/opds/search").toString() + "?q={searchTerms}&lang={language?}&enc={inputEncoding?}"
+        val books = mutableListOf<BookEntity>()
+        OpdsClient(TrustedHttp(connection().at(connection().endpoint, optionalTemplate))).search("garden") { books += it }
+        assertEquals("/calibre/opds/search?q=garden&lang=&enc=", server.takeRequest().path)
+        assertEquals(1, books.size)
+
+        val requiredUnknown = server.url("/calibre/opds/search").toString() + "?q={searchTerms}&tenant={tenantId}"
+        OpdsClient(TrustedHttp(connection().at(connection().endpoint, requiredUnknown))).search("garden") { books += it }
+        assertEquals(1, server.requestCount)
+    }
+    @Test fun `404 distinguishes catalog lookups from binary downloads`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val http = TrustedHttp(connection())
+        val catalogErr = runCatching { http.text(connection().endpoint) }.exceptionOrNull()
+        val fileErr = runCatching { http.get(server.url("/calibre/opds/download/1/pdf").toString(), "application/pdf").close() }.exceptionOrNull()
+        assertTrue(catalogErr?.message.orEmpty().contains("OPDS catalog"))
+        assertTrue(fileErr?.message.orEmpty().contains("requested file"))
     }
     @Test fun `HTTP must be explicitly approved and URL normalization preserves ports prefixes and Tailscale hosts`() {
         assertThrows(IllegalArgumentException::class.java) { ServerAddress.candidates("http://shelf.tail123.ts.net:8083/calibre", false) }

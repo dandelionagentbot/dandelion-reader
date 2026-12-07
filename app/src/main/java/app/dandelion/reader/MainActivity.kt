@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -51,7 +52,7 @@ fun DandelionApp(vm: LibraryViewModel = viewModel()) {
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
-    SideEffect {
+    LaunchedEffect(open) {
         open?.let { id -> context.startActivity(Intent(context, ReaderActivity::class.java).putExtra("bookId", id)); vm.openReader.value = null }
     }
     LaunchedEffect(message) { message?.let { snackbar.showSnackbar(it); vm.message.value = null } }
@@ -60,7 +61,7 @@ fun DandelionApp(vm: LibraryViewModel = viewModel()) {
         connection == null || editing -> ConnectionScreen(connection, connecting, error, { vm.editConnection(false) }, vm::connect)
         else -> Box(Modifier.fillMaxSize()) {
             LibraryScreen(vm, { sheet = "settings" }, { sheet = "book:$it" }, { sheet = "filters" })
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = androidx.compose.ui.unit.Dp(76f)))
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
             when {
                 sheet == "settings" -> SettingsSheet(vm) { sheet = null }
                 sheet == "filters" -> FilterSheet(ui.allBooks, ui.query.filterKind, ui.query.filter, vm::filter) { sheet = null }

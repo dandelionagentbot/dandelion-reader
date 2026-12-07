@@ -3,6 +3,7 @@ package app.dandelion.reader.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -13,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,7 +29,13 @@ fun ConnectionScreen(existing: Connection?, busy: Boolean, error: String?, onBac
     var password by remember { mutableStateOf(existing?.password.orEmpty()) }
     var approveHttp by rememberSaveable { mutableStateOf(existing?.allowHttp ?: false) }
     val focus = LocalFocusManager.current
-    val submit = { focus.clearFocus(); onConnect(address, username, password, approveHttp) }
+    val submit = {
+        if (!busy && address.isNotBlank()) {
+            focus.clearFocus()
+            val allowHttp = approveHttp && address.trim().startsWith("http://", true)
+            onConnect(address, username, password, allowHttp)
+        }
+    }
     if (existing != null) BackHandler(onBack = onBack)
     Box(Modifier.fillMaxSize().background(Ink.Background).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
     Column(Modifier.fillMaxHeight().widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -47,8 +55,8 @@ fun ConnectionScreen(existing: Connection?, busy: Boolean, error: String?, onBac
         Spacer(Modifier.height(12.dp))
         ConnectionField(password, { password = it }, "Password", KeyboardType.Password, ImeAction.Done, true, !busy, submit)
         if (address.trim().startsWith("http://", true)) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp).toggleableHttp(approveHttp, !busy) { approveHttp = !approveHttp }, verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(approveHttp, { approveHttp = it }, enabled = !busy)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp).toggleable(value = approveHttp, enabled = !busy, role = Role.Checkbox, onValueChange = { approveHttp = it }), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(approveHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
                 Column { Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
                     Text("Credentials travel without encryption.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted) }
             }
@@ -70,9 +78,6 @@ fun ConnectionScreen(existing: Connection?, busy: Boolean, error: String?, onBac
     }
     }
 }
-
-private fun Modifier.toggleableHttp(value: Boolean, enabled: Boolean, action: () -> Unit): Modifier =
-    this.then(Modifier.clickable(enabled = enabled, onClickLabel = if (value) "Stop trusting HTTP" else "Trust HTTP", onClick = action))
 
 @Composable
 private fun ConnectionField(value: String, change: (String) -> Unit, label: String, type: KeyboardType, action: ImeAction,

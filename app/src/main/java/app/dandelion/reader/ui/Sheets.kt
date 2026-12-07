@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import app.dandelion.reader.BuildConfig
@@ -85,7 +87,7 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
 @Composable
 fun SettingsSheet(vm: LibraryViewModel, dismiss: () -> Unit) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
-    val connection by vm.connection.collectAsState()
+    val connection by vm.connection.collectAsStateWithLifecycle()
     ReaderSheet(dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text("Settings", style = MaterialTheme.typography.headlineMedium)
@@ -93,9 +95,9 @@ fun SettingsSheet(vm: LibraryViewModel, dismiss: () -> Unit) {
             Text("Default reading mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
             ModePicker(preferences.mode, vm::mode)
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp).toggleable(value = preferences.keepAwake, role = Role.Switch, onValueChange = vm::keepAwake).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Keep screen awake", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(preferences.keepAwake, vm::keepAwake)
+                Switch(preferences.keepAwake, onCheckedChange = null)
             }
             SectionLabel("Library")
             Text(connection?.endpoint.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
@@ -130,8 +132,9 @@ fun FilterSheet(books: List<LibraryBook>, kind: String, selected: String, onSele
     var category by rememberSaveable { mutableStateOf(kind.ifBlank { "author" }) }
     var query by rememberSaveable { mutableStateOf("") }
     val values = remember(books, category, query) {
+        val needle = normalizeSearch(query)
         books.flatMap { if (category == "author") it.book.authors else it.book.tags }.distinct()
-            .filter { normalizeSearch(it).contains(normalizeSearch(query)) }.sortedBy(::normalizeSearch)
+            .filter { normalizeSearch(it).contains(needle) }.sortedBy(::normalizeSearch)
     }
     ReaderSheet(dismiss) {
         Column(Modifier.padding(horizontal = 24.dp)) {
@@ -174,8 +177,10 @@ fun DownloadSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit) 
             Spacer(Modifier.height(22.dp))
             if (active) {
                 if ((download?.total ?: 0) > 0) {
-                    LinearProgressIndicator(progress = { (download!!.bytes.toFloat() / download.total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
-                    Text("${formatBytes(download!!.bytes)} of ${formatBytes(download.total)}", Modifier.padding(top = 10.dp), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    val total = download!!.total
+                    LinearProgressIndicator(progress = { (download.bytes.toFloat() / total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
+                    val summary = if (download.bytes <= total) "${formatBytes(download.bytes)} of ${formatBytes(total)}" else formatBytes(download.bytes)
+                    Text(summary, Modifier.padding(top = 10.dp), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line)
                 TextButton({ vm.cancelDownload(item.book.id) }, Modifier.padding(top = 14.dp)) { Text("Cancel download") }
             } else if (download?.state == DownloadEntity.FAILED) Button({ vm.download(item) }, shape = RoundedCornerShape(14.dp)) { Text("Try again") }
@@ -197,4 +202,9 @@ fun ActionRow(label: String, icon: androidx.compose.ui.graphics.vector.ImageVect
 }
 
 @Composable private fun SectionLabel(text: String) { Text(text, Modifier.padding(top = 28.dp, bottom = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium) }
-fun formatBytes(bytes: Long): String = if (bytes >= 1024 * 1024) String.format(java.util.Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024)) else "${(bytes / 1024).coerceAtLeast(0)} KB"
+fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.getDefault(), "%.2f GB", bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> String.format(java.util.Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024))
+    bytes > 0 -> "${(bytes / 1024).coerceAtLeast(1)} KB"
+    else -> "0 KB"
+}

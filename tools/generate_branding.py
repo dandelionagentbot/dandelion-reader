@@ -26,9 +26,12 @@ if __name__ == '__main__':
     for mono, suffix in [(False, ''), (True, '-monochrome')]:
         (brand / f'dandelion-reader{suffix}.svg').write_text(svg(mono))
         (drawables / ('dandelion_monochrome.xml' if mono else 'dandelion_mark.xml')).write_text(vector(mono))
-    for version in [26, 33]:
-        folder = ROOT / f'app/src/main/res/mipmap-anydpi-v{version}'; folder.mkdir(parents=True, exist_ok=True)
-        xml = '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@color/icon_background"/>\n    <foreground android:drawable="@drawable/dandelion_mark"/>\n'
-        if version == 33: xml += '    <monochrome android:drawable="@drawable/dandelion_monochrome"/>\n'
-        xml += '</adaptive-icon>\n'
-        for name in ['ic_launcher.xml', 'ic_launcher_round.xml']: (folder / name).write_text(xml)
+    folder = ROOT / 'app/src/main/res/mipmap-anydpi'; folder.mkdir(parents=True, exist_ok=True)
+    xml = (
+        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <background android:drawable="@color/icon_background"/>\n'
+        '    <foreground android:drawable="@drawable/dandelion_mark"/>\n'
+        '    <monochrome android:drawable="@drawable/dandelion_monochrome"/>\n'
+        '</adaptive-icon>\n'
+    )
+    for name in ['ic_launcher.xml', 'ic_launcher_round.xml']: (folder / name).write_text(xml)

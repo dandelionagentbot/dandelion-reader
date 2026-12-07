@@ -62,5 +62,19 @@ class OpdsParserTest {
         assertEquals("Waiting for a PDF", book.title)
         assertNull(book.pdfUrl); assertNull(book.coverUrl)
     }
+    @Test fun `plainText decodes numeric and typography HTML entities without double unescaping`() {
+        val text = OpdsParser.plainText("<p>Don&#8217;t panic &mdash; read &amp;lt;books&amp;gt; &apos;now&#x2019; &hellip;</p>")
+        assertEquals("Don\u2019t panic — read &lt;books&gt; 'now\u2019 …", text)
+    }
+    @Test fun `fallback octet-stream PDF link handles uppercase and MIME parameters`() {
+        val xml = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>urn:uuid:oct</id><title>Scan</title><link rel="http://opds-spec.org/acquisition" title="PDF" type="Application/Octet-Stream; charset=binary" href="/dl/scan.pdf"/></entry></feed>"""
+        val book = parser.parse(xml, "https://host/opds", "home").books.single()
+        assertEquals("https://host/dl/scan.pdf", book.pdfUrl)
+    }
+    @Test fun `non xml base attribute does not hijack relative link resolution`() {
+        val xml = """<feed xmlns="http://www.w3.org/2005/Atom" namespace="not-atom"><entry base="/wrong/"><id>urn:uuid:base</id><title>Base</title><link rel="http://opds-spec.org/acquisition" type="application/pdf" href="7.pdf"/></entry></feed>"""
+        val book = parser.parse(xml, "https://host/calibre/opds/", "home").books.single()
+        assertEquals("https://host/calibre/opds/7.pdf", book.pdfUrl)
+    }
     companion object { fun fixture(name: String) = requireNotNull(OpdsParserTest::class.java.getResource("/fixtures/$name")).readText() }
 }

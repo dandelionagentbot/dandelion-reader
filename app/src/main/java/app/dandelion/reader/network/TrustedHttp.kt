@@ -1,5 +1,6 @@
 package app.dandelion.reader.network
 
+import app.dandelion.reader.BuildConfig
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -24,7 +25,7 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
         repeat(6) {
             val request = Request.Builder().url(url)
                 .header("Authorization", Credentials.basic(connection.username, connection.password, Charsets.UTF_8))
-                .header("User-Agent", "DandelionReader/1.0")
+                .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}")
                 .apply { if (accept != null) header("Accept", accept) }.build()
             val call = client.newCall(request)
             val response = call.await()
@@ -38,7 +39,9 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
                 }
                 if (!response.isSuccessful) {
                     val code = response.code; response.close()
-                    throw CatalogException(if (code == 404) "OPDS catalog not found at this address." else "The server returned HTTP $code.")
+                    val notFound = if (accept?.contains("xml") == true || accept == null)
+                        "OPDS catalog not found at this address." else "The requested file was not found on the server."
+                    throw CatalogException(if (code == 404) notFound else "The server returned HTTP $code.")
                 }
                 return TrustedResponse(response, call)
             }

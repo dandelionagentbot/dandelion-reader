@@ -80,7 +80,25 @@ class PdfDownloadTest {
         val destination = File(directory.root, "book.pdf")
         server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
         val result = runCatching { PdfDownload(validator, freeSpace = { 0 }).fetch(http(), book(), destination) { _, _ -> } }
-        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("storage"))
+        assertTrue(result.exceptionOrNull() is InsufficientStorageException)
+        assertEquals("Not enough storage for this PDF.", LibraryRepository.userMessage(result.exceptionOrNull()!!))
         assertFalse(destination.exists()); assertFalse(directory.root.listFiles().orEmpty().any { it.name.endsWith(".part") })
+    }
+    @Test fun `chunked transfer with stale OPDS length still validates and succeeds`() = runBlocking {
+        val destination = File(directory.root, "book.pdf")
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/pdf").setChunkedBody(Buffer().write(bytes), 256))
+        val staleLengthBook = book().copy(pdfBytes = bytes.size.toLong() + 1024)
+        val count = PdfDownload(validator).fetch(http(), staleLengthBook, destination) { _, _ -> }
+        assertEquals(24, count)
+        assertArrayEquals(bytes, destination.readBytes())
+    }
+    @Test fun `invalid PDF responses raise InvalidPdfException`() = runBlocking {
+        val destination = File(directory.root, "book.pdf")
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("<html>login</html>"))
+        val htmlErr = runCatching { PdfDownload(validator).fetch(http(), book(), destination) { _, _ -> } }.exceptionOrNull()
+        assertTrue(htmlErr is InvalidPdfException)
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/pdf").setBody(Buffer().write(bytes.copyOf(bytes.size / 2))))
+        val truncatedErr = runCatching { PdfDownload(validator).fetch(http(), book(), destination) { _, _ -> } }.exceptionOrNull()
+        assertTrue(truncatedErr is InvalidPdfException)
     }
 }
