@@ -4,6 +4,7 @@ import android.graphics.*
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.File
@@ -34,7 +35,7 @@ class PdfEngine private constructor(
     @Volatile var onRendered: (() -> Unit)? = null
     @Volatile var onError: (() -> Unit)? = null
     @Volatile private var closed = false
-    private var lastRequest: List<RenderKey> = emptyList()
+    @Volatile private var lastRequest: List<RenderKey> = emptyList()
     val cacheBytes: Int get() = previews.size() + tiles.size()
     val cacheLimit: Int get() = budget
 
@@ -54,7 +55,7 @@ class PdfEngine private constructor(
                             if (key.level == 0) previews.put(key, result) else tiles.put(key, result)
                         } catch (_: OutOfMemoryError) {
                             closeRenderPage()
-                            tiles.evictAll(); previews.evictAll(); failed += key; onError?.invoke()
+                            tiles.evictAll(); previews.evictAll(); lastRequest = emptyList(); failed += key; onError?.invoke()
                         } catch (_: Exception) { closeRenderPage(); failed += key; onError?.invoke() }
                         onRendered?.invoke()
                     }
@@ -73,7 +74,11 @@ class PdfEngine private constructor(
 
     fun bitmap(key: RenderKey): Bitmap? = if (key.level == 0) previews.get(key) else tiles.get(key)
     fun request(keys: List<RenderKey>) {
-        if (!closed && keys != lastRequest) { lastRequest = keys; requests.trySend(keys) }
+        if (!closed && keys != lastRequest) {
+            val snapshot = ArrayList(keys)
+            lastRequest = snapshot
+            requests.trySend(snapshot)
+        }
     }
     fun pageFailed(page: Int) = failed.contains(RenderKey(page))
     fun previewScale(page: Int): Float = minOf(480f / pages[page].width,
@@ -104,7 +109,7 @@ class PdfEngine private constructor(
         val width = if (key.level == 0) fullWidth else min(TILE, fullWidth - x)
         val height = if (key.level == 0) fullHeight else min(TILE, fullHeight - y)
         require(width > 0 && height > 0)
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(width, height)
         bitmap.eraseColor(Color.WHITE)
         try {
             // Adjacent tiles reuse the native page's parsed content and decoded-image cache.

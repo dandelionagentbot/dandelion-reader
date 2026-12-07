@@ -42,7 +42,7 @@ import kotlin.math.roundToInt
 @Composable
 fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (String) -> Unit, onFilters: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val status by vm.sync.collectAsState()
+    val status by vm.sync.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
     val topProtection = Ink.Background.copy(alpha = .96f)
@@ -93,7 +93,10 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
                 }
                 if (ui.query.destination == Destination.LIBRARY && ui.query.text.isBlank() && ui.query.filter.isBlank() && continueReading != null) {
                     item(key = "continue", span = { GridItemSpan(maxLineSpan) }, contentType = "continue") {
-                        ContinueReading(continueReading, context, { vm.open(continueReading) }, { onDetails(continueReading.book.id) })
+                        ContinueReading(continueReading, context, {
+                            if (continueReading.book.pdfUrl != null || continueReading.download?.state == DownloadEntity.READY) vm.open(continueReading)
+                            else onDetails(continueReading.book.id)
+                        }, { onDetails(continueReading.book.id) })
                     }
                 }
                 item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
@@ -180,8 +183,14 @@ private fun BookTile(item: LibraryBook, context: android.content.Context, onClic
                 Box(contentAlignment = Alignment.Center) { Icon(Symbols.Downloaded, null, Modifier.size(14.dp), tint = Ink.Accent) }
             }
             if (progress?.started == true) LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Background.copy(alpha = .4f), drawStopIndicator = {})
-            if (item.download?.active == true) LinearProgressIndicator(progress = { if (item.download.total > 0) (item.download.bytes.toFloat() / item.download.total).coerceIn(0f, 1f) else 0f },
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp), color = Ink.Warm, trackColor = Ink.Line, drawStopIndicator = {})
+            if (item.download?.active == true) {
+                if (item.download.total > 0) {
+                    LinearProgressIndicator(progress = { (item.download.bytes.toFloat() / item.download.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp), color = Ink.Warm, trackColor = Ink.Line, drawStopIndicator = {})
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp), color = Ink.Warm, trackColor = Ink.Line)
+                }
+            }
         }
         Spacer(Modifier.height(9.dp))
         Text(item.book.title, color = Ink.Text, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)

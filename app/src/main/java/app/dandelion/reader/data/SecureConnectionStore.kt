@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import app.dandelion.reader.network.Connection
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -37,12 +38,23 @@ class SecureConnectionStore(context: Context) {
     @Synchronized fun save(connection: Connection) {
         val json = JSONObject().put("endpoint", connection.endpoint).put("username", connection.username)
             .put("password", connection.password).put("allowHttp", connection.allowHttp).put("search", connection.searchTemplate.orEmpty())
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val sealed = cipher.iv + cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
+        val payload = json.toString().toByteArray(Charsets.UTF_8)
+        val sealed = try {
+            encrypt(payload)
+        } catch (_: GeneralSecurityException) {
+            // If the Keystore key was invalidated or corrupted, rotate the alias and retry once.
+            runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(ALIAS) } }
+            encrypt(payload)
+        }
         check(prefs.edit().putString("sealed", Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()) { "Could not securely save the connection." }
         mutable.value = connection
         unreadable = false
+    }
+
+    private fun encrypt(payload: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        return cipher.iv + cipher.doFinal(payload)
     }
 
     private fun key(): SecretKey {

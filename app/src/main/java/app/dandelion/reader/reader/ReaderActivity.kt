@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +71,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var slider by remember { mutableStateOf<Float?>(null) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
+    LaunchedEffect(controls) { if (!controls) slider = null }
     LaunchedEffect(mode) {
         if (android.animation.ValueAnimator.areAnimatorsEnabled()) { modeOpacity.snapTo(.5f); modeOpacity.animateTo(1f, tween(140)) }
         else modeOpacity.snapTo(1f)
@@ -166,9 +169,25 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     }
     if (showJump) {
         var page by remember { mutableStateOf((progress.page + 1).toString()) }
+        val valid = page.toIntOrNull()?.let { it in 1..progress.pageCount } == true
+        val jump = {
+            page.toIntOrNull()?.takeIf { it in 1..progress.pageCount }?.let {
+                reference.view?.jumpTo(it - 1)
+                showJump = false
+            }
+        }
         AlertDialog(onDismissRequest = { showJump = false }, title = { Text("Go to page") },
-            text = { OutlinedTextField(page, { page = it.filter(Char::isDigit).take(7) }, label = { Text("Page 1–${progress.pageCount}") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) },
-            confirmButton = { TextButton({ page.toIntOrNull()?.let { reference.view?.jumpTo(it - 1) }; showJump = false }, enabled = page.toIntOrNull()?.let { it in 1..progress.pageCount } == true) { Text("Go") } },
+            text = {
+                OutlinedTextField(
+                    value = page,
+                    onValueChange = { page = it.filter(Char::isDigit).take(7) },
+                    label = { Text("Page 1–${progress.pageCount}") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { jump() }),
+                )
+            },
+            confirmButton = { TextButton({ jump() }, enabled = valid) { Text("Go") } },
             dismissButton = { TextButton({ showJump = false }) { Text("Cancel") } }, containerColor = Ink.Surface)
     }
 }

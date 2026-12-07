@@ -61,13 +61,17 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                 else -> true
             }
             tabMatch && filterMatch && search.matches(item.book.searchText)
-        }.let { list -> if (filter.destination == Destination.READING) list.sortedByDescending { it.progress?.lastRead }
-            else list.sortedBy { it.book.searchText } }
+        }.let { list ->
+            if (filter.destination == Destination.READING) list.sortedByDescending { it.progress?.lastRead }
+            else list.map { it to (normalizeSearch(it.book.title) to normalizeSearch(it.book.author)) }
+                .sortedWith(compareBy({ it.second.first }, { it.second.second }))
+                .map { it.first }
+        }
         LibraryUi(visible, all, filter, connected)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
 
     init {
-        connectivity.registerDefaultNetworkCallback(callback)
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
         viewModelScope.launch {
             app.initialized.await(); initialized.value = true
             if (app.connections.unreadable) connectionError.value = "Your saved connection could not be unlocked. Connect again."
@@ -131,7 +135,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             catch (e: Exception) { if (e is CancellationException) throw e; message.value = LibraryRepository.userMessage(e) }
         }
     }
-    fun dismissDownload() { saved["downloadFocus"] = null }
+    fun dismissDownload() { saved["downloadFocus"] = null; saved["pendingOpen"] = null }
     fun cancelDownload(id: String) {
         saved["pendingOpen"] = null; saved["downloadFocus"] = null
         viewModelScope.launch { repository.cancelDownload(id) }
@@ -142,9 +146,9 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             catch (e: Exception) { if (e is CancellationException) throw e; message.value = LibraryRepository.userMessage(e) }
         }
     }
-    fun unread(id: String) { viewModelScope.launch { repository.dao.markUnread(id) } }
-    fun restart(item: LibraryBook) { viewModelScope.launch { repository.dao.markUnread(item.book.id); open(item) } }
+    fun unread(id: String) { viewModelScope.launch { repository.markUnread(id) } }
+    fun restart(item: LibraryBook) { viewModelScope.launch { repository.markUnread(item.book.id); open(item) } }
     fun mode(value: ReadingMode) { viewModelScope.launch { app.preferences.mode(value) } }
     fun keepAwake(value: Boolean) { viewModelScope.launch { app.preferences.keepAwake(value) } }
-    override fun onCleared() { connectivity.unregisterNetworkCallback(callback) }
+    override fun onCleared() { runCatching { connectivity.unregisterNetworkCallback(callback) } }
 }

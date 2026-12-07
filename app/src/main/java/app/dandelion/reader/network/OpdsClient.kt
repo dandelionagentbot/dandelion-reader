@@ -48,10 +48,13 @@ class OpdsClient(private val http: TrustedHttp, private val parser: OpdsParser =
         val template = http.connection.searchTemplate ?: return
         val encoded = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
         var next: String? = template.replace("{searchTerms}", encoded)
+            .replace("{searchTerms?}", encoded)
             .replace("{count?}", "100").replace("{startIndex?}", "0").replace("{startPage?}", "1")
+            .replace(Regex("\\{[^}]+\\?\\}"), "")
         if (next!!.contains('{')) return
         val visited = HashSet<String>()
         while (next != null && visited.add(next)) {
+            currentCoroutineContext().ensureActive()
             if (visited.size > 1000) throw CatalogException("Too many search result pages.")
             val (url, body) = http.text(next)
             val feed = parser.parse(body, url, http.connection.libraryKey)
