@@ -1,8 +1,154 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:pathData="M54 78 C46 72 37 69 27 70 L27 54 C38 53 47 57 54 63 C61 57 70 53 81 54 L81 70 C71 69 62 72 54 78 Z" android:fillColor="#00000000" android:strokeColor="#C8D9C1" android:strokeWidth="2.4" android:strokeLineCap="round" android:strokeLineJoin="round"/>
-    <path android:pathData="M54 64 L54 77 M32 60 C39 60 45 62 49 65 M59 65 C64 62 70 60 76 60" android:fillColor="#00000000" android:strokeColor="#C8D9C1" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round"/>
-    <path android:pathData="M54 62 C54 54 57 49 55 42" android:fillColor="#00000000" android:strokeColor="#D7C79E" android:strokeWidth="2.1" android:strokeLineCap="round" android:strokeLineJoin="round"/>
-    <path android:pathData="M54 41 L54 28 M54 38 L44 31 M54 38 L64 31 M54 38 L42 39 M54 38 L65 40 M54 38 L47 46 M54 38 L62 46" android:fillColor="#00000000" android:strokeColor="#F0EEE4" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round"/>
-    <path android:pathData="M51 26 L54 28 L57 26 M41 29 L44 31 L44 27 M64 27 L64 31 L68 30 M39 36 L42 39 L39 42 M67 37 L65 40 L68 43 M44 46 L47 46 L47 49 M62 49 L62 46 L65 46" android:fillColor="#00000000" android:strokeColor="#F0EEE4" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round"/>
-    <path android:pathData="M70 36 L74 31 M71 29 L74 31 L77 32" android:fillColor="#00000000" android:strokeColor="#D7C79E" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft luminous puffball aura -->
+    <path android:pathData="M31.5 41.5 A18 18 0 1 0 67.5 41.5 A18 18 0 1 0 31.5 41.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="49.5"
+                android:centerY="41.5"
+                android:gradientRadius="18.0">
+                <item android:offset="0.0" android:color="#50FCF0D2" />
+                <item android:offset="0.52" android:color="#20D7E3CA" />
+                <item android:offset="1.0" android:color="#00000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Grounding shadow under the open book -->
+    <path android:pathData="M29 77.2 C40 81.8 68 81.8 79 77.2 C69 80.5 39 80.5 29 77.2 Z" android:fillColor="#4D050909" />
+
+    <!-- Hardcover book boards -->
+    <path android:pathData="M54 78.2 C45.8 73.6 36.2 72.1 27.2 73.0 L27.2 59.8 C36.5 58.7 46 61.0 54 66.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="27"
+                android:startY="60"
+                android:endX="54"
+                android:endY="78">
+                <item android:offset="0.0" android:color="#FF4C7162" />
+                <item android:offset="1.0" android:color="#FF2C463D" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54 78.2 C62.2 73.6 71.8 72.1 80.8 73.0 L80.8 59.8 C71.5 58.7 62 61.0 54 66.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="60"
+                android:endX="81"
+                android:endY="78">
+                <item android:offset="0.0" android:color="#FF3B5A4E" />
+                <item android:offset="1.0" android:color="#FF213630" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower stacked page edges -->
+    <path android:pathData="M54 76.5 C46.4 71.9 37.4 70.6 29.0 71.4 L29.0 59.0 C37.4 57.9 46.4 60.0 54 65.0 Z" android:fillColor="#FF9CB49F" />
+    <path android:pathData="M54 76.5 C61.6 71.9 70.6 70.6 79.0 71.4 L79.0 59.0 C70.6 57.9 61.6 60.0 54 65.0 Z" android:fillColor="#FF829B88" />
+
+    <!-- Sculpted illuminated open pages -->
+    <path android:pathData="M54 74.8 C46.8 69.8 38.2 68.4 30.2 69.3 L30.2 57.3 C38.2 56.1 46.8 58.2 54 63.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="53"
+                android:startY="57"
+                android:endX="30"
+                android:endY="70">
+                <item android:offset="0.0" android:color="#FFFAF6EA" />
+                <item android:offset="0.62" android:color="#FFE4ECDC" />
+                <item android:offset="1.0" android:color="#FFC5D7BE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54 74.8 C61.2 69.8 69.8 68.4 77.8 69.3 L77.8 57.3 C69.8 56.1 61.2 58.2 54 63.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="55"
+                android:startY="57"
+                android:endX="78"
+                android:endY="70">
+                <item android:offset="0.0" android:color="#FFECE9DC" />
+                <item android:offset="0.62" android:color="#FFCCDAC5" />
+                <item android:offset="1.0" android:color="#FFA9C1AC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle page lines, crest highlights, spine, and ribbon bookmark -->
+    <path android:pathData="M34.2 61.2 C39.6 60.8 45.0 62.1 49.4 64.9 M34.2 64.9 C39.6 64.6 45.0 65.9 49.4 68.6 M73.8 61.2 C68.4 60.8 63.0 62.1 58.6 64.9 M73.8 64.9 C68.4 64.6 63.0 65.9 58.6 68.6" android:fillColor="#00000000" android:strokeColor="#48445C51" android:strokeWidth="0.95" android:strokeLineCap="round" />
+    <path android:pathData="M30.8 57.6 C38.5 56.4 46.8 58.5 53.5 63.6" android:fillColor="#00000000" android:strokeColor="#D8FFFDF6" android:strokeWidth="0.9" android:strokeLineCap="round" />
+    <path android:pathData="M77.2 57.6 C69.5 56.4 61.2 58.5 54.5 63.6" android:fillColor="#00000000" android:strokeColor="#A4F5F2E6" android:strokeWidth="0.9" android:strokeLineCap="round" />
+    <path android:pathData="M54 63.6 L54 75.0" android:fillColor="#00000000" android:strokeColor="#663E554B" android:strokeWidth="1.15" android:strokeLineCap="round" />
+    <path android:pathData="M52.3 74.8 L55.7 74.8 L55.4 79.5 L54 78.3 L52.6 79.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="74.8"
+                android:endX="54"
+                android:endY="79.5">
+                <item android:offset="0.0" android:color="#FFECD08E" />
+                <item android:offset="1.0" android:color="#FFC39E55" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Dandelion stem rising from the book spine -->
+    <path android:pathData="M54 64.6 C53.8 56.8 51.6 50.8 49.8 44.5" android:fillColor="#00000000" android:strokeWidth="2.25" android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="50"
+                android:startY="44"
+                android:endX="54"
+                android:endY="65">
+                <item android:offset="0.0" android:color="#FFF3DC9F" />
+                <item android:offset="0.6" android:color="#FFD4B879" />
+                <item android:offset="1.0" android:color="#FF9A865A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M46.9 44.1 Q49.7 46.5 52.5 44.1 Q49.7 45.1 46.9 44.1 Z" android:fillColor="#FF97B593" />
+
+    <!-- Inner feathery dandelion rays -->
+    <path android:pathData="M49.5 38.1 L49.5 33.3 M47.9 38.5 L45.65 34.26 M46.68 39.6 L42.7 36.91 M46.12 41.14 L41.34 40.64 M46.35 42.77 L41.9 44.57 M47.27 44.07 L44.12 47.69 M51.73 44.07 L54.88 47.69" android:fillColor="#00000000" android:strokeColor="#9CEAE6D8" android:strokeWidth="0.85" android:strokeLineCap="round" />
+    <path android:pathData="M48.06 31.91 Q49.5 33.54 50.94 31.91 M43.73 33.71 Q45.76 34.47 46.27 32.36 M40.75 37.33 Q42.9 37.05 42.35 34.95 M39.81 41.93 Q41.58 40.67 40.11 39.07 M41.15 46.43 Q42.12 44.48 40.07 43.76 M44.29 49.68 Q44.28 47.51 42.12 47.79 M56.88 47.79 Q54.72 47.51 54.71 49.68" android:fillColor="#00000000" android:strokeColor="#B4F5F1E4" android:strokeWidth="0.9" android:strokeLineCap="round" />
+
+    <!-- Outer luminous dandelion spokes, curved umbrella plumes, and golden achene tips -->
+    <path android:pathData="M50.37 38.01 L52.55 29.27 M48.63 38.01 L46.67 30.15 M47.09 38.82 L41.07 32.14 M46.12 40.27 L38.51 37.5 M45.94 42 L37.02 43.25 M46.59 43.62 L40.03 48.38 M47.81 44.68 L43.58 52.63 M51.19 44.68 L54.99 51.83 M52.41 43.62 L59.69 48.91 M53.02 42.25 L60.94 43.93" android:fillColor="#00000000" android:strokeColor="#E8F5F1E4" android:strokeWidth="1.05" android:strokeLineCap="round" />
+    <path android:pathData="M50.95 26.91 Q52.47 29.61 55.06 27.94 M44.15 28.81 Q46.75 30.48 48.26 27.78 M38.22 32.14 Q41.3 32.39 41.37 29.3 M35.99 38.84 Q38.83 37.62 37.44 34.86 M35.43 45.62 Q37.36 43.21 34.84 41.42 M39.74 51.21 Q40.31 48.18 37.25 47.78 M44.56 55.3 Q43.75 52.32 40.82 53.31 M57.76 52.52 Q54.83 51.53 54.02 54.51 M62.48 48.31 Q59.42 48.71 59.99 51.74 M63.25 42.26 Q60.61 43.86 62.37 46.4" android:fillColor="#00000000" android:strokeColor="#FFFDFBF3" android:strokeWidth="1.15" android:strokeLineCap="round" />
+    <path android:pathData="M52.55 29.27 L53.04 27.28 M46.67 30.15 L46.17 28.16 M41.07 32.14 L39.7 30.61 M38.51 37.5 L36.58 36.8 M37.02 43.25 L34.99 43.54 M40.03 48.38 L38.37 49.58 M43.58 52.63 L42.62 54.44 M54.99 51.83 L55.96 53.64 M59.69 48.91 L61.35 50.11 M60.94 43.93 L62.95 44.36" android:fillColor="#00000000" android:strokeColor="#C8FBF8EE" android:strokeWidth="0.85" android:strokeLineCap="round" />
+    <path android:pathData="M50.14 36.75 A0.55 0.55 0 1 0 51.24 36.75 A0.55 0.55 0 1 0 50.14 36.75 Z M47.76 36.75 A0.55 0.55 0 1 0 48.86 36.75 A0.55 0.55 0 1 0 47.76 36.75 Z M45.67 37.86 A0.55 0.55 0 1 0 46.77 37.86 A0.55 0.55 0 1 0 45.67 37.86 Z M44.35 39.82 A0.55 0.55 0 1 0 45.45 39.82 A0.55 0.55 0 1 0 44.35 39.82 Z M44.1 42.18 A0.55 0.55 0 1 0 45.2 42.18 A0.55 0.55 0 1 0 44.1 42.18 Z M44.99 44.38 A0.55 0.55 0 1 0 46.09 44.38 A0.55 0.55 0 1 0 44.99 44.38 Z M46.65 45.83 A0.55 0.55 0 1 0 47.75 45.83 A0.55 0.55 0 1 0 46.65 45.83 Z M51.25 45.83 A0.55 0.55 0 1 0 52.35 45.83 A0.55 0.55 0 1 0 51.25 45.83 Z M52.91 44.38 A0.55 0.55 0 1 0 54.01 44.38 A0.55 0.55 0 1 0 52.91 44.38 Z M53.74 42.52 A0.55 0.55 0 1 0 54.84 42.52 A0.55 0.55 0 1 0 53.74 42.52 Z" android:fillColor="#FFE5C478" />
+
+    <!-- Warm golden dandelion heart -->
+    <path android:pathData="M46.1 41.5 A3.4 3.4 0 1 0 52.9 41.5 A3.4 3.4 0 1 0 46.1 41.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="48.7"
+                android:centerY="40.7"
+                android:gradientRadius="4.0">
+                <item android:offset="0.0" android:color="#FFFFF7DE" />
+                <item android:offset="0.55" android:color="#FFEAC97E" />
+                <item android:offset="1.0" android:color="#FFB18E46" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Drifting golden-ivory dandelion seeds taking flight -->
+    <path android:pathData="M63.8 38.2 L67 34.89 M73.6 30.8 L76.92 28.39 M70.5 45.6 L73.97 44.05" android:fillColor="#00000000" android:strokeColor="#ECF5F0DF" android:strokeWidth="1.0" android:strokeLineCap="round" />
+    <path android:pathData="M66.9 32.09 Q66.8 35.09 69.8 34.89 M67 34.89 L68.4 33.44 M77.26 25.91 Q76.71 28.54 79.38 28.82 M76.92 28.39 L78.37 27.33 M74.76 41.89 Q73.76 44.15 76.1 44.92 M73.97 44.05 L75.48 43.38" android:fillColor="#00000000" android:strokeColor="#FFFDF8EC" android:strokeWidth="1.05" android:strokeLineCap="round" />
+    <path android:pathData="M63.8 38.2 Q63.76 39.69 62.27 39.78 Q62.32 38.3 63.8 38.2 Z M73.6 30.8 Q73.3 32.26 71.82 32.09 Q72.12 30.64 73.6 30.8 Z M70.5 45.6 Q69.9 46.96 68.49 46.49 Q69.09 45.13 70.5 45.6 Z" android:fillColor="#FFECCA7B" />
+    <path android:pathData="M59.65 31.5 A0.85 0.85 0 1 0 61.35 31.5 A0.85 0.85 0 1 0 59.65 31.5 Z" android:fillColor="#C4F7E5B4" />
+    <path android:pathData="M74.1 39.2 A0.7 0.7 0 1 0 75.5 39.2 A0.7 0.7 0 1 0 74.1 39.2 Z" android:fillColor="#9AF7E5B4" />
 </vector>
