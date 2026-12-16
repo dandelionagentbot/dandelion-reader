@@ -11,10 +11,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -24,14 +29,35 @@ import app.dandelion.reader.data.*
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+internal fun sheetScrollGuard(): NestedScrollConnection = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset = when {
+        // Sheet is already expanded (skipPartiallyExpanded = true): absorb leftover scroll-down
+        // (finger-up) delta at the bottom edge so it never leaks into ModalBottomSheet.
+        available.y < 0f -> Offset(0f, available.y)
+        // Absorb fling-driven overscroll at the top edge so flinging back up does not drag the sheet.
+        source == NestedScrollSource.SideEffect && available.y > 0f -> Offset(0f, available.y)
+        else -> Offset.Zero
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = when {
+        // Consume leftover upward fling velocity at the bottom of scrollable sheets so Material 3's
+        // ModalBottomSheet does not pass it to sheetState.settle() and spring-bounce the sheet.
+        available.y < 0f -> Velocity(0f, available.y)
+        // Consume leftover downward fling velocity when the inner content scrolled during the fling.
+        available.y > 0f && consumed.y > 0f -> Velocity(0f, available.y)
+        else -> Velocity.Zero
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderSheet(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val maxHeight = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * .84f).toDp() }
+    val scrollGuard = remember { sheetScrollGuard() }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Ink.Surface, contentColor = Ink.Text, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = Ink.Muted.copy(alpha = .5f)) }) {
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).navigationBarsPadding(), content = content)
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).nestedScroll(scrollGuard).navigationBarsPadding(), content = content)
     }
 }
 

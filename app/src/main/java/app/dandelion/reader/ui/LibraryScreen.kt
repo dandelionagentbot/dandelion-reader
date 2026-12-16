@@ -1,15 +1,11 @@
 package app.dandelion.reader.ui
 
 import android.animation.ValueAnimator
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,7 +19,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
@@ -40,6 +35,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,16 +45,37 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
     val status by vm.sync.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val topProtection = Ink.Background.copy(alpha = .96f)
-    val tabOpacity = remember { Animatable(1f) }
     val pullState = rememberPullToRefreshState()
-    LaunchedEffect(ui.query.destination) {
-        if (ValueAnimator.areAnimatorsEnabled()) { tabOpacity.snapTo(.5f); tabOpacity.animateTo(1f, tween(130)) }
-        else tabOpacity.snapTo(1f)
+    val destinations = Destination.entries
+    val pagerState = rememberPagerState(initialPage = ui.query.destination.ordinal) { destinations.size }
+    val latestDestination by rememberUpdatedState(ui.query.destination)
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling) {
+                    val destination = destinations[pagerState.settledPage]
+                    if (destination != latestDestination) {
+                        focusManager.clearFocus()
+                        vm.destination(destination)
+                    }
+                }
+            }
     }
-    val gridState = rememberSaveable(ui.query.destination, saver = LazyGridState.Saver) { LazyGridState() }
+    LaunchedEffect(ui.query.destination) {
+        val target = ui.query.destination.ordinal
+        if (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f) {
+            if (ValueAnimator.areAnimatorsEnabled()) pagerState.animateScrollToPage(target)
+            else pagerState.scrollToPage(target)
+        }
+    }
+
     val continueReading = remember(ui.allBooks) { ui.allBooks.filter { it.progress?.let { p -> p.started && !p.finished } == true }.maxByOrNull { it.progress?.lastRead ?: 0 } }
-    Scaffold(containerColor = Ink.Background, bottomBar = { LibraryTabs(ui.query.destination, vm::destination) }) { insets ->
+    val activeTab = if (pagerState.isScrollInProgress) destinations[pagerState.targetPage] else ui.query.destination
+    Scaffold(containerColor = Ink.Background, bottomBar = { LibraryTabs(activeTab, vm::destination) }) { insets ->
         PullToRefreshBox(
             isRefreshing = status.active,
             onRefresh = vm.repository::refresh,
@@ -74,88 +91,99 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
                 )
             },
         ) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive((108 * density.fontScale.coerceIn(1f, 1.65f)).dp), state = gridState,
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = tabOpacity.value }.imePadding().consumeWindowInsets(insets),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = insets.calculateTopPadding() + 14.dp, bottom = insets.calculateBottomPadding() + 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                item(key = "heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("DANDELION READER", color = Ink.Muted, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.Medium)
-                            Text(ui.query.destination.label, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
-                        }
-                        IconButton(vm.repository::refresh, enabled = !status.active) {
-                            if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                            else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
-                        }
-                        IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
-                    }
-                }
-                item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
-                    SearchField(ui.query.text, vm::search, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
-                }
-                if (ui.query.filter.isNotBlank() || !ui.online || status.error != null || status.active && ui.allBooks.isEmpty()) {
-                    item(key = "status", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (ui.query.filter.isNotBlank()) {
-                                val filterLabel = if (ui.query.filterKind == "status") statusFilterLabel(ui.query.filter) else ui.query.filter
-                                InputChip(selected = true, onClick = { vm.filter() }, label = { Text(filterLabel) }, trailingIcon = { Icon(Symbols.Close, "Clear filter", Modifier.size(16.dp)) })
+            HorizontalPager(
+                state = pagerState,
+                key = { destinations[it].name },
+                modifier = Modifier.fillMaxSize().consumeWindowInsets(insets),
+            ) { page ->
+                val destination = destinations[page]
+                val pageBooks = ui.booksFor(destination)
+                val gridState = rememberSaveable(destination, saver = LazyGridState.Saver) { LazyGridState() }
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive((108 * density.fontScale.coerceIn(1f, 1.65f)).dp),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = insets.calculateTopPadding() + 14.dp, bottom = insets.calculateBottomPadding() + 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    item(key = "heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("DANDELION READER", color = Ink.Muted, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.Medium)
+                                Text(destination.label, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
                             }
-                            if (!ui.online) StatusLine(Symbols.CloudOff, "Offline · saved library")
-                            else if (status.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(status.error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                                TextButton(if (status.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refresh) { Text(if (status.needsAuthentication) "Sign in" else "Retry") }
-                            } else if (status.active && ui.allBooks.isEmpty()) StatusLine(Symbols.Refresh, "Finding your books…")
+                            IconButton(vm.repository::refresh, enabled = !status.active) {
+                                if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                            }
+                            IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
                         }
                     }
-                }
-                if (ui.query.destination == Destination.LIBRARY && ui.query.text.isBlank() && ui.query.filter.isBlank() && continueReading != null) {
-                    item(key = "continue", span = { GridItemSpan(maxLineSpan) }, contentType = "continue") {
-                        ContinueReading(continueReading, context, {
-                            if (continueReading.book.pdfUrl != null || continueReading.download?.state == DownloadEntity.READY) vm.open(continueReading)
-                            else onDetails(continueReading.book.id)
-                        }, { onDetails(continueReading.book.id) })
+                    item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
+                        SearchField(ui.query.text, vm::search, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
                     }
-                }
-                item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(when {
-                            ui.query.text.isNotEmpty() -> "Search results"
-                            ui.query.destination == Destination.LIBRARY -> "All books"
-                            ui.query.destination == Destination.READING -> "In progress"
-                            else -> "On this device"
-                        }, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
-                        Spacer(Modifier.weight(1f))
-                        Text(ui.books.size.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (ui.books.isEmpty()) {
-                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(when {
-                                ui.query.text.isNotBlank() || ui.query.filter.isNotBlank() -> "No books found"
-                                status.active -> "Your library is on its way"
-                                ui.query.destination == Destination.READING -> "A fresh page awaits"
-                                ui.query.destination == Destination.DOWNLOADED -> "Ready when you are"
-                                else -> "Your shelves are quiet"
-                            }, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                            Spacer(Modifier.height(10.dp))
-                            Text(when {
-                                ui.query.text.isNotBlank() || ui.query.filter.isNotBlank() -> "Try a title, author, or tag."
-                                ui.query.destination == Destination.READING -> "Books you start will appear here."
-                                ui.query.destination == Destination.DOWNLOADED -> "Open a PDF to keep it for offline reading."
-                                status.active -> "You can browse as books arrive."
-                                else -> "Refresh to look for books."
-                            }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                    if (ui.query.filter.isNotBlank() || !ui.online || status.error != null || status.active && ui.allBooks.isEmpty()) {
+                        item(key = "status", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (ui.query.filter.isNotBlank()) {
+                                    val filterLabel = if (ui.query.filterKind == "status") statusFilterLabel(ui.query.filter) else ui.query.filter
+                                    InputChip(selected = true, onClick = { vm.filter() }, label = { Text(filterLabel) }, trailingIcon = { Icon(Symbols.Close, "Clear filter", Modifier.size(16.dp)) })
+                                }
+                                if (!ui.online) StatusLine(Symbols.CloudOff, "Offline · saved library")
+                                else if (status.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(status.error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                    TextButton(if (status.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refresh) { Text(if (status.needsAuthentication) "Sign in" else "Retry") }
+                                } else if (status.active && ui.allBooks.isEmpty()) StatusLine(Symbols.Refresh, "Finding your books…")
+                            }
                         }
                     }
-                }
-                items(ui.books, key = { it.book.id }, contentType = { "book" }) { item ->
-                    BookTile(item, context, onClick = {
-                        if (item.book.pdfUrl != null || item.download?.state == DownloadEntity.READY) vm.open(item) else onDetails(item.book.id)
-                    }, onLongClick = { onDetails(item.book.id) })
+                    if (destination == Destination.LIBRARY && ui.query.text.isBlank() && ui.query.filter.isBlank() && continueReading != null) {
+                        item(key = "continue", span = { GridItemSpan(maxLineSpan) }, contentType = "continue") {
+                            ContinueReading(continueReading, context, {
+                                if (continueReading.book.pdfUrl != null || continueReading.download?.state == DownloadEntity.READY) vm.open(continueReading)
+                                else onDetails(continueReading.book.id)
+                            }, { onDetails(continueReading.book.id) })
+                        }
+                    }
+                    item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(when {
+                                ui.query.text.isNotEmpty() -> "Search results"
+                                destination == Destination.LIBRARY -> "All books"
+                                destination == Destination.READING -> "In progress"
+                                else -> "On this device"
+                            }, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
+                            Spacer(Modifier.weight(1f))
+                            Text(pageBooks.size.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (pageBooks.isEmpty()) {
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(when {
+                                    ui.query.text.isNotBlank() || ui.query.filter.isNotBlank() -> "No books found"
+                                    status.active -> "Your library is on its way"
+                                    destination == Destination.READING -> "A fresh page awaits"
+                                    destination == Destination.DOWNLOADED -> "Ready when you are"
+                                    else -> "Your shelves are quiet"
+                                }, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Spacer(Modifier.height(10.dp))
+                                Text(when {
+                                    ui.query.text.isNotBlank() || ui.query.filter.isNotBlank() -> "Try a title, author, or tag."
+                                    destination == Destination.READING -> "Books you start will appear here."
+                                    destination == Destination.DOWNLOADED -> "Open a PDF to keep it for offline reading."
+                                    status.active -> "You can browse as books arrive."
+                                    else -> "Refresh to look for books."
+                                }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    items(pageBooks, key = { it.book.id }, contentType = { "book" }) { item ->
+                        BookTile(item, context, onClick = {
+                            if (item.book.pdfUrl != null || item.download?.state == DownloadEntity.READY) vm.open(item) else onDetails(item.book.id)
+                        }, onLongClick = { onDetails(item.book.id) })
+                    }
                 }
             }
             Spacer(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(topProtection))
