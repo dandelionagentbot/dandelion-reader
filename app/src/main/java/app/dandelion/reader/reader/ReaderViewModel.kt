@@ -2,6 +2,7 @@ package app.dandelion.reader.reader
 
 import android.app.Application
 import android.graphics.PointF
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -27,10 +28,21 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val activeMatchIndex = MutableStateFlow(-1)
     val jumpMatch = MutableStateFlow<PdfSearchMatch?>(null)
     val selection = MutableStateFlow<PdfSelection?>(null)
+    val returnAnchor = MutableStateFlow<ReadingAnchor?>(null)
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     private var clock = 0L
     private var searchJob: Job? = null
     private var selectionJob: Job? = null
+    private var linkPrefetchJob: Job? = null
+
+    // Reading session tracking (active foreground time only).
+    private var sessionRowId: Long = 0L
+    private var sessionWallStart: Long = 0L
+    private var activeStartElapsed: Long = 0L
+    private var accumulatedActiveMs: Long = 0L
+    private var sessionStartPage: Int = -1
+    private var sessionLastPage: Int = -1
+    private val visitedPages = HashSet<Int>()
 
     init {
         viewModelScope.launch {
@@ -44,32 +56,164 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 val prefs = app.preferences.values.first()
                 val preferred = old?.mode ?: prefs.mode
                 val initialPage = (old?.page ?: 0).coerceAtLeast(0)
-                val engine = try { PdfEngine.open(file, app, initialPage, prefs.cropMargins) }
-                    catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { app.repository.invalidatePdf(id); throw e }
+                val fileLen = file.length()
+                val fileMtime = file.lastModified()
+
+                val cachedPages = withContext(Dispatchers.IO) {
+                    app.repository.dao.pageCache(id)
+                        ?.takeIf { it.fileLength == fileLen && it.lastModified == fileMtime }
+                        ?.let { PdfCacheCodec.decodePageSizes(it.dimensionsJson, it.pageCount) }
+                }
+                val cachedCrops = withContext(Dispatchers.IO) {
+                    app.repository.dao.cropCache(id)
+                        ?.takeIf { it.fileLength == fileLen && it.lastModified == fileMtime }
+                        ?.let { PdfCacheCodec.decodeCrops(it.cropsJson) }
+                        .orEmpty()
+                }
+
+                val engine = try {
+                    PdfEngine.open(
+                        file = file,
+                        context = app,
+                        initialPage = initialPage,
+                        cropMargins = prefs.cropMargins,
+                        cachedPages = cachedPages,
+                        cachedCrops = cachedCrops,
+                        onPagesMeasured = { measured ->
+                            app.applicationScope.launch {
+                                runCatching {
+                                    app.repository.dao.putPageCache(
+                                        PdfPageCacheEntity(
+                                            bookId = id,
+                                            fileLength = fileLen,
+                                            lastModified = fileMtime,
+                                            pageCount = measured.size,
+                                            dimensionsJson = PdfCacheCodec.encodePageSizes(measured),
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        onCropsChanged = { crops ->
+                            app.applicationScope.launch {
+                                runCatching {
+                                    app.repository.dao.putCropCache(
+                                        PdfCropCacheEntity(
+                                            bookId = id,
+                                            fileLength = fileLen,
+                                            lastModified = fileMtime,
+                                            cropsJson = PdfCacheCodec.encodeCrops(crops),
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    app.repository.invalidatePdf(id)
+                    throw e
+                }
                 opened = engine
                 ensureActive()
+                val clampedPage = initialPage.coerceIn(engine.pages.indices)
                 mode.value = preferred
                 progress.value = (old ?: ReadingProgress(id, mode = preferred)).copy(
-                    page = initialPage.coerceIn(engine.pages.indices), pageCount = engine.pages.size,
-                    offset = (old?.offset ?: 0f).coerceIn(0f, 1f), started = true, lastRead = nextTime(),
+                    page = clampedPage,
+                    pageCount = engine.pages.size,
+                    offset = (old?.offset ?: 0f).coerceIn(0f, 1f),
+                    started = true,
+                    lastRead = nextTime(),
                 )
                 engine.onError = { pageError.value = true }
                 document.value = ReaderDocument(book, engine)
                 opened = null
+                startSessionIfNeeded(clampedPage)
                 persist()
+                prefetchLinksAround(clampedPage)
                 launch(Dispatchers.IO) {
                     val entries = PdfDocumentTools.readOutline(file, engine.pages.size, app)
                     toc.value = entries
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 error.value = when (e) {
                     is SecurityException -> "This PDF is password-protected or uses unsupported security."
                     is IllegalArgumentException -> e.message ?: "This PDF could not be opened."
                     else -> "This PDF could not be opened. Remove its download and try again."
                 }
-            } finally { opened?.close() }
+            } finally {
+                opened?.close()
+            }
+        }
+    }
+
+    private fun startSessionIfNeeded(page: Int) {
+        if (sessionWallStart == 0L) {
+            sessionWallStart = System.currentTimeMillis()
+            sessionStartPage = page
+            sessionLastPage = page
+            visitedPages += page
+        }
+        if (activeStartElapsed == 0L) {
+            activeStartElapsed = SystemClock.elapsedRealtime()
+        }
+    }
+
+    fun onForeground() {
+        val doc = document.value ?: return
+        startSessionIfNeeded(progress.value.page.coerceIn(doc.engine.pages.indices))
+    }
+
+    fun onBackground() {
+        if (activeStartElapsed > 0L) {
+            accumulatedActiveMs += (SystemClock.elapsedRealtime() - activeStartElapsed).coerceAtLeast(0L)
+            activeStartElapsed = 0L
+        }
+        flushSession()
+    }
+
+    private fun flushSession() {
+        val doc = document.value ?: return
+        val liveElapsed = if (activeStartElapsed > 0L) (SystemClock.elapsedRealtime() - activeStartElapsed).coerceAtLeast(0L) else 0L
+        val totalMs = accumulatedActiveMs + liveElapsed
+        val pagesCount = visitedPages.size
+        if (totalMs < 10_000L && !(pagesCount >= 2 && totalMs >= 5_000L)) return
+        val now = System.currentTimeMillis()
+        val startedAt = if (sessionWallStart > 0L) sessionWallStart else (now - totalMs)
+        val startPage = if (sessionStartPage >= 0) sessionStartPage else progress.value.page
+        val endPage = if (sessionLastPage >= 0) sessionLastPage else progress.value.page
+        val entry = ReadingSessionEntity(
+            id = sessionRowId,
+            bookId = doc.book.id,
+            bookTitle = doc.book.title,
+            startedAt = startedAt,
+            endedAt = now,
+            durationMs = totalMs,
+            pagesRead = pagesCount.coerceAtLeast(1),
+            startPage = startPage,
+            endPage = endPage,
+            dayKey = localDayKey(now),
+        )
+        app.applicationScope.launch {
+            runCatching {
+                val savedId = app.repository.saveReadingSession(entry)
+                if (sessionRowId == 0L) sessionRowId = savedId
+            }
+        }
+    }
+
+    private fun prefetchLinksAround(page: Int) {
+        val engine = document.value?.engine ?: return
+        linkPrefetchJob?.cancel()
+        linkPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val targets = listOf(page, page + 1, page - 1).filter { it in engine.pages.indices }
+            for (idx in targets) {
+                ensureActive()
+                runCatching { engine.linksForPage(idx) }
+            }
         }
     }
 
@@ -77,19 +221,52 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     fun position(anchor: ReadingAnchor, count: Int, finished: Boolean) {
         val old = progress.value
-        progress.value = old.copy(page = anchor.page.coerceIn(0, (count - 1).coerceAtLeast(0)), offset = anchor.fraction.coerceIn(0f, 1f),
-            pageCount = count, mode = mode.value, started = true, finished = old.finished || finished, lastRead = nextTime())
+        val page = anchor.page.coerceIn(0, (count - 1).coerceAtLeast(0))
+        progress.value = old.copy(
+            page = page,
+            offset = anchor.fraction.coerceIn(0f, 1f),
+            pageCount = count,
+            mode = mode.value,
+            started = true,
+            finished = old.finished || finished,
+            lastRead = nextTime(),
+        )
+        if (sessionStartPage < 0) sessionStartPage = page
+        sessionLastPage = page
+        visitedPages += page
+        if (page != old.page) prefetchLinksAround(page)
         // Page turns are durable immediately; intra-page motion is limited by the surface to 2.5 Hz.
         persist()
+    }
+
+    fun recordReturnPoint(anchor: ReadingAnchor) {
+        returnAnchor.value = anchor
+    }
+
+    fun clearReturnPoint() {
+        returnAnchor.value = null
     }
 
     fun changeMode(value: ReadingMode, anchor: ReadingAnchor?) {
         if (mode.value == value) return
         mode.value = value
-        progress.value = progress.value.copy(mode = value, page = anchor?.page ?: progress.value.page,
-            offset = anchor?.fraction ?: progress.value.offset, lastRead = nextTime())
+        progress.value = progress.value.copy(
+            mode = value,
+            page = anchor?.page ?: progress.value.page,
+            offset = anchor?.fraction ?: progress.value.offset,
+            lastRead = nextTime(),
+        )
         persist()
         viewModelScope.launch { app.preferences.mode(value) }
+    }
+
+    fun changePageTheme(theme: PageTheme) {
+        viewModelScope.launch { app.preferences.pageTheme(theme) }
+    }
+
+    fun toggleCropMargins() {
+        val next = !preferences.value.cropMargins
+        viewModelScope.launch { app.preferences.cropMargins(next) }
     }
 
     fun search(query: String) {
@@ -184,5 +361,13 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         if (!progress.value.started || progress.value.pageCount <= 0) return
         app.repository.saveProgress(progress.value)
     }
-    override fun onCleared() { searchJob?.cancel(); selectionJob?.cancel(); persist(); document.value?.engine?.close() }
+
+    override fun onCleared() {
+        searchJob?.cancel()
+        selectionJob?.cancel()
+        linkPrefetchJob?.cancel()
+        onBackground()
+        persist()
+        document.value?.engine?.close()
+    }
 }

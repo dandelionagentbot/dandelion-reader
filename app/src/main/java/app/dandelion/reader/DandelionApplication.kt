@@ -11,7 +11,11 @@ import coil3.memory.MemoryCache
 
 class DandelionApplication : Application(), SingletonImageLoader.Factory {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val database by lazy { Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db").build() }
+    val database by lazy {
+        Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db")
+            .addMigrations(LibraryDatabase.MIGRATION_1_2)
+            .build()
+    }
     val connections by lazy { SecureConnectionStore(this) }
     val preferences by lazy { Preferences(this) }
     val repository by lazy { LibraryRepository(this, database.library(), connections, preferences, applicationScope) }

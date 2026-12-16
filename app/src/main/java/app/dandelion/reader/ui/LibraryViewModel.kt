@@ -70,6 +70,8 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     val sync = repository.sync
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     val initialized = MutableStateFlow(false)
+    val hasLocalBooks = MutableStateFlow(false)
+    val importingLocal = MutableStateFlow(false)
     val connectionBusy = MutableStateFlow(false)
     val connectionError = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
@@ -83,8 +85,15 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         LibraryQuery(runCatching { Destination.valueOf(tab) }.getOrDefault(Destination.LIBRARY), text, kind, filter)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryQuery())
     private val books = connection.flatMapLatest { current ->
-        if (current == null) flowOf(emptyList()) else repository.dao.observeBooks(current.libraryKey)
+        if (current == null) repository.dao.observeLocalBooks() else repository.dao.observeBooks(current.libraryKey)
+    }.onEach { list ->
+        hasLocalBooks.value = list.any { it.book.isLocal }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val readingHistory = repository.dao.observeAllSessions()
+        .map { summarizeReadingHistory(it) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ReadingHistorySummary())
 
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
     val online = MutableStateFlow(connectivity.activeNetwork != null)
@@ -110,7 +119,9 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     init {
         runCatching { connectivity.registerDefaultNetworkCallback(callback) }
         viewModelScope.launch {
-            app.initialized.await(); initialized.value = true
+            app.initialized.await()
+            hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
+            initialized.value = true
             if (app.connections.unreadable) connectionError.value = "Your saved connection could not be unlocked. Connect again."
             onResume()
         }
@@ -138,7 +149,9 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             repository.reconcileDownloads()
             val current = connection.value ?: return@launch
             val prefs = app.preferences.values.first()
-            if (online.value && (prefs.syncKey != current.libraryKey || System.currentTimeMillis() - prefs.lastSync > 15 * 60 * 1000)) repository.refresh()
+            if (online.value && (prefs.syncKey != current.libraryKey || System.currentTimeMillis() - prefs.lastSync > 15 * 60 * 1000)) {
+                repository.refresh(forceFull = false)
+            }
         }
     }
     fun destination(value: Destination) { saved["destination"] = value.name }
@@ -235,7 +248,44 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun unread(id: String) { viewModelScope.launch { repository.markUnread(id) } }
     fun restart(item: LibraryBook) { viewModelScope.launch { repository.markUnread(item.book.id); open(item) } }
     fun mode(value: ReadingMode) { viewModelScope.launch { app.preferences.mode(value) } }
+    fun pageTheme(value: PageTheme) { viewModelScope.launch { app.preferences.pageTheme(value) } }
     fun keepAwake(value: Boolean) { viewModelScope.launch { app.preferences.keepAwake(value) } }
     fun cropMargins(value: Boolean) { viewModelScope.launch { app.preferences.cropMargins(value) } }
+    fun importLocalPdf(uri: Uri) {
+        if (importingLocal.value) return
+        viewModelScope.launch {
+            importingLocal.value = true
+            try {
+                val book = repository.importLocalPdf(uri)
+                hasLocalBooks.value = true
+                editConnection(false)
+                addServer(false)
+                openReader.value = book.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            } finally {
+                importingLocal.value = false
+            }
+        }
+    }
+    fun removeLocalBook(id: String) {
+        viewModelScope.launch {
+            try {
+                repository.removeLocalBook(id)
+                hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+    fun clearReadingHistory() {
+        viewModelScope.launch {
+            runCatching { repository.clearReadingHistory() }
+            message.value = "Reading history cleared"
+        }
+    }
     override fun onCleared() { runCatching { connectivity.unregisterNetworkCallback(callback) } }
 }

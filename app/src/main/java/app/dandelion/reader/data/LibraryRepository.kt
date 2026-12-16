@@ -3,17 +3,28 @@ package app.dandelion.reader.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import androidx.core.graphics.createBitmap
 import androidx.work.*
 import app.dandelion.reader.network.*
+import app.dandelion.reader.reader.PdfDocumentTools
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.ExecutionException
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class SyncStatus(val active: Boolean = false, val count: Int = 0, val error: String? = null, val needsAuthentication: Boolean = false)
 
@@ -29,6 +40,7 @@ class LibraryRepository(
     private val downloadMutation = Mutex()
     private val downloadOwners = HashMap<String, String>()
     private var refreshJob: Job? = null
+    private var coverSyncJob: Job? = null
     private val coversInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val mutableSync = MutableStateFlow(SyncStatus())
     val sync = mutableSync.asStateFlow()
@@ -95,18 +107,21 @@ class LibraryRepository(
             routes = finalRoutes,
         )
         refreshJob?.cancelAndJoin()
+        coverSyncJob?.cancel()
         connections.save(connection)
         connection
     }
 
     suspend fun selectServer(serverId: String) = withContext(Dispatchers.IO) {
         refreshJob?.cancelAndJoin()
+        coverSyncJob?.cancel()
         mutableSync.value = SyncStatus()
         connections.select(serverId)
     }
 
     suspend fun removeServer(serverId: String) = withContext(Dispatchers.IO) {
         refreshJob?.cancelAndJoin()
+        coverSyncJob?.cancel()
         mutableSync.value = SyncStatus()
         val books = dao.books(serverId)
         for (book in books) {
@@ -115,6 +130,7 @@ class LibraryRepository(
             markUnread(book.id)
         }
         dao.deleteBooksForLibrary(serverId)
+        preferences.clearValidator(serverId)
         connections.remove(serverId)
     }
 
@@ -158,24 +174,28 @@ class LibraryRepository(
             error !is InsufficientStorageException &&
             error !is InvalidPdfException
 
-    @Synchronized fun refresh() {
+    @Synchronized fun refresh() = refresh(forceFull = true)
+
+    @Synchronized fun refresh(forceFull: Boolean) {
         if (refreshJob?.isActive == true || mutableSync.value.active) return
-        refreshJob = scope.launch { synchronize() }
+        refreshJob = scope.launch { synchronize(forceFull = forceFull, awaitCovers = false) }
     }
 
-    suspend fun synchronize() = syncMutex.withLock {
+    suspend fun synchronize(forceFull: Boolean = true, awaitCovers: Boolean = true) = syncMutex.withLock {
         val connection = connections.connection.value ?: return@withLock
         val generation = System.currentTimeMillis()
         mutableSync.value = SyncStatus(active = true)
         try {
             withContext(Dispatchers.IO) {
                 val old = dao.books(connection.libraryKey).associateBy { it.id }
+                val prefs = preferences.values.first()
+                val validator = if (!forceFull && old.isNotEmpty()) prefs.syncValidators[connection.libraryKey] else null
                 val covers = ArrayList<BookEntity>()
                 var count = 0
-                val (routedConnection, http, template) = withFailover(connection) { routed, clientHttp ->
+                val (routedConnection, http, result) = withFailover(connection) { routed, clientHttp ->
                     covers.clear()
                     count = 0
-                    val searchTemplate = OpdsClient(clientHttp).synchronize(generation) { batch ->
+                    val syncResult = OpdsClient(clientHttp).synchronizeIncremental(generation, validator) { batch ->
                         currentCoroutineContext().ensureActive()
                         val merged = batch.map { book -> book.copy(coverPath = old[book.id]?.coverPath?.takeIf { File(it).isFile }) }
                         dao.upsertBooks(merged)
@@ -183,27 +203,57 @@ class LibraryRepository(
                         mutableSync.value = SyncStatus(active = true, count = count)
                         covers += merged.filter { it.coverUrl != null && it.coverPath != coverFile(it).path }
                     }
-                    Triple(routed, clientHttp, searchTemplate)
+                    Triple(routed, clientHttp, syncResult)
                 }
-                dao.finishSync(connection.libraryKey, generation)
-                if (connections.connection.value?.id == connection.id &&
-                    (routedConnection.endpoint != connection.endpoint || template != routedConnection.searchTemplate)
-                ) {
-                    connections.updateActiveRoute(connection.id, routedConnection.activeRoute.at(routedConnection.endpoint, template))
+                if (result.notModified) {
+                    val missingCovers = old.values.filter { it.available && it.coverUrl != null && it.coverPath?.let(::File)?.isFile != true }
+                    preferences.synced(connection.libraryKey, result.validator)
+                    mutableSync.value = SyncStatus(count = old.size)
+                    val job = scheduleCoverSync(http, missingCovers)
+                    if (awaitCovers) job?.join()
+                } else {
+                    dao.finishSync(connection.libraryKey, generation)
+                    if (connections.connection.value?.id == connection.id &&
+                        (routedConnection.endpoint != connection.endpoint || result.searchTemplate != routedConnection.searchTemplate)
+                    ) {
+                        connections.updateActiveRoute(connection.id, routedConnection.activeRoute.at(routedConnection.endpoint, result.searchTemplate))
+                    }
+                    val uniqueCovers = covers.distinctBy { it.id }
+                    preferences.synced(connection.libraryKey, result.validator)
+                    // Metadata is complete in Room; finish the sync spinner immediately and fill covers concurrently.
+                    mutableSync.value = SyncStatus(count = count)
+                    val job = scheduleCoverSync(http, uniqueCovers)
+                    if (awaitCovers) job?.join()
                 }
-                // Durable private cover files, independent of Coil's evictable memory cache.
-                val queue = kotlinx.coroutines.channels.Channel<BookEntity>(3)
-                val uniqueCovers = covers.distinctBy { it.id }
-                coroutineScope {
-                    repeat(3) { launch { for (book in queue) cacheCover(http, book) } }
-                    uniqueCovers.forEach { queue.send(it) }
-                    queue.close()
-                }
-                preferences.synced(connection.libraryKey)
-                mutableSync.value = SyncStatus(count = count)
             }
         } catch (e: CancellationException) { mutableSync.value = SyncStatus(); throw e }
         catch (e: Exception) { mutableSync.value = SyncStatus(error = userMessage(e), needsAuthentication = e is AuthenticationException) }
+    }
+
+    private fun scheduleCoverSync(http: TrustedHttp, covers: List<BookEntity>): Job? {
+        if (covers.isEmpty()) return null
+        val libraryKey = http.connection.libraryKey
+        coverSyncJob?.cancel()
+        return scope.launch(Dispatchers.IO) {
+            // Prioritize books without any cached cover on disk so newly visible titles fill in first.
+            val prioritized = covers.sortedBy { if (it.coverPath == null) 0 else 1 }
+            val queue = kotlinx.coroutines.channels.Channel<BookEntity>(12)
+            coroutineScope {
+                repeat(COVER_WORKERS) {
+                    launch {
+                        for (book in queue) {
+                            if (connections.connection.value?.libraryKey != libraryKey) break
+                            cacheCover(http, book)
+                        }
+                    }
+                }
+                for (book in prioritized) {
+                    if (connections.connection.value?.libraryKey != libraryKey) break
+                    queue.send(book)
+                }
+                queue.close()
+            }
+        }.also { coverSyncJob = it }
     }
 
     suspend fun searchServer(query: String) = withContext(Dispatchers.IO) {
@@ -322,7 +372,135 @@ class LibraryRepository(
             val file = pdfFile(id)
             if (file.exists() && !file.delete()) throw IOException("Could not remove this local PDF.")
             dao.deleteDownload(id)
+            dao.deletePageCache(id)
+            dao.deleteCropCache(id)
         }
+    }
+
+    suspend fun importLocalPdf(uri: Uri): BookEntity = withContext(Dispatchers.IO) {
+        val displayName = resolveDisplayName(uri)
+        val temp = File(pdfDirectory, "import-${java.util.UUID.randomUUID()}.part")
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Could not read the selected PDF.")
+            input.use { stream ->
+                temp.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = stream.read(buffer)
+                        if (n == -1) break
+                        if (pdfDirectory.usableSpace < 8L * 1024 * 1024) throw InsufficientStorageException()
+                        out.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                        copied += n
+                    }
+                    out.fd.sync()
+                }
+            }
+            if (copied < 16L) throw InvalidPdfException("The selected file is not a valid PDF.")
+            AndroidPdfValidator().validate(temp)
+            val contentHash = digest.digest().joinToString("") { "%02x".format(it) }
+            val bookId = "local:${contentHash.take(24)}"
+            val destination = pdfFile(bookId)
+            val existing = dao.book(bookId)
+            downloadMutation.withLock {
+                if (destination.isFile && destination.length() == copied) {
+                    temp.delete()
+                } else {
+                    destination.delete()
+                    if (!temp.renameTo(destination)) throw IOException("Could not save the imported PDF.")
+                }
+                dao.putDownload(DownloadEntity(bookId, DownloadEntity.READY, destination.length(), destination.length(), destination.path))
+            }
+            val info = PdfDocumentTools.readInfo(destination, context)
+            val title = info.title ?: displayName
+            val authors = info.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
+            val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: renderLocalCover(bookId, destination)?.path
+            val searchText = normalizeSearch("$title ${authors.joinToString(" ")} local")
+            val entity = BookEntity(
+                id = bookId,
+                libraryKey = LOCAL_LIBRARY_KEY,
+                remoteId = bookId,
+                title = title,
+                authors = authors,
+                description = existing?.description.orEmpty(),
+                tags = existing?.tags.orEmpty(),
+                series = existing?.series.orEmpty(),
+                coverUrl = null,
+                coverPath = coverPath,
+                pdfUrl = null,
+                pdfBytes = destination.length(),
+                revision = contentHash.take(12),
+                searchText = searchText,
+                seenAt = System.currentTimeMillis(),
+                available = true,
+            )
+            dao.upsertBooks(listOf(entity))
+            entity
+        } catch (e: CancellationException) {
+            temp.delete()
+            throw e
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    suspend fun removeLocalBook(id: String) = withContext(Dispatchers.IO) {
+        val book = dao.book(id) ?: return@withContext
+        removeDownload(id)
+        book.coverPath?.let { File(it).delete() }
+        markUnread(id)
+        dao.deleteBook(id)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        val queried = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        val raw = queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "Imported PDF"
+        return raw.removeSuffix(".pdf").removeSuffix(".PDF").replace('_', ' ').trim().ifBlank { "Imported PDF" }
+    }
+
+    private fun renderLocalCover(bookId: String, pdf: File): File? = runCatching {
+        val target = File(coverDirectory, "local-${stableHash(bookId).take(16)}.webp")
+        val partial = File(coverDirectory, "local-${stableHash(bookId).take(16)}.part")
+        val descriptor = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+        renderer.use { r ->
+            if (r.pageCount <= 0) return null
+            r.openPage(0).use { page ->
+                val maxSide = 600f
+                val scale = (maxSide / max(page.width, page.height).coerceAtLeast(1)).coerceIn(0.1f, 3f)
+                val w = (page.width * scale).roundToInt().coerceAtLeast(1)
+                val h = (page.height * scale).roundToInt().coerceAtLeast(1)
+                val bitmap = createBitmap(w, h)
+                try {
+                    bitmap.eraseColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+                    partial.outputStream().use { bitmap.compress(format, 88, it) }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+        if (partial.renameTo(target)) target else { partial.delete(); null }
+    }.getOrNull()
+
+    suspend fun saveReadingSession(session: ReadingSessionEntity): Long = withContext(Dispatchers.IO) {
+        dao.upsertSession(session)
+    }
+
+    suspend fun clearReadingHistory() = withContext(Dispatchers.IO) {
+        dao.clearSessions()
     }
 
     suspend fun commitPdf(id: String, owner: String, partial: File, destination: File) = downloadMutation.withLock {
@@ -420,11 +598,14 @@ class LibraryRepository(
         if (!old.active) {
             deletePartialFiles(id)
             pdfFile(id).delete()
+            dao.deletePageCache(id)
+            dao.deleteCropCache(id)
             dao.putDownload(old.copy(state = DownloadEntity.FAILED, path = null, error = "The saved PDF could not be opened. Download it again."))
         }
     }
 
     companion object {
+        private const val COVER_WORKERS = 6
         fun workName(id: String) = "pdf-${stableHash(id)}"
         fun userMessage(error: Throwable): String = when (error) {
             is AuthenticationException -> "Check your username and password."

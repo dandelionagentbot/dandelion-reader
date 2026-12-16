@@ -11,6 +11,8 @@ import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
@@ -21,8 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.IdentityHashMap
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -30,6 +35,19 @@ import kotlin.math.max
 import kotlin.math.min
 
 data class TocEntry(val title: String, val page: Int, val depth: Int)
+
+data class PdfInfo(val title: String? = null, val author: String? = null)
+
+sealed interface PdfLinkTarget {
+    data class InternalPage(val page: Int) : PdfLinkTarget
+    data class ExternalUri(val uri: String) : PdfLinkTarget
+}
+
+data class PdfLink(
+    val page: Int,
+    val bounds: RectF,
+    val target: PdfLinkTarget,
+)
 
 data class PageCrop(
     val left: Float = 0f,
@@ -51,6 +69,70 @@ data class PdfSelection(
     val start: PointF,
     val end: PointF,
 )
+
+object PdfCacheCodec {
+    fun encodePageSizes(pages: List<PageSize>): String {
+        val array = JSONArray()
+        for (page in pages) {
+            array.put(page.width.toDouble())
+            array.put(page.height.toDouble())
+        }
+        return array.toString()
+    }
+
+    fun decodePageSizes(raw: String, expectedCount: Int): List<PageSize>? = runCatching {
+        if (expectedCount <= 0 || raw.isBlank()) return null
+        val array = JSONArray(raw)
+        if (array.length() != expectedCount * 2) return null
+        List(expectedCount) { i ->
+            val w = array.getDouble(i * 2).toFloat()
+            val h = array.getDouble(i * 2 + 1).toFloat()
+            if (!w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) return null
+            PageSize(w, h)
+        }
+    }.getOrNull()
+
+    fun encodeCrops(crops: Map<Int, PageCrop>): String {
+        val root = JSONObject()
+        for ((page, crop) in crops) {
+            val arr = JSONArray()
+                .put(crop.left.toDouble())
+                .put(crop.top.toDouble())
+                .put(crop.right.toDouble())
+                .put(crop.bottom.toDouble())
+            root.put(page.toString(), arr)
+        }
+        return root.toString()
+    }
+
+    fun decodeCrops(raw: String): Map<Int, PageCrop> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val result = HashMap<Int, PageCrop>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val page = key.toIntOrNull() ?: continue
+                val arr = root.optJSONArray(key) ?: continue
+                if (arr.length() != 4) continue
+                val l = arr.optDouble(0, 0.0).toFloat().coerceIn(0f, 0.9f)
+                val t = arr.optDouble(1, 0.0).toFloat().coerceIn(0f, 0.9f)
+                val r = arr.optDouble(2, 1.0).toFloat().coerceIn(l + 0.1f, 1f)
+                val b = arr.optDouble(3, 1.0).toFloat().coerceIn(t + 0.1f, 1f)
+                result[page] = PageCrop(l, t, r, b)
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+}
+
+internal fun isSafeExternalLinkUri(uri: String): Boolean {
+    val trimmed = uri.trim()
+    if (trimmed.isEmpty()) return false
+    val scheme = trimmed.substringBefore(':', "").lowercase(Locale.ROOT)
+    return scheme in setOf("https", "http", "mailto")
+}
 
 /** Conservative white-margin detector with symmetric floor guards for sparse pages. */
 object MarginCropDetector {
@@ -130,13 +212,14 @@ internal data class ExtractedPageText(
 )
 
 /**
- * Pure-JVM PDFBox utilities for Table of Contents (all API levels) and text search/selection
- * fallback on Android 9–14 (API 28–34). Always opens documents with temp-file backing and
- * closes them promptly to keep heap usage low.
+ * Pure-JVM PDFBox utilities for Table of Contents, links, document metadata, and two-phase
+ * text search/selection fallback on Android 9–14 (API 28–34). Always opens documents with
+ * temp-file backing and closes them promptly to keep heap usage low.
  */
 object PdfDocumentTools {
     private val initialized = AtomicBoolean(false)
-    private val pageTextCache = object : LruCache<String, ExtractedPageText>(6) {}
+    private val pageTextCache = object : LruCache<String, ExtractedPageText>(12) {}
+    private val plainTextCache = object : LruCache<String, Array<String?>>(3) {}
 
     fun ensureInitialized(context: Context?) {
         if (context != null && initialized.compareAndSet(false, true)) {
@@ -144,33 +227,32 @@ object PdfDocumentTools {
         }
     }
 
+    internal fun clearSearchCaches() {
+        pageTextCache.evictAll()
+        plainTextCache.evictAll()
+    }
+
+    fun readInfo(file: File, context: Context? = null): PdfInfo {
+        ensureInitialized(context)
+        return runCatching {
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                val info = doc.documentInformation
+                PdfInfo(
+                    title = info?.title?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() },
+                    author = info?.author?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            }
+        }.getOrDefault(PdfInfo())
+    }
+
     fun readOutline(file: File, pageCount: Int, context: Context? = null): List<TocEntry> {
         ensureInitialized(context)
         return runCatching {
             PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 val outline = doc.documentCatalog?.documentOutline ?: return@use emptyList()
-                val pageMap = IdentityHashMap<COSBase, Int>(doc.numberOfPages)
-                var idx = 0
-                for (page in doc.pages) {
-                    pageMap[page.cosObject] = idx++
-                }
+                val pageMap = buildPageMap(doc)
                 val entries = ArrayList<TocEntry>()
                 val visited = IdentityHashMap<COSBase, Boolean>()
-
-                fun resolveDestination(dest: PDDestination?): Int? {
-                    val resolved: PDPageDestination? = when (dest) {
-                        is PDPageDestination -> dest
-                        is PDNamedDestination -> runCatching { doc.documentCatalog.findNamedDestinationPage(dest) }.getOrNull()
-                        else -> null
-                    }
-                    if (resolved == null) return null
-                    val pageObj = resolved.page?.cosObject
-                    if (pageObj != null) {
-                        pageMap[pageObj]?.let { return it }
-                    }
-                    val num = resolved.retrievePageNumber()
-                    return num.takeIf { it in 0 until pageCount }
-                }
 
                 fun walk(parent: PDOutlineNode, depth: Int) {
                     if (depth > 6 || entries.size >= 5_000) return
@@ -181,7 +263,7 @@ object PdfDocumentTools {
                         val title = child.title.orEmpty().replace(Regex("\\s+"), " ").trim()
                         val dest = runCatching { child.destination }.getOrNull()
                             ?: runCatching { (child.action as? PDActionGoTo)?.destination }.getOrNull()
-                        val page = resolveDestination(dest)
+                        val page = resolveDestination(doc, pageMap, dest, pageCount)
                         if (title.isNotEmpty() && page != null && page in 0 until pageCount) {
                             entries += TocEntry(title, page, depth)
                         }
@@ -196,6 +278,139 @@ object PdfDocumentTools {
         }.getOrDefault(emptyList())
     }
 
+    fun readLinks(
+        file: File,
+        pageIndex: Int,
+        pageSize: PageSize,
+        pageCount: Int,
+        context: Context? = null,
+    ): List<PdfLink> {
+        ensureInitialized(context)
+        return runCatching {
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                if (pageIndex !in 0 until doc.numberOfPages) return@use emptyList()
+                val pdPage = doc.getPage(pageIndex)
+                val annotations = pdPage.annotations.orEmpty()
+                if (annotations.isEmpty()) return@use emptyList()
+                val pageMap = buildPageMap(doc)
+                val cropBox = pdPage.cropBox ?: pdPage.mediaBox
+                val rotation = ((pdPage.rotation % 360) + 360) % 360
+                val rotated = rotation == 90 || rotation == 270
+                val boxW = (if (rotated) cropBox.height else cropBox.width).coerceAtLeast(1f)
+                val boxH = (if (rotated) cropBox.width else cropBox.height).coerceAtLeast(1f)
+                val scaleX = pageSize.width / boxW
+                val scaleY = pageSize.height / boxH
+
+                val links = ArrayList<PdfLink>()
+                for (annotation in annotations) {
+                    val link = annotation as? PDAnnotationLink ?: continue
+                    val rect = link.rectangle ?: continue
+                    val target: PdfLinkTarget = when (val action = link.action) {
+                        is PDActionURI -> {
+                            val uri = action.uri?.trim().orEmpty()
+                            if (!isSafeExternalLinkUri(uri)) continue
+                            PdfLinkTarget.ExternalUri(uri)
+                        }
+                        is PDActionGoTo -> {
+                            val page = resolveDestination(doc, pageMap, action.destination, pageCount) ?: continue
+                            PdfLinkTarget.InternalPage(page)
+                        }
+                        else -> {
+                            val dest = runCatching { link.destination }.getOrNull() ?: continue
+                            val page = resolveDestination(doc, pageMap, dest, pageCount) ?: continue
+                            PdfLinkTarget.InternalPage(page)
+                        }
+                    }
+                    val viewRect = pdfRectToPageCoords(
+                        llx = rect.lowerLeftX,
+                        lly = rect.lowerLeftY,
+                        urx = rect.upperRightX,
+                        ury = rect.upperRightY,
+                        cropLeft = cropBox.lowerLeftX,
+                        cropBottom = cropBox.lowerLeftY,
+                        cropWidth = cropBox.width,
+                        cropHeight = cropBox.height,
+                        rotation = rotation,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        pageWidth = pageSize.width,
+                        pageHeight = pageSize.height,
+                    )
+                    if (viewRect.width() > 0f && viewRect.height() > 0f) {
+                        links += PdfLink(pageIndex, viewRect, target)
+                    }
+                }
+                links
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun pdfRectToPageCoords(
+        llx: Float,
+        lly: Float,
+        urx: Float,
+        ury: Float,
+        cropLeft: Float,
+        cropBottom: Float,
+        cropWidth: Float,
+        cropHeight: Float,
+        rotation: Int,
+        scaleX: Float,
+        scaleY: Float,
+        pageWidth: Float,
+        pageHeight: Float,
+    ): RectF {
+        val x0 = llx - cropLeft
+        val y0 = lly - cropBottom
+        val x1 = urx - cropLeft
+        val y1 = ury - cropBottom
+        val (rx0, ry0, rx1, ry1) = when (rotation) {
+            90 -> arrayOf(y0, x0, y1, x1)
+            180 -> arrayOf(cropWidth - x1, y0, cropWidth - x0, y1)
+            270 -> arrayOf(cropHeight - y1, cropWidth - x1, cropHeight - y0, cropWidth - x0)
+            else -> arrayOf(x0, cropHeight - y1, x1, cropHeight - y0)
+        }
+        val left = (min(rx0, rx1) * scaleX).coerceIn(0f, pageWidth)
+        val top = (min(ry0, ry1) * scaleY).coerceIn(0f, pageHeight)
+        val right = (max(rx0, rx1) * scaleX).coerceIn(left, pageWidth)
+        val bottom = (max(ry0, ry1) * scaleY).coerceIn(top, pageHeight)
+        return RectF(left, top, right, bottom)
+    }
+
+    private fun buildPageMap(doc: PDDocument): IdentityHashMap<COSBase, Int> {
+        val pageMap = IdentityHashMap<COSBase, Int>(doc.numberOfPages)
+        var idx = 0
+        for (page in doc.pages) {
+            pageMap[page.cosObject] = idx++
+        }
+        return pageMap
+    }
+
+    private fun resolveDestination(
+        doc: PDDocument,
+        pageMap: IdentityHashMap<COSBase, Int>,
+        dest: PDDestination?,
+        pageCount: Int,
+    ): Int? {
+        val resolved: PDPageDestination? = when (dest) {
+            is PDPageDestination -> dest
+            is PDNamedDestination -> runCatching { doc.documentCatalog.findNamedDestinationPage(dest) }.getOrNull()
+            else -> null
+        }
+        if (resolved == null) return null
+        val pageObj = resolved.page?.cosObject
+        if (pageObj != null) {
+            pageMap[pageObj]?.let { return it }
+        }
+        val num = resolved.retrievePageNumber()
+        return num.takeIf { it in 0 until pageCount }
+    }
+
+    /**
+     * Two-phase search for API 28–34:
+     * 1) Fast normalized plain-text prefilter cached per document/page (zero RectF allocations).
+     * 2) Detailed glyph-bound extraction (`extractPage`) only on pages containing the needle.
+     */
     suspend fun searchText(
         file: File,
         pages: List<PageSize>,
@@ -207,23 +422,59 @@ object PdfDocumentTools {
         val needle = normalizeSearch(query)
         if (needle.isBlank()) return@withContext emptyList()
         val results = ArrayList<PdfSearchMatch>()
+        val docKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
         runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-                val total = min(doc.numberOfPages, pages.size)
+            val cachedPlain = plainTextCache.get(docKey)?.takeIf { it.size >= pages.size }
+            val plainArray = cachedPlain ?: arrayOfNulls<String>(pages.size)
+            var doc: PDDocument? = null
+            var fastStripper: PDFTextStripper? = null
+            fun openDoc(): PDDocument {
+                doc?.let { return it }
+                return PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).also { doc = it }
+            }
+            try {
+                val total = pages.size
                 var dirty = false
                 for (pageIndex in 0 until total) {
                     currentCoroutineContext().ensureActive()
-                    val extracted = extractPage(doc, pageIndex, pages[pageIndex])
+                    var normalizedPage = plainArray[pageIndex]
+                    if (normalizedPage == null) {
+                        val opened = openDoc()
+                        if (pageIndex >= opened.numberOfPages) break
+                        val stripper = fastStripper ?: PDFTextStripper().apply {
+                            sortByPosition = false
+                        }.also { fastStripper = it }
+                        stripper.startPage = pageIndex + 1
+                        stripper.endPage = pageIndex + 1
+                        normalizedPage = normalizeSearch(stripper.getText(opened))
+                        plainArray[pageIndex] = normalizedPage
+                    }
+                    if (!normalizedPage.contains(needle)) continue
+
+                    val pageCacheKey = "$docKey:$pageIndex"
+                    val extracted = pageTextCache.get(pageCacheKey) ?: run {
+                        val opened = openDoc()
+                        if (pageIndex >= opened.numberOfPages) null
+                        else extractPage(opened, pageIndex, pages[pageIndex]).also {
+                            pageTextCache.put(pageCacheKey, it)
+                        }
+                    } ?: continue
                     val pageMatches = findMatches(extracted, pageIndex, needle)
                     if (pageMatches.isNotEmpty()) {
                         results += pageMatches
                         dirty = true
                     }
-                    if (dirty && (pageIndex % 6 == 0 || pageIndex == total - 1)) {
+                    if (dirty && (results.size % 6 == 0 || pageIndex == total - 1)) {
                         onBatch(results.toList())
                         dirty = false
                     }
                 }
+                if (dirty) onBatch(results.toList())
+                if (cachedPlain == null && plainArray.any { it != null }) {
+                    plainTextCache.put(docKey, plainArray)
+                }
+            } finally {
+                doc?.close()
             }
         }
         results
@@ -254,7 +505,7 @@ object PdfDocumentTools {
 
     private fun loadCachedPageText(file: File, pageIndex: Int, pageSize: PageSize, context: Context?): ExtractedPageText? {
         ensureInitialized(context)
-        val cacheKey = "${file.absolutePath}:${file.lastModified()}:$pageIndex"
+        val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}:$pageIndex"
         pageTextCache.get(cacheKey)?.let { return it }
         return runCatching {
             PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->

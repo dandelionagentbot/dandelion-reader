@@ -5,13 +5,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -26,6 +29,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.data.*
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -71,7 +79,11 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
                 Column(Modifier.weight(1f).padding(start = 20.dp)) {
                     Text(item.book.title, style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(8.dp))
-                    Text(item.book.author, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        item.book.author.ifBlank { if (item.book.isLocal) "Local PDF" else "" },
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     if (item.book.series.isNotBlank()) Text(item.book.series, Modifier.padding(top = 8.dp), color = Ink.Warm, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -87,11 +99,17 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
                     Text(if (item.progress?.started == true && !item.progress.finished) "Resume reading" else "Read PDF")
                     Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
                 }
-                if (local) ActionRow("Remove download", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
-                else if (item.download?.active == true) ActionRow("Cancel download", Symbols.Close) { vm.cancelDownload(item.book.id); dismiss() }
-                else ActionRow("Download PDF", Symbols.Download, item.book.pdfBytes.takeIf { it > 0 }?.let(::formatBytes)) { dismiss(); vm.download(item) }
+                if (item.book.isLocal) {
+                    ActionRow("Remove from library", Symbols.Delete, formatBytes(item.book.pdfBytes)) { vm.removeLocalBook(item.book.id); dismiss() }
+                } else if (local) {
+                    ActionRow("Remove download", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
+                } else if (item.download?.active == true) {
+                    ActionRow("Cancel download", Symbols.Close) { vm.cancelDownload(item.book.id); dismiss() }
+                } else {
+                    ActionRow("Download PDF", Symbols.Download, item.book.pdfBytes.takeIf { it > 0 }?.let(::formatBytes)) { dismiss(); vm.download(item) }
+                }
             } else Text("PDF unavailable", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-            if (!local && item.download?.path != null) ActionRow("Remove local copy", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
+            if (!local && !item.book.isLocal && item.download?.path != null) ActionRow("Remove local copy", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
             if (item.progress?.started == true) {
                 ActionRow("Start again", Symbols.Restart) { dismiss(); vm.restart(item) }
                 ActionRow("Mark as unread", Symbols.Unread) { vm.unread(item.book.id); dismiss() }
@@ -111,7 +129,14 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
 }
 
 @Composable
-fun SettingsSheet(vm: LibraryViewModel, stats: LibraryStats, dismiss: () -> Unit) {
+fun SettingsSheet(
+    vm: LibraryViewModel,
+    stats: LibraryStats,
+    history: ReadingHistorySummary = ReadingHistorySummary(),
+    onOpenStats: () -> Unit = {},
+    onOpenLocalPdf: () -> Unit = {},
+    dismiss: () -> Unit,
+) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
@@ -123,8 +148,14 @@ fun SettingsSheet(vm: LibraryViewModel, stats: LibraryStats, dismiss: () -> Unit
 
             SectionLabel("Reading")
             Text("Default reading mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             ModePicker(preferences.mode, vm::mode)
+
+            Spacer(Modifier.height(16.dp))
+            Text("Page appearance", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            PageThemePicker(preferences.pageTheme, vm::pageTheme)
+
             Row(Modifier.fillMaxWidth().padding(top = 14.dp).toggleable(value = preferences.keepAwake, role = Role.Switch, onValueChange = vm::keepAwake).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Keep screen awake", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(preferences.keepAwake, onCheckedChange = null)
@@ -137,56 +168,84 @@ fun SettingsSheet(vm: LibraryViewModel, stats: LibraryStats, dismiss: () -> Unit
                 Switch(preferences.cropMargins, onCheckedChange = null)
             }
 
-            if (stats.total > 0) {
+            if (stats.total > 0 || history.totalDurationMs > 0L) {
                 Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 12.dp, horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Ink.Raised.copy(alpha = .55f))
+                        .clickable(onClick = onOpenStats)
+                        .padding(vertical = 12.dp, horizontal = 14.dp),
                 ) {
-                    StatCell(stats.total.toString(), "Books", Modifier.weight(1f))
-                    StatCell(stats.reading.toString(), "Reading", Modifier.weight(1f))
-                    StatCell(stats.finished.toString(), "Finished", Modifier.weight(1f))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        StatCell(stats.total.toString(), "Books", Modifier.weight(1f))
+                        StatCell(stats.reading.toString(), "Reading", Modifier.weight(1f))
+                        StatCell(stats.finished.toString(), "Finished", Modifier.weight(1f))
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Ink.Line.copy(alpha = .7f), thickness = .5.dp)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(8.dp))
+                        val historyHint = when {
+                            history.totalDurationMs > 0L && history.streakDays > 0 ->
+                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak"
+                            history.totalDurationMs > 0L ->
+                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages"
+                            else -> "Reading statistics & history"
+                        }
+                        Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Symbols.Forward, "Open reading history", Modifier.size(15.dp), tint = Ink.Accent)
+                    }
                 }
             }
 
             SectionLabel("Library")
-            if (servers.size > 1) {
-                servers.forEach { server ->
-                    val active = server.id == connection?.id
-                    Row(
-                        Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val routeHint = if (server.allRoutes.size > 1) "${server.endpoint} · ${server.allRoutes.size} routes" else server.endpoint
-                            Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (connection == null) {
+                Text("No Calibre-Web server connected", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                ActionRow("Connect server", Symbols.Server) { dismiss(); vm.addServer(true) }
+            } else {
+                if (servers.size > 1) {
+                    servers.forEach { server ->
+                        val active = server.id == connection?.id
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val routeHint = if (server.allRoutes.size > 1) "${server.endpoint} · ${server.allRoutes.size} routes" else server.endpoint
+                                Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (active) Icon(Symbols.Check, "Active server", Modifier.size(18.dp), tint = Ink.Accent)
                         }
-                        if (active) Icon(Symbols.Check, "Active server", Modifier.size(18.dp), tint = Ink.Accent)
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
+                } else {
+                    Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    val endpointLine = connection?.let { c ->
+                        if (c.allRoutes.size > 1) "${c.endpoint} · ${c.allRoutes.size} routes" else c.endpoint
+                    }.orEmpty()
+                    Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (!connection?.username.isNullOrBlank()) {
+                        Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
-            } else {
-                Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                val endpointLine = connection?.let { c ->
-                    if (c.allRoutes.size > 1) "${c.endpoint} · ${c.allRoutes.size} routes" else c.endpoint
-                }.orEmpty()
-                Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                if (!connection?.username.isNullOrBlank()) {
-                    Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                }
+
+                ActionRow("Edit server", Symbols.Server) { dismiss(); vm.editConnection(true) }
+                ActionRow("Add server", Symbols.Add) { dismiss(); vm.addServer(true) }
+                ActionRow("Refresh library", Symbols.Refresh) { vm.repository.refresh(); dismiss() }
             }
 
-            ActionRow("Edit server", Symbols.Server) { dismiss(); vm.editConnection(true) }
-            ActionRow("Add server", Symbols.Add) { dismiss(); vm.addServer(true) }
-            ActionRow("Refresh library", Symbols.Refresh) { vm.repository.refresh(); dismiss() }
+            ActionRow("Open local PDF", Symbols.File, "Import a PDF from this device") { onOpenLocalPdf() }
 
             val storageSummary = if (stats.downloadedCount > 0) {
                 val noun = if (stats.downloadedCount == 1) "book" else "books"
                 "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}"
             } else "No local downloads"
             ActionRow("Manage downloads", Symbols.Download, storageSummary) { vm.destination(Destination.DOWNLOADED); dismiss() }
-            if (stats.downloadedCount > 0) {
+            if (stats.downloadedCount > 0 && connection != null) {
                 ActionRow("Remove all downloads", Symbols.Delete, "Keeps your reading progress") { confirmRemoveAll = true }
             }
 
@@ -209,6 +268,187 @@ fun SettingsSheet(vm: LibraryViewModel, stats: LibraryStats, dismiss: () -> Unit
             dismissButton = { TextButton({ confirmRemoveAll = false }) { Text("Cancel") } },
             containerColor = Ink.Surface,
         )
+    }
+}
+
+@Composable
+fun PageThemePicker(selected: PageTheme, onSelect: (PageTheme) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PageTheme.entries.forEach { theme ->
+            val active = theme == selected
+            Surface(
+                onClick = { onSelect(theme) },
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { this.selected = active },
+                shape = RoundedCornerShape(9.dp),
+                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+            ) {
+                Column(
+                    Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    PageThemeSwatch(theme, active)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        theme.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PageThemeSwatch(theme: PageTheme, active: Boolean) {
+    val fill = when (theme) {
+        PageTheme.ORIGINAL -> Color(0xFFF3F3EE)
+        PageTheme.SEPIA -> Color(0xFFEBD9B7)
+        PageTheme.DARK -> Color(0xFF1C2224)
+        PageTheme.NIGHT -> Color(0xFF0A0B0C)
+    }
+    val ring = when {
+        active -> Ink.Accent
+        theme == PageTheme.NIGHT -> Ink.Warm.copy(alpha = .65f)
+        else -> Ink.Line
+    }
+    Box(Modifier.size(14.dp).clip(CircleShape).background(fill).border(1.2.dp, ring, CircleShape))
+}
+
+@Composable
+fun ReadingStatsSheet(
+    history: ReadingHistorySummary,
+    books: List<LibraryBook>,
+    onOpenBook: (LibraryBook) -> Unit,
+    onClearHistory: () -> Unit,
+    dismiss: () -> Unit,
+) {
+    var confirmClear by remember { mutableStateOf(false) }
+    val booksById = remember(books) { books.associateBy { it.book.id } }
+    val maxDayMs = remember(history.daily) { history.daily.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
+    val todayKey = remember { localDayKey(System.currentTimeMillis()) }
+
+    ReaderSheet(dismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            Text("Reading history", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 14.dp, horizontal = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                StatCell(formatReadingDuration(history.totalDurationMs), "Total time", Modifier.weight(1f))
+                StatCell(if (history.streakDays > 0) "${history.streakDays}d" else "0d", "Streak", Modifier.weight(1f))
+                StatCell(history.totalPagesRead.toString(), "Pages", Modifier.weight(1f))
+            }
+
+            SectionLabel("Last 7 days")
+            Column(
+                Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 14.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("This week", color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text(formatReadingDuration(history.weekDurationMs), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(76.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    history.daily.forEach { day ->
+                        val isToday = day.dayKey == todayKey
+                        val fraction = if (day.durationMs > 0L) (day.durationMs.toFloat() / maxDayMs).coerceIn(0.14f, 1f) else 0f
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom,
+                        ) {
+                            Box(
+                                Modifier.weight(1f).fillMaxWidth(),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(14.dp)
+                                        .fillMaxHeight(if (fraction > 0f) fraction else 0.08f)
+                                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                                        .background(if (fraction > 0f) (if (isToday) Ink.Accent else Ink.Accent.copy(alpha = .55f)) else Ink.Line.copy(alpha = .7f)),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                day.label,
+                                color = if (isToday) Ink.Accent else Ink.Muted,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            }
+
+            SectionLabel("Recent sessions")
+            if (history.recentSessions.isEmpty()) {
+                Text("No reading sessions recorded yet. Open a PDF and read for a bit to start tracking your history.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            } else {
+                history.recentSessions.forEachIndexed { index, session ->
+                    val book = booksById[session.bookId]
+                    val clickableMod = if (book != null) Modifier.clickable { onOpenBook(book) } else Modifier
+                    Row(
+                        Modifier.fillMaxWidth().then(clickableMod).padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(session.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(2.dp))
+                            val range = if (session.startPage == session.endPage) "Page ${session.endPage + 1}" else "Pages ${session.startPage + 1}–${session.endPage + 1}"
+                            Text("$range · ${formatReadingDuration(session.durationMs)}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(formatSessionDate(session.endedAt), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (index < history.recentSessions.lastIndex) {
+                        HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                TextButton(
+                    onClick = { confirmClear = true },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                ) {
+                    Text("Clear reading history", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear reading history?") },
+            text = { Text("Removes recorded reading sessions and streaks. Your current page in each book will be kept.") },
+            confirmButton = {
+                TextButton({ confirmClear = false; onClearHistory() }) { Text("Clear", color = Ink.Error) }
+            },
+            dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
+}
+
+private fun formatSessionDate(epochMs: Long): String {
+    val zone = ZoneId.systemDefault()
+    val date = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
+    val today = LocalDate.now(zone)
+    return when (date) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> date.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
     }
 }
 

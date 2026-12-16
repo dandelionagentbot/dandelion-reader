@@ -40,9 +40,17 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (String) -> Unit, onFilters: () -> Unit) {
+fun LibraryScreen(
+    vm: LibraryViewModel,
+    onSettings: () -> Unit,
+    onDetails: (String) -> Unit,
+    onFilters: () -> Unit,
+    onOpenLocalPdf: () -> Unit = {},
+) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val status by vm.sync.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val importingLocal by vm.importingLocal.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -113,9 +121,16 @@ fun LibraryScreen(vm: LibraryViewModel, onSettings: () -> Unit, onDetails: (Stri
                                 Text("DANDELION READER", color = Ink.Muted, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.Medium)
                                 Text(destination.label, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
                             }
-                            IconButton(vm.repository::refresh, enabled = !status.active) {
-                                if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                            if (connection != null) {
+                                IconButton(vm.repository::refresh, enabled = !status.active) {
+                                    if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                    else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                                }
+                            } else {
+                                IconButton(onOpenLocalPdf, enabled = !importingLocal) {
+                                    if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                    else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                                }
                             }
                             IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
                         }
@@ -243,6 +258,7 @@ private fun BookTile(item: LibraryBook, context: android.content.Context, onClic
         Spacer(Modifier.height(9.dp))
         Text(item.book.title, color = Ink.Text, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (item.book.author.isNotEmpty()) Text(item.book.author, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else if (item.book.isLocal) Text("Local PDF", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (item.book.pdfUrl == null && !downloaded) Text("PDF unavailable", Modifier.padding(top = 4.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
         else if (progress?.started == true) Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
     }

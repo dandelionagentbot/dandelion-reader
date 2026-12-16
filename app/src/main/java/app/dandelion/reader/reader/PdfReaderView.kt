@@ -8,8 +8,64 @@ import android.os.SystemClock
 import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
+import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.ReadingMode
 import kotlin.math.*
+
+/** Hue-preserving ColorMatrix filters and matching backdrop/page fill colors per reading theme. */
+object PageThemeFilter {
+    fun colorMatrix(theme: PageTheme): FloatArray? = when (theme) {
+        PageTheme.ORIGINAL -> null
+        PageTheme.SEPIA -> floatArrayOf(
+            0.96f, 0f, 0f, 0f, 6f,
+            0f, 0.91f, 0f, 0f, 3f,
+            0f, 0f, 0.80f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+        // Hue-preserving lightness inversion (180° RGB hue rotation composed with inversion),
+        // mapped to Dandelion's twilight charcoal surface (#14181A) and soft ivory ink (#E4E6DF).
+        PageTheme.DARK -> huePreservingInvertMatrix(
+            bgR = 20f, bgG = 24f, bgB = 26f,
+            fgR = 228f, fgG = 230f, fgB = 223f,
+        )
+        // Deep OLED-friendly charcoal (#0A0B0C) with warm amber-parchment ink (#D8C8A8).
+        PageTheme.NIGHT -> huePreservingInvertMatrix(
+            bgR = 10f, bgG = 11f, bgB = 12f,
+            fgR = 216f, fgG = 200f, fgB = 168f,
+        )
+    }
+
+    private fun huePreservingInvertMatrix(
+        bgR: Float, bgG: Float, bgB: Float,
+        fgR: Float, fgG: Float, fgB: Float,
+    ): FloatArray {
+        val sr = (fgR - bgR) / 255f
+        val sg = (fgG - bgG) / 255f
+        val sb = (fgB - bgB) / 255f
+        return floatArrayOf(
+            sr / 3f, -2f * sr / 3f, -2f * sr / 3f, 0f, fgR,
+            -2f * sg / 3f, sg / 3f, -2f * sg / 3f, 0f, fgG,
+            -2f * sb / 3f, -2f * sb / 3f, sb / 3f, 0f, fgB,
+            0f, 0f, 0f, 1f, 0f,
+        )
+    }
+
+    fun colorFilter(theme: PageTheme): ColorFilter? = colorMatrix(theme)?.let { ColorMatrixColorFilter(ColorMatrix(it)) }
+
+    fun backdropColor(theme: PageTheme): Int = when (theme) {
+        PageTheme.ORIGINAL -> Color.rgb(9, 11, 12)
+        PageTheme.SEPIA -> Color.rgb(20, 18, 15)
+        PageTheme.DARK -> Color.rgb(9, 11, 12)
+        PageTheme.NIGHT -> Color.rgb(5, 6, 7)
+    }
+
+    fun pageFillColor(theme: PageTheme): Int = when (theme) {
+        PageTheme.ORIGINAL -> Color.WHITE
+        PageTheme.SEPIA -> Color.rgb(245, 232, 204)
+        PageTheme.DARK -> Color.rgb(20, 24, 26)
+        PageTheme.NIGHT -> Color.rgb(10, 11, 12)
+    }
+}
 
 /** Native gesture surface: continuous document coordinates and fitted, snapping horizontal pages. */
 class PdfReaderView(context: Context) : View(context) {
@@ -18,6 +74,7 @@ class PdfReaderView(context: Context) : View(context) {
     private var engine: PdfEngine? = null
     private var geometry: ReadingGeometry? = null
     private var mode = ReadingMode.CONTINUOUS
+    private var pageTheme = PageTheme.ORIGINAL
     private var cropMargins = false
     private var anchor = ReadingAnchor(0)
     private var bookPage = 0
@@ -28,7 +85,7 @@ class PdfReaderView(context: Context) : View(context) {
     private var lastProgressAt = 0L
     private var multiTouch = false
     private var touching = false
-    private var pendingCropRebuild = false
+    private var pendingGeometryRebuild = false
     private var flung = false
     private var gesturePage = 0
     private var draggingHandle = Handle.NONE
@@ -53,39 +110,63 @@ class PdfReaderView(context: Context) : View(context) {
     private val drawRequests = ArrayList<RenderKey>(48)
     private val seenRequests = HashSet<RenderKey>(64)
     private val rendered: () -> Unit = { postInvalidateOnAnimation() }
-    private val cropUpdated: () -> Unit = { post { applyCropUpdate() } }
+    private val geometryUpdated: () -> Unit = { post { applyGeometryUpdate() } }
     var onTap: (() -> Unit)? = null
     var onPosition: ((ReadingAnchor, Int, Boolean) -> Unit)? = null
     var onLongPressPage: ((Int, PointF) -> Unit)? = null
     var onDragSelection: ((Int, PointF, PointF) -> Unit)? = null
     var onSelectionCleared: (() -> Unit)? = null
+    var onLinkTapped: ((PdfLink) -> Unit)? = null
 
     init {
-        setBackgroundColor(Color.rgb(9, 11, 12))
+        setBackgroundColor(PageThemeFilter.backdropColor(pageTheme))
         isFocusable = true
         isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
-    fun bind(document: PdfEngine, initial: ReadingAnchor, readingMode: ReadingMode, crop: Boolean = false) {
+    fun bind(
+        document: PdfEngine,
+        initial: ReadingAnchor,
+        readingMode: ReadingMode,
+        crop: Boolean = false,
+        theme: PageTheme = PageTheme.ORIGINAL,
+    ) {
         if (engine === document) {
             setCropMargins(crop)
+            setPageTheme(theme)
             return
         }
         engine?.let {
             if (it.onRendered === rendered) it.onRendered = null
-            if (it.onCropUpdated === cropUpdated) it.onCropUpdated = null
+            if (it.onCropUpdated === geometryUpdated) it.onCropUpdated = null
+            if (it.onGeometryUpdated === geometryUpdated) it.onGeometryUpdated = null
         }
         engine = document
         cropMargins = crop
         document.setCropEnabled(crop)
         document.onRendered = rendered
-        document.onCropUpdated = cropUpdated
+        document.onCropUpdated = geometryUpdated
+        document.onGeometryUpdated = geometryUpdated
+        setPageTheme(theme)
         anchor = initial.copy(page = initial.page.coerceIn(document.pages.indices), fraction = initial.fraction.coerceIn(0f, 1f))
         mode = readingMode
         bookPage = anchor.page
         contentDescription = "Page ${anchor.page + 1} of ${document.pages.size}"
         rebuild()
+    }
+
+    fun setPageTheme(theme: PageTheme) {
+        if (pageTheme == theme) return
+        pageTheme = theme
+        paint.colorFilter = PageThemeFilter.colorFilter(theme)
+        pagePaint.color = PageThemeFilter.pageFillColor(theme)
+        setBackgroundColor(PageThemeFilter.backdropColor(theme))
+        val dark = theme == PageTheme.DARK || theme == PageTheme.NIGHT
+        errorPaint.color = if (dark) Color.rgb(154, 165, 165) else Color.DKGRAY
+        matchPaint.color = if (dark) Color.argb(95, 215, 199, 158) else Color.argb(80, 215, 199, 158)
+        activeMatchPaint.color = if (dark) Color.argb(145, 200, 217, 193) else Color.argb(130, 200, 217, 193)
+        invalidate()
     }
 
     fun setCropMargins(enabled: Boolean) {
@@ -153,13 +234,13 @@ class PdfReaderView(context: Context) : View(context) {
 
     private fun resetMotion() { scroller.forceFinished(true); zoomAnimator?.cancel() }
 
-    private fun applyCropUpdate() {
-        if (!cropMargins || engine == null) return
+    private fun applyGeometryUpdate() {
+        if (engine == null) return
         if (touching || pinching || !scroller.isFinished || zoom > 1.001f) {
-            pendingCropRebuild = true
+            pendingGeometryRebuild = true
             return
         }
-        pendingCropRebuild = false
+        pendingGeometryRebuild = false
         val current = position()
         anchor = if (mode == ReadingMode.BOOK) ReadingAnchor(bookPage) else current
         rebuild(keepZoom = false)
@@ -372,6 +453,27 @@ class PdfReaderView(context: Context) : View(context) {
         document.request(drawRequests)
     }
 
+    private fun hitLink(vx: Float, vy: Float): PdfLink? {
+        val document = engine ?: return null
+        val g = geometry ?: return null
+        val hit = viewToPage(vx, vy) ?: return null
+        val (page, pt) = hit
+        val links = document.cachedLinks(page) ?: return null
+        if (links.isEmpty()) return null
+        val rect = g.rects[page]
+        val w = (rect.width * zoom).coerceAtLeast(1f)
+        val source = document.pages[page]
+        val crop = document.cropFor(page)
+        val slopPx = 6f * resources.displayMetrics.density
+        val slopPage = slopPx * (source.width * crop.widthFraction) / w
+        return links.firstOrNull { link ->
+            pt.x >= link.bounds.left - slopPage &&
+                pt.x <= link.bounds.right + slopPage &&
+                pt.y >= link.bounds.top - slopPage &&
+                pt.y <= link.bounds.bottom + slopPage
+        }
+    }
+
     private fun hitHandle(vx: Float, vy: Float): Handle {
         val activeSelection = selection ?: return Handle.NONE
         val radius = 8f * resources.displayMetrics.density
@@ -436,6 +538,12 @@ class PdfReaderView(context: Context) : View(context) {
                 selection = null
                 onSelectionCleared?.invoke()
                 invalidate()
+                return true
+            }
+            val tappedLink = hitLink(e.x, e.y)
+            if (tappedLink != null) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onLinkTapped?.invoke(tappedLink)
                 return true
             }
             performClick()
@@ -566,7 +674,7 @@ class PdfReaderView(context: Context) : View(context) {
                 animateToPage(target)
             }
             report(true)
-            if (pendingCropRebuild && scroller.isFinished && zoom <= 1.001f) applyCropUpdate()
+            if (pendingGeometryRebuild && scroller.isFinished && zoom <= 1.001f) applyGeometryUpdate()
             parent?.requestDisallowInterceptTouchEvent(false)
         }
         return true
@@ -590,7 +698,7 @@ class PdfReaderView(context: Context) : View(context) {
             report(false); postInvalidateOnAnimation()
             if (scroller.isFinished) {
                 report(true)
-                if (pendingCropRebuild && !touching && zoom <= 1.001f) applyCropUpdate()
+                if (pendingGeometryRebuild && !touching && zoom <= 1.001f) applyGeometryUpdate()
             }
         }
     }
@@ -639,13 +747,15 @@ class PdfReaderView(context: Context) : View(context) {
         report(true); resetMotion()
         engine?.let {
             if (it.onRendered === rendered) it.onRendered = null
-            if (it.onCropUpdated === cropUpdated) it.onCropUpdated = null
+            if (it.onCropUpdated === geometryUpdated) it.onCropUpdated = null
+            if (it.onGeometryUpdated === geometryUpdated) it.onGeometryUpdated = null
         }
         super.onDetachedFromWindow()
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         engine?.onRendered = rendered
-        engine?.onCropUpdated = cropUpdated
+        engine?.onCropUpdated = geometryUpdated
+        engine?.onGeometryUpdated = geometryUpdated
     }
 }
