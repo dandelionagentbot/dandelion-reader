@@ -26,7 +26,40 @@ data class LibraryUi(
     val query: LibraryQuery = LibraryQuery(),
     val online: Boolean = true,
     val stats: LibraryStats = LibraryStats(),
-)
+    val booksByDestination: Map<Destination, List<LibraryBook>> = emptyMap(),
+) {
+    fun booksFor(destination: Destination): List<LibraryBook> =
+        booksByDestination[destination] ?: if (destination == query.destination) books else emptyList()
+}
+
+internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: LibraryQuery): Map<Destination, List<LibraryBook>> {
+    val search = SearchQuery(filter.text)
+    val filtered = all.filter { item ->
+        val filterMatch = when (filter.filterKind) {
+            "author" -> item.book.authors.any { it == filter.filter }
+            "tag" -> item.book.tags.any { it == filter.filter }
+            "status" -> when (filter.filter) {
+                "finished" -> item.progress?.finished == true
+                "reading" -> item.progress?.let { it.started && !it.finished } == true
+                "unread" -> item.progress == null || !item.progress.started
+                else -> true
+            }
+            else -> true
+        }
+        filterMatch && search.matches(item.book.searchText)
+    }
+    val alphaSorted = filtered
+        .map { it to (normalizeSearch(it.book.title) to normalizeSearch(it.book.author)) }
+        .sortedWith(compareBy({ it.second.first }, { it.second.second }))
+        .map { it.first }
+    return mapOf(
+        Destination.LIBRARY to alphaSorted.filter { it.book.available },
+        Destination.READING to filtered
+            .filter { it.progress?.let { p -> p.started && !p.finished } == true }
+            .sortedByDescending { it.progress?.lastRead },
+        Destination.DOWNLOADED to alphaSorted.filter { it.download?.state == DownloadEntity.READY },
+    )
+}
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class LibraryViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
@@ -61,31 +94,8 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { online.value = connectivity.activeNetwork != null }
     }
     val ui = combine(books, query, online) { all, filter, connected ->
-        val search = SearchQuery(filter.text)
-        val visible = all.filter { item ->
-            val tabMatch = when (filter.destination) {
-                Destination.LIBRARY -> item.book.available
-                Destination.READING -> item.progress?.let { it.started && !it.finished } == true
-                Destination.DOWNLOADED -> item.download?.state == DownloadEntity.READY
-            }
-            val filterMatch = when (filter.filterKind) {
-                "author" -> item.book.authors.any { it == filter.filter }
-                "tag" -> item.book.tags.any { it == filter.filter }
-                "status" -> when (filter.filter) {
-                    "finished" -> item.progress?.finished == true
-                    "reading" -> item.progress?.let { it.started && !it.finished } == true
-                    "unread" -> item.progress == null || !item.progress.started
-                    else -> true
-                }
-                else -> true
-            }
-            tabMatch && filterMatch && search.matches(item.book.searchText)
-        }.let { list ->
-            if (filter.destination == Destination.READING) list.sortedByDescending { it.progress?.lastRead }
-            else list.map { it to (normalizeSearch(it.book.title) to normalizeSearch(it.book.author)) }
-                .sortedWith(compareBy({ it.second.first }, { it.second.second }))
-                .map { it.first }
-        }
+        val byDestination = partitionBooksByDestination(all, filter)
+        val visible = byDestination[filter.destination].orEmpty()
         val downloaded = all.filter { it.download?.state == DownloadEntity.READY }
         val stats = LibraryStats(
             total = all.size,
@@ -94,7 +104,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             downloadedCount = downloaded.size,
             downloadedBytes = downloaded.sumOf { it.download?.bytes?.coerceAtLeast(0L) ?: 0L },
         )
-        LibraryUi(visible, all, filter, connected, stats)
+        LibraryUi(visible, all, filter, connected, stats, byDestination)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
 
     init {
