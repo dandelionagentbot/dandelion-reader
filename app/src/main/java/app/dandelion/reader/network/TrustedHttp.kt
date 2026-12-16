@@ -11,6 +11,16 @@ import kotlin.coroutines.resumeWithException
 
 class RangeNotSatisfiableException : IOException("The requested byte range is no longer valid.")
 
+sealed interface ConditionalText {
+    data object NotModified : ConditionalText
+    data class Modified(
+        val finalUrl: String,
+        val body: String,
+        val etag: String?,
+        val lastModified: String?,
+    ) : ConditionalText
+}
+
 /** A single approved origin is the entire credential boundary, including every redirect. */
 class TrustedHttp(val connection: Connection, private val client: OkHttpClient = baseClient) {
     fun checkedUrl(value: String): HttpUrl {
@@ -22,7 +32,12 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
         return url
     }
 
-    suspend fun get(value: String, accept: String? = null, headers: Map<String, String> = emptyMap()): TrustedResponse {
+    suspend fun get(
+        value: String,
+        accept: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        allowNotModified: Boolean = false,
+    ): TrustedResponse {
         var url = checkedUrl(value)
         repeat(6) {
             val request = Request.Builder().url(url)
@@ -39,6 +54,9 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
                 response.close()
                 url = checkedUrl(next?.toString() ?: throw CatalogException("The server returned an invalid redirect."))
             } else {
+                if (allowNotModified && response.code == 304) {
+                    return TrustedResponse(response, call)
+                }
                 if (response.code == 401 || response.code == 403) {
                     response.close(); throw AuthenticationException()
                 }
@@ -58,7 +76,29 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
     }
 
     suspend fun text(value: String, limit: Long = 12L * 1024 * 1024): Pair<String, String> =
-        get(value, "application/atom+xml, application/opensearchdescription+xml, application/xml").consume { response ->
+        when (val result = textConditional(value, limit = limit)) {
+            is ConditionalText.Modified -> result.finalUrl to result.body
+            ConditionalText.NotModified -> throw CatalogException("The catalog is empty.")
+        }
+
+    suspend fun textConditional(
+        value: String,
+        etag: String? = null,
+        lastModified: String? = null,
+        limit: Long = 12L * 1024 * 1024,
+    ): ConditionalText {
+        val headers = buildMap {
+            if (!etag.isNullOrBlank()) put("If-None-Match", etag)
+            if (!lastModified.isNullOrBlank()) put("If-Modified-Since", lastModified)
+        }
+        val allow304 = headers.isNotEmpty()
+        return get(
+            value,
+            "application/atom+xml, application/opensearchdescription+xml, application/xml",
+            headers = headers,
+            allowNotModified = allow304,
+        ).consume { response ->
+            if (response.code == 304) return@consume ConditionalText.NotModified
             val body = response.body ?: throw CatalogException("The catalog is empty.")
             if (body.contentLength() > limit) throw CatalogException("The catalog response is too large.")
             val source = body.source()
@@ -69,8 +109,14 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
                 if (n == -1L) break
                 if (buffer.size > limit) throw CatalogException("The catalog response is too large.")
             }
-            response.request.url.toString() to buffer.readString(body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+            ConditionalText.Modified(
+                finalUrl = response.request.url.toString(),
+                body = buffer.readString(body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8),
+                etag = response.header("ETag"),
+                lastModified = response.header("Last-Modified"),
+            )
         }
+    }
 
     companion object {
         val baseClient: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)

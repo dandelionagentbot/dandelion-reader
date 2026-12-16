@@ -1,9 +1,16 @@
 package app.dandelion.reader.network
 
 import app.dandelion.reader.data.BookEntity
+import app.dandelion.reader.data.SyncValidator
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.net.URLEncoder
+
+data class CatalogSyncResult(
+    val searchTemplate: String?,
+    val notModified: Boolean = false,
+    val validator: SyncValidator? = null,
+)
 
 class OpdsClient(private val http: TrustedHttp, private val parser: OpdsParser = OpdsParser()) {
     suspend fun validate(): Pair<Connection, CatalogFeed> {
@@ -15,17 +22,39 @@ class OpdsClient(private val http: TrustedHttp, private val parser: OpdsParser =
         return connection.at(canonical, search) to feed
     }
 
-    suspend fun synchronize(generation: Long, onBatch: suspend (List<BookEntity>) -> Unit): String? {
+    suspend fun synchronize(generation: Long, onBatch: suspend (List<BookEntity>) -> Unit): String? =
+        synchronizeIncremental(generation, validator = null, onBatch = onBatch).searchTemplate
+
+    suspend fun synchronizeIncremental(
+        generation: Long,
+        validator: SyncValidator? = null,
+        onBatch: suspend (List<BookEntity>) -> Unit,
+    ): CatalogSyncResult {
         val queue = ArrayDeque<String>()
         queue += http.connection.endpoint
         val visited = HashSet<String>()
         var search: String? = http.connection.searchTemplate
+        var isEntry = true
+        var entryValidator: SyncValidator? = null
         while (queue.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
             val url = queue.removeFirst()
             if (!visited.add(url)) continue
             if (visited.size > 25_000) throw CatalogException("The catalog contains too many navigation links.")
-            val (finalUrl, xml) = http.text(url)
+            val (finalUrl, xml) = if (isEntry) {
+                isEntry = false
+                when (val conditional = http.textConditional(url, validator?.etag, validator?.lastModified)) {
+                    ConditionalText.NotModified -> return CatalogSyncResult(search, notModified = true, validator = validator)
+                    is ConditionalText.Modified -> {
+                        if (!conditional.etag.isNullOrBlank() || !conditional.lastModified.isNullOrBlank()) {
+                            entryValidator = SyncValidator(conditional.etag, conditional.lastModified)
+                        }
+                        conditional.finalUrl to conditional.body
+                    }
+                }
+            } else {
+                http.text(url)
+            }
             visited += finalUrl
             val feed = parser.parse(xml, finalUrl, http.connection.libraryKey, generation)
             if (search == null) search = searchTemplate(feed)
@@ -41,7 +70,7 @@ class OpdsClient(private val http: TrustedHttp, private val parser: OpdsParser =
                 feed.books.isEmpty() -> feed.navigation.asReversed().forEach { if (it.href !in visited) queue.addFirst(it.href) }
             }
         }
-        return search
+        return CatalogSyncResult(search, notModified = false, validator = entryValidator)
     }
 
     suspend fun search(query: String, onBatch: suspend (List<BookEntity>) -> Unit) {

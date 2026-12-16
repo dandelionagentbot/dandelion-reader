@@ -2,6 +2,8 @@ package app.dandelion.reader.reader
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
@@ -32,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +55,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.ReadingMode
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.launch
@@ -84,6 +88,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val activeMatchIndex by vm.activeMatchIndex.collectAsStateWithLifecycle()
     val jumpMatch by vm.jumpMatch.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
+    val returnAnchor by vm.returnAnchor.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -92,7 +97,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showToc by rememberSaveable { mutableStateOf(false) }
     var showModes by remember { mutableStateOf(false) }
+    var showThemes by remember { mutableStateOf(false) }
     var showJump by remember { mutableStateOf(false) }
+    var pendingExternalUri by remember { mutableStateOf<String?>(null) }
     var slider by remember { mutableStateOf<Float?>(null) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
@@ -118,10 +125,23 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
 
     DisposableEffect(lifecycle, vm) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) { reference.view?.savePosition(); vm.persist() }
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> vm.onForeground()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    reference.view?.savePosition()
+                    vm.onBackground()
+                    vm.persist()
+                }
+                else -> {}
+            }
         }
         lifecycle.lifecycle.addObserver(observer)
-        onDispose { reference.view?.savePosition(); vm.persist(); lifecycle.lifecycle.removeObserver(observer) }
+        onDispose {
+            reference.view?.savePosition()
+            vm.onBackground()
+            vm.persist()
+            lifecycle.lifecycle.removeObserver(observer)
+        }
     }
     SideEffect {
         val visible = controls || searchOpen || error != null
@@ -133,7 +153,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     }
     DisposableEffect(activity) { onDispose { bars.show(WindowInsetsCompat.Type.systemBars()) } }
 
-    Box(Modifier.fillMaxSize().background(Ink.Background)) {
+    Box(Modifier.fillMaxSize().background(Color(PageThemeFilter.backdropColor(preferences.pageTheme)))) {
         when {
             error != null -> Column(Modifier.align(Alignment.Center).safeDrawingPadding().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Unable to open PDF", style = MaterialTheme.typography.headlineMedium)
@@ -151,11 +171,22 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         view.onLongPressPage = { page, pt -> controls = false; vm.selectWord(page, pt) }
                         view.onDragSelection = vm::updateSelection
                         view.onSelectionCleared = vm::clearSelection
-                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins)
+                        view.onLinkTapped = { link ->
+                            when (val target = link.target) {
+                                is PdfLinkTarget.InternalPage -> {
+                                    vm.recordReturnPoint(view.position())
+                                    view.jumpTo(target.page)
+                                }
+                                is PdfLinkTarget.ExternalUri -> {
+                                    pendingExternalUri = target.uri
+                                }
+                            }
+                        }
+                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins, preferences.pageTheme)
                     } },
                     update = { view ->
                         view.keepScreenOn = preferences.keepAwake
-                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins)
+                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins, preferences.pageTheme)
                         view.setReadingMode(mode)
                         view.setSearchResults(searchMatches, activeMatchIndex)
                         view.setSelection(selection)
@@ -163,7 +194,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     onRelease = { view ->
                         view.savePosition()
                         view.onPosition = null; view.onTap = null
-                        view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null
+                        view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null; view.onLinkTapped = null
                         if (reference.view === view) reference.view = null
                     },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
@@ -231,12 +262,79 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
+        // Floating jump-back pill after following an internal PDF link or TOC jump
+        AnimatedVisibility(
+            visible = returnAnchor != null && !controls && !searchOpen && selection == null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp),
+        ) {
+            val prev = returnAnchor
+            if (prev != null) {
+                Surface(
+                    color = Ink.Surface.copy(alpha = .95f),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    tonalElevation = 4.dp,
+                ) {
+                    Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            reference.view?.jumpTo(prev.page)
+                            vm.clearReturnPoint()
+                        }) {
+                            Icon(Symbols.Back, null, Modifier.size(16.dp), tint = Ink.Accent)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Back to p. ${prev.page + 1}", color = Ink.Text, style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton({ vm.clearReturnPoint() }) {
+                            Icon(Symbols.Close, "Dismiss return", Modifier.size(16.dp), tint = Ink.Muted)
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = controls && !searchOpen && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.BottomCenter)) {
             Surface(color = Ink.Background.copy(alpha = .95f), shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ showJump = true }) { Text("${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}", color = Ink.Text, style = MaterialTheme.typography.labelLarge) }
                         Spacer(Modifier.weight(1f))
+                        IconButton(onClick = {
+                            reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            vm.toggleCropMargins()
+                        }) {
+                            Icon(
+                                Symbols.Crop,
+                                if (preferences.cropMargins) "Disable margin crop" else "Crop white margins",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (preferences.cropMargins) Ink.Accent else Ink.Muted,
+                            )
+                        }
+                        Box {
+                            IconButton({ showThemes = true }) {
+                                Icon(
+                                    Symbols.Contrast,
+                                    "Page appearance",
+                                    modifier = Modifier.size(19.dp),
+                                    tint = if (preferences.pageTheme == PageTheme.ORIGINAL) Ink.Muted else Ink.Accent,
+                                )
+                            }
+                            DropdownMenu(showThemes, { showThemes = false }, containerColor = Ink.Raised) {
+                                PageTheme.entries.forEach { choice ->
+                                    DropdownMenuItem(
+                                        text = { Text(choice.label) },
+                                        leadingIcon = { PageThemeSwatch(choice, choice == preferences.pageTheme) },
+                                        onClick = {
+                                            showThemes = false
+                                            reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            vm.changePageTheme(choice)
+                                        },
+                                        trailingIcon = { if (choice == preferences.pageTheme) Icon(Symbols.Check, "Selected") },
+                                    )
+                                }
+                            }
+                        }
                         Box {
                             TextButton({ showModes = true }) {
                                 Icon(if (mode == ReadingMode.CONTINUOUS) Symbols.Continuous else Symbols.Book, null, Modifier.size(18.dp))
@@ -273,8 +371,26 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     if (showToc && toc.isNotEmpty()) {
         TocSheet(entries = toc, currentPage = progress.page, onSelect = { page ->
             showToc = false
+            reference.view?.position()?.let { if (it.page != page) vm.recordReturnPoint(it) }
             reference.view?.jumpTo(page)
         }, onDismiss = { showToc = false })
+    }
+
+    pendingExternalUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingExternalUri = null },
+            title = { Text("Open external link?") },
+            text = { Text(uri, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingExternalUri = null
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))) }
+                        .onFailure { coroutineScope.launch { snackbar.showSnackbar("No app found to open this link") } }
+                }) { Text("Open") }
+            },
+            dismissButton = { TextButton({ pendingExternalUri = null }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
     }
 
     if (showJump) {

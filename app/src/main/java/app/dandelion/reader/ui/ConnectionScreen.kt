@@ -31,6 +31,7 @@ fun ConnectionScreen(
     onBack: () -> Unit,
     onConnect: (List<RouteDraft>, String, String, String) -> Unit,
     onRemove: (() -> Unit)? = null,
+    onOpenLocalPdf: (() -> Unit)? = null,
 ) {
     val initialRoutes = remember(existing?.id) {
         existing?.allRoutes?.map { RouteDraft(it.endpoint, it.allowHttp) } ?: listOf(RouteDraft("", false))
@@ -157,6 +158,21 @@ fun ConnectionScreen(
                 Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(7.dp))
                 Text("Stored securely on this device.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+            }
+            if (existing == null && !canGoBack && onOpenLocalPdf != null) {
+                Spacer(Modifier.height(20.dp))
+                OutlinedButton(
+                    onClick = onOpenLocalPdf,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Accent),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                ) {
+                    Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Open a local PDF", style = MaterialTheme.typography.labelLarge)
+                }
             }
             if (onRemove != null) {
                 Spacer(Modifier.height(16.dp))

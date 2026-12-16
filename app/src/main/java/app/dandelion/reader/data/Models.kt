@@ -3,10 +3,23 @@ package app.dandelion.reader.data
 import androidx.room.*
 import java.security.MessageDigest
 import java.text.Normalizer
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import org.json.JSONArray
 
 enum class ReadingMode { CONTINUOUS, BOOK }
+
+enum class PageTheme(val label: String) {
+    ORIGINAL("Original"),
+    SEPIA("Sepia"),
+    DARK("Dark"),
+    NIGHT("Night"),
+}
+
+const val LOCAL_LIBRARY_KEY = "__local__"
 
 fun stableHash(value: String): String = MessageDigest.getInstance("SHA-256")
     .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -42,6 +55,7 @@ data class BookEntity(
     val available: Boolean = true,
 ) {
     val author: String get() = authors.joinToString(", ")
+    val isLocal: Boolean get() = libraryKey == LOCAL_LIBRARY_KEY
 }
 
 @Entity(tableName = "progress")
@@ -82,6 +96,128 @@ data class LibraryBook(
     @Relation(parentColumn = "id", entityColumn = "bookId") val progress: ReadingProgress?,
     @Relation(parentColumn = "id", entityColumn = "bookId") val download: DownloadEntity?,
 )
+
+@Entity(
+    tableName = "reading_sessions",
+    indices = [Index("bookId"), Index("endedAt"), Index("dayKey")],
+)
+data class ReadingSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookId: String,
+    val bookTitle: String,
+    val startedAt: Long,
+    val endedAt: Long,
+    val durationMs: Long,
+    val pagesRead: Int,
+    val startPage: Int,
+    val endPage: Int,
+    val dayKey: String,
+)
+
+@Entity(tableName = "pdf_page_cache")
+data class PdfPageCacheEntity(
+    @PrimaryKey val bookId: String,
+    val fileLength: Long,
+    val lastModified: Long,
+    val pageCount: Int,
+    val dimensionsJson: String,
+)
+
+@Entity(tableName = "pdf_crop_cache")
+data class PdfCropCacheEntity(
+    @PrimaryKey val bookId: String,
+    val fileLength: Long,
+    val lastModified: Long,
+    val cropsJson: String,
+)
+
+data class DailyReadingStat(
+    val dayKey: String,
+    val label: String,
+    val durationMs: Long,
+    val pagesRead: Int,
+)
+
+data class ReadingHistorySummary(
+    val totalDurationMs: Long = 0L,
+    val weekDurationMs: Long = 0L,
+    val totalPagesRead: Int = 0,
+    val streakDays: Int = 0,
+    val daily: List<DailyReadingStat> = emptyList(),
+    val recentSessions: List<ReadingSessionEntity> = emptyList(),
+)
+
+private val dayKeyFormatter: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+
+fun localDayKey(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().format(dayKeyFormatter)
+
+fun summarizeReadingHistory(
+    sessions: List<ReadingSessionEntity>,
+    today: LocalDate = LocalDate.now(),
+    recentLimit: Int = 30,
+): ReadingHistorySummary {
+    val weekdayFormatter = DateTimeFormatter.ofPattern("EEE", Locale.getDefault())
+    if (sessions.isEmpty()) {
+        val emptyDaily = (6 downTo 0).map { offset ->
+            val day = today.minusDays(offset.toLong())
+            DailyReadingStat(day.format(dayKeyFormatter), day.format(weekdayFormatter).take(2), 0L, 0)
+        }
+        return ReadingHistorySummary(daily = emptyDaily)
+    }
+    var totalDuration = 0L
+    var totalPages = 0
+    val byDayDuration = HashMap<String, Long>()
+    val byDayPages = HashMap<String, Int>()
+    for (s in sessions) {
+        val dur = s.durationMs.coerceAtLeast(0L)
+        val pages = s.pagesRead.coerceAtLeast(0)
+        totalDuration += dur
+        totalPages += pages
+        byDayDuration[s.dayKey] = (byDayDuration[s.dayKey] ?: 0L) + dur
+        byDayPages[s.dayKey] = (byDayPages[s.dayKey] ?: 0) + pages
+    }
+    val daily = (6 downTo 0).map { offset ->
+        val day = today.minusDays(offset.toLong())
+        val key = day.format(dayKeyFormatter)
+        DailyReadingStat(
+            dayKey = key,
+            label = day.format(weekdayFormatter).take(2),
+            durationMs = byDayDuration[key] ?: 0L,
+            pagesRead = byDayPages[key] ?: 0,
+        )
+    }
+    val weekDuration = daily.sumOf { it.durationMs }
+    val activeDays = byDayDuration.filterValues { it > 0L }.keys
+    var streak = 0
+    var cursor = if (today.format(dayKeyFormatter) in activeDays) today else today.minusDays(1)
+    while (cursor.format(dayKeyFormatter) in activeDays) {
+        streak++
+        cursor = cursor.minusDays(1)
+    }
+    val recent = sessions.sortedByDescending { it.endedAt }.take(recentLimit)
+    return ReadingHistorySummary(
+        totalDurationMs = totalDuration,
+        weekDurationMs = weekDuration,
+        totalPagesRead = totalPages,
+        streakDays = streak,
+        daily = daily,
+        recentSessions = recent,
+    )
+}
+
+fun formatReadingDuration(durationMs: Long): String {
+    val totalMinutes = (durationMs.coerceAtLeast(0L) / 60_000L)
+    if (durationMs <= 0L) return "0m"
+    if (totalMinutes < 1L) return "<1m"
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours == 0L -> "${minutes}m"
+        minutes == 0L -> "${hours}h"
+        else -> "${hours}h ${minutes}m"
+    }
+}
 
 class Converters {
     @TypeConverter fun encodeList(value: List<String>): String = JSONArray(value).toString()
