@@ -410,7 +410,13 @@ private fun MangaLibraryTab(
 
                 Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     // Scrollable shelf pills (All + Suwayomi categories like Manga / Manhwa / Manhua)
-                    if (ui.visibleCategories.isNotEmpty() || ui.allCategories.isNotEmpty()) {
+                    val displayCategories = remember(ui.visibleCategories, ui.countByCategory) {
+                        val nonDefaultPresent = ui.visibleCategories.any { !it.isDefault }
+                        ui.visibleCategories.filterNot { cat ->
+                            nonDefaultPresent && cat.isDefault && (ui.countByCategory[cat.id] ?: 0) == 0
+                        }
+                    }
+                    if (displayCategories.isNotEmpty() || ui.allCategories.isNotEmpty()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -425,7 +431,7 @@ private fun MangaLibraryTab(
                                     )
                                 }
                             }
-                            items(ui.visibleCategories, key = { "shelf-${it.id}" }) { cat ->
+                            items(displayCategories, key = { "shelf-${it.id}" }) { cat ->
                                 ShelfPill(
                                     label = cat.name,
                                     count = ui.countByCategory[cat.id] ?: 0,

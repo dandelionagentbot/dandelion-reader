@@ -722,7 +722,17 @@ class SuwayomiMangaTest {
                 val query = body.getString("query")
                 val vars = body.optJSONObject("variables") ?: JSONObject()
                 return when {
-                    query.contains("aboutServer") -> jsonResponse("""{"data":{"aboutServer":{"name":"Suwayomi","version":"2.0"}}}""")
+                    query.contains("aboutServer") -> jsonResponse("""{"data":{"aboutServer":{"name":"Suwayomi","version":"2.4"}}}""")
+                    query.contains("FetchMangaAndChapters") -> {
+                        val id = vars.getInt("id")
+                        jsonResponse(
+                            """{"data":{"fetchMangaAndChapters":{"manga":{"id":$id,"title":"Jujutsu Kaisen","author":"Gege Akutami","artist":"Gege Akutami","description":"Desc","status":"COMPLETED","genre":["Action"],"sourceId":"202","source":{"id":"202","displayName":"MangaDex (EN)","lang":"en"},"thumbnailUrl":null,"inLibrary":true,"unreadCount":1,"downloadCount":0,"lastReadChapter":null,"latestUploadedChapter":null,"chapters":{"totalCount":3},"categories":{"nodes":[]}},"chapters":[
+                                {"id":903,"mangaId":200,"name":"Ch. 3","chapterNumber":3.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                                {"id":902,"mangaId":200,"name":"Ch. 2","chapterNumber":2.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":${902 in markedRead},"isBookmarked":${902 in markedBookmarked},"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                                {"id":901,"mangaId":200,"name":"Ch. 1","chapterNumber":1.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":${901 in markedRead},"isBookmarked":${901 in markedBookmarked},"lastPageRead":0,"lastReadAt":0,"isDownloaded":false}
+                            ]}}}""",
+                        )
+                    }
                     query.contains("FetchManga") || query.contains("GetManga") -> {
                         val id = vars.getInt("id")
                         jsonResponse(

@@ -225,11 +225,19 @@ class SuwayomiClient(
         val vars = JSONObject().put("id", mangaId)
         val node = if (refreshOnline) {
             try {
-                executeGraphQLWithFallback(FETCH_MANGA_MUTATION, FETCH_MANGA_FALLBACK_MUTATION, vars)
-                    .optJSONObject("fetchManga")
-                    ?.optJSONObject("manga")
+                executeGraphQLWithFallback(
+                    FETCH_MANGA_AND_CHAPTERS_MANGA_ONLY_MUTATION,
+                    FETCH_MANGA_AND_CHAPTERS_MANGA_ONLY_FALLBACK_MUTATION,
+                    vars,
+                ).optJSONObject("fetchMangaAndChapters")?.optJSONObject("manga")
             } catch (e: CatalogException) {
-                executeGraphQLWithFallback(MANGA_DETAIL_QUERY, MANGA_DETAIL_FALLBACK_QUERY, vars).optJSONObject("manga")
+                try {
+                    executeGraphQLWithFallback(FETCH_MANGA_MUTATION, FETCH_MANGA_FALLBACK_MUTATION, vars)
+                        .optJSONObject("fetchManga")
+                        ?.optJSONObject("manga")
+                } catch (_: CatalogException) {
+                    executeGraphQLWithFallback(MANGA_DETAIL_QUERY, MANGA_DETAIL_FALLBACK_QUERY, vars).optJSONObject("manga")
+                }
             }
         } else {
             executeGraphQLWithFallback(MANGA_DETAIL_QUERY, MANGA_DETAIL_FALLBACK_QUERY, vars).optJSONObject("manga")
@@ -240,10 +248,29 @@ class SuwayomiClient(
     suspend fun fetchChapters(mangaId: Int, refreshOnline: Boolean = false): List<RemoteMangaChapter> {
         val vars = JSONObject().put("mangaId", mangaId)
         val nodes = if (refreshOnline) {
-            executeGraphQLWithFallback(FETCH_CHAPTERS_MUTATION, FETCH_CHAPTERS_FALLBACK_MUTATION, vars)
-                .optJSONObject("fetchChapters")
-                ?.optJSONArray("chapters")
-                ?: JSONArray()
+            try {
+                executeGraphQLWithFallback(
+                    FETCH_MANGA_AND_CHAPTERS_CHAPTERS_ONLY_MUTATION,
+                    FETCH_MANGA_AND_CHAPTERS_CHAPTERS_ONLY_FALLBACK_MUTATION,
+                    JSONObject().put("id", mangaId),
+                ).optJSONObject("fetchMangaAndChapters")?.optJSONArray("chapters") ?: JSONArray()
+            } catch (e: CatalogException) {
+                if (isFieldUndefinedError(e)) {
+                    try {
+                        executeGraphQLWithFallback(FETCH_CHAPTERS_MUTATION, FETCH_CHAPTERS_FALLBACK_MUTATION, vars)
+                            .optJSONObject("fetchChapters")
+                            ?.optJSONArray("chapters")
+                            ?: JSONArray()
+                    } catch (_: CatalogException) {
+                        executeGraphQLWithFallback(CHAPTERS_QUERY, CHAPTERS_FALLBACK_QUERY, vars)
+                            .optJSONObject("chapters")
+                            ?.optJSONArray("nodes")
+                            ?: JSONArray()
+                    }
+                } else {
+                    throw e
+                }
+            }
         } else {
             executeGraphQLWithFallback(CHAPTERS_QUERY, CHAPTERS_FALLBACK_QUERY, vars)
                 .optJSONObject("chapters")
@@ -251,6 +278,31 @@ class SuwayomiClient(
                 ?: JSONArray()
         }
         return parseChapterList(nodes)
+    }
+
+    suspend fun fetchMangaAndChapters(
+        mangaId: Int,
+        refreshOnline: Boolean = true,
+    ): Pair<RemoteMangaSeries, List<RemoteMangaChapter>> {
+        if (refreshOnline) {
+            try {
+                val payload = executeGraphQLWithFallback(
+                    FETCH_MANGA_AND_CHAPTERS_MUTATION,
+                    FETCH_MANGA_AND_CHAPTERS_FALLBACK_MUTATION,
+                    JSONObject().put("id", mangaId),
+                ).optJSONObject("fetchMangaAndChapters")
+                val mangaNode = payload?.optJSONObject("manga")
+                val chapterNodes = payload?.optJSONArray("chapters")
+                if (mangaNode != null) {
+                    return parseMangaNode(mangaNode) to parseChapterList(chapterNodes ?: JSONArray())
+                }
+            } catch (e: CatalogException) {
+                if (!isFieldUndefinedError(e)) throw e
+            }
+        }
+        val detail = fetchMangaDetail(mangaId, refreshOnline = refreshOnline)
+        val chapters = fetchChapters(mangaId, refreshOnline = refreshOnline)
+        return detail to chapters
     }
 
     suspend fun fetchChapterPages(chapterId: Int): List<String> {
@@ -990,6 +1042,72 @@ class SuwayomiClient(
             isBookmarked
             lastPageRead
             lastReadAt
+        """
+
+        private const val FETCH_MANGA_AND_CHAPTERS_MUTATION = """
+            mutation FetchMangaAndChapters(${'$'}id: Int!) {
+              fetchMangaAndChapters(input: { id: ${'$'}id, fetchManga: true, fetchChapters: true }) {
+                manga {
+                  $MANGA_FIELDS
+                }
+                chapters {
+                  $CHAPTER_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val FETCH_MANGA_AND_CHAPTERS_FALLBACK_MUTATION = """
+            mutation FetchMangaAndChaptersFallback(${'$'}id: Int!) {
+              fetchMangaAndChapters(input: { id: ${'$'}id, fetchManga: true, fetchChapters: true }) {
+                manga {
+                  $MANGA_FIELDS_FALLBACK
+                }
+                chapters {
+                  $CHAPTER_FIELDS_FALLBACK
+                }
+              }
+            }
+        """
+
+        private const val FETCH_MANGA_AND_CHAPTERS_MANGA_ONLY_MUTATION = """
+            mutation FetchMangaOnly(${'$'}id: Int!) {
+              fetchMangaAndChapters(input: { id: ${'$'}id, fetchManga: true, fetchChapters: false }) {
+                manga {
+                  $MANGA_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val FETCH_MANGA_AND_CHAPTERS_MANGA_ONLY_FALLBACK_MUTATION = """
+            mutation FetchMangaOnlyFallback(${'$'}id: Int!) {
+              fetchMangaAndChapters(input: { id: ${'$'}id, fetchManga: true, fetchChapters: false }) {
+                manga {
+                  $MANGA_FIELDS_FALLBACK
+                }
+              }
+            }
+        """
+
+        private const val FETCH_MANGA_AND_CHAPTERS_CHAPTERS_ONLY_MUTATION = """
+            mutation FetchChaptersOnly(${'$'}id: Int!) {
+              fetchMangaAndChapters(input: { id: ${'$'}id, fetchManga: false, fetchChapters: true }) {
+                chapters {
+                  $CHAPTER_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val FETCH_MANGA_AND_CHAPTERS_CHAPTERS_ONLY_FALLBACK_MUTATION = """
+            mutation FetchChaptersOnlyFallback(${'$'}id: Int!) {
+              fetchMangaAndChapters(input: { id: ${'$'}id, fetchManga: false, fetchChapters: true }) {
+                chapters {
+                  $CHAPTER_FIELDS_FALLBACK
+                }
+              }
+            }
         """
 
         private const val CHAPTERS_QUERY = """

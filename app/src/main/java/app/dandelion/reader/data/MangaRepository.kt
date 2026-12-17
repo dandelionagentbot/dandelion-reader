@@ -390,8 +390,7 @@ class MangaRepository(
             val connection = store.connection.value ?: return@withContext dao.series(seriesId)
             val current = dao.series(seriesId) ?: return@withContext null
             val (client, detail, remoteChapters) = withFailover(connection) { _, suwayomi ->
-                val d = suwayomi.fetchMangaDetail(current.remoteId, refreshOnline = refreshOnline)
-                val chs = suwayomi.fetchChapters(current.remoteId, refreshOnline = refreshOnline)
+                val (d, chs) = suwayomi.fetchMangaAndChapters(current.remoteId, refreshOnline = refreshOnline)
                 Triple(suwayomi, d, chs)
             }
             val existingChapters = dao.chapters(seriesId).associateBy { it.id }
@@ -757,8 +756,7 @@ class MangaRepository(
     suspend fun previewMigrationTarget(remoteMangaId: Int): MigrationPreview = withContext(Dispatchers.IO) {
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         withFailover(connection) { _, client ->
-            val detail = client.fetchMangaDetail(remoteMangaId, refreshOnline = true)
-            val chapters = client.fetchChapters(remoteMangaId, refreshOnline = true)
+            val (detail, chapters) = client.fetchMangaAndChapters(remoteMangaId, refreshOnline = true)
             MigrationPreview(detail, chapters)
         }
     }
@@ -783,8 +781,7 @@ class MangaRepository(
         }
 
         val (targetDetail, targetRemoteChapters) = withFailover(connection) { _, client ->
-            val detail = client.fetchMangaDetail(targetRemoteId, refreshOnline = true)
-            val chapters = client.fetchChapters(targetRemoteId, refreshOnline = true)
+            val (detail, chapters) = client.fetchMangaAndChapters(targetRemoteId, refreshOnline = true)
 
             client.updateMangaInLibrary(targetRemoteId, true)
 

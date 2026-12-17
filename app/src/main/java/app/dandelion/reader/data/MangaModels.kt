@@ -233,7 +233,7 @@ fun defaultMangaReaderModeForShelves(
 ): MangaReaderMode {
     val normalized = shelfNames.map { normalizeSearch(it) }
     if (normalized.any { name ->
-            name.contains("manhwa") || name.contains("manhua") ||
+            name.contains("manhwa") || name.contains("manwha") || name.contains("manhua") ||
                 name.contains("webtoon") || name.contains("long strip") || name.contains("longstrip")
         }
     ) {
