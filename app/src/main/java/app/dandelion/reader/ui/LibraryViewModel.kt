@@ -14,7 +14,12 @@ import app.dandelion.reader.network.RouteDraft
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-enum class Destination(val label: String) { LIBRARY("Library"), READING("Reading"), DOWNLOADED("Downloaded") }
+enum class Destination(val label: String) {
+    LIBRARY("Library"),
+    READING("Reading"),
+    BROWSE("Browse"),
+    DOWNLOADED("Downloaded"),
+}
 data class LibraryQuery(val destination: Destination = Destination.LIBRARY, val text: String = "", val filterKind: String = "", val filter: String = "")
 data class LibraryStats(
     val total: Int = 0,

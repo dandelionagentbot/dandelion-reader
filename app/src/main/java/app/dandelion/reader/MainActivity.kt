@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun DandelionApp(
     vm: LibraryViewModel = viewModel(),
+    shelfmarkVm: ShelfmarkViewModel = viewModel(),
     mangaVm: MangaViewModel = viewModel(),
     incomingPdfUri: MutableStateFlow<Uri?> = remember { MutableStateFlow(null) },
     incomingMangaNotification: MutableStateFlow<Pair<Boolean, String?>?> = remember { MutableStateFlow(null) },
@@ -106,6 +107,15 @@ fun DandelionApp(
     val history by vm.readingHistory.collectAsStateWithLifecycle()
     val allSessions by vm.allSessions.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+
+    // Shelfmark state
+    val shelfmarkConnection by shelfmarkVm.connection.collectAsStateWithLifecycle()
+    val shelfmarkEditing by shelfmarkVm.editingConnection.collectAsStateWithLifecycle()
+    val shelfmarkConnecting by shelfmarkVm.connectionBusy.collectAsStateWithLifecycle()
+    val shelfmarkError by shelfmarkVm.connectionError.collectAsStateWithLifecycle()
+    val shelfmarkReleases by shelfmarkVm.releasesUi.collectAsStateWithLifecycle()
+    val shelfmarkActivityOpen by shelfmarkVm.activitySheetOpen.collectAsStateWithLifecycle()
+    val shelfmarkMessage by shelfmarkVm.message.collectAsStateWithLifecycle()
 
     // Manga state
     val mangaConnection by mangaVm.connection.collectAsStateWithLifecycle()
@@ -131,10 +141,11 @@ fun DandelionApp(
     }
     val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf")) }
 
-    DisposableEffect(lifecycle, vm, mangaVm) {
+    DisposableEffect(lifecycle, vm, shelfmarkVm, mangaVm) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 vm.onResume()
+                shelfmarkVm.onResume()
                 mangaVm.onResume()
             }
         }
@@ -178,6 +189,7 @@ fun DandelionApp(
         }
     }
     LaunchedEffect(message) { message?.let { snackbar.showSnackbar(it); vm.message.value = null } }
+    LaunchedEffect(shelfmarkMessage) { shelfmarkMessage?.let { snackbar.showSnackbar(it); shelfmarkVm.message.value = null } }
     LaunchedEffect(mangaMessage) { mangaMessage?.let { snackbar.showSnackbar(it); mangaVm.message.value = null } }
 
     when {
@@ -252,16 +264,34 @@ fun DandelionApp(
             }
         }
 
-        (connection == null && !hasLocalBooks) || editing || adding -> {
+        shelfmarkEditing -> {
+            Box(Modifier.fillMaxSize()) {
+                ShelfmarkConnectionScreen(
+                    existing = shelfmarkConnection,
+                    busy = shelfmarkConnecting,
+                    error = shelfmarkError,
+                    onBack = { shelfmarkVm.editConnection(false) },
+                    onConnect = { address, apiKey, allowHttp, name ->
+                        shelfmarkVm.connect(address, apiKey, allowHttp, name) {
+                            vm.destination(Destination.BROWSE)
+                        }
+                    },
+                    onRemove = shelfmarkConnection?.let { { shelfmarkVm.disconnect() } },
+                )
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
+            }
+        }
+
+        (connection == null && !hasLocalBooks && shelfmarkConnection == null) || editing || adding -> {
             val target = if (adding) null else connection
             Box(Modifier.fillMaxSize()) {
                 ConnectionScreen(
                     existing = target,
-                    canGoBack = connection != null || hasLocalBooks || mangaConnection != null,
+                    canGoBack = connection != null || hasLocalBooks || shelfmarkConnection != null || mangaConnection != null,
                     busy = connecting,
                     error = error,
                     onBack = {
-                        if (connection != null || hasLocalBooks) {
+                        if (connection != null || hasLocalBooks || shelfmarkConnection != null) {
                             vm.editConnection(false)
                             vm.addServer(false)
                         } else if (mangaConnection != null) {
@@ -271,6 +301,7 @@ fun DandelionApp(
                     onConnect = { routes, user, pass, name -> vm.connect(routes, user, pass, target?.id, name) },
                     onRemove = target?.let { server -> { vm.removeServer(server.id) } },
                     onOpenLocalPdf = openLocalPdf,
+                    onConnectShelfmark = { shelfmarkVm.editConnection(true) },
                     onSwitchToManga = { vm.appMode(AppMode.MANGA) },
                 )
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
@@ -280,16 +311,19 @@ fun DandelionApp(
         else -> Box(Modifier.fillMaxSize()) {
             LibraryScreen(
                 vm = vm,
+                shelfmarkVm = shelfmarkVm,
                 onSettings = { sheet = "settings" },
                 onDetails = { sheet = "book:$it" },
                 onFilters = { sheet = "filters" },
                 onOpenLocalPdf = openLocalPdf,
+                onConnectShelfmark = { shelfmarkVm.editConnection(true) },
                 onSwitchMode = { chosen -> sheet = null; vm.appMode(chosen) },
             )
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
             when {
                 sheet == "settings" -> SettingsSheet(
                     vm = vm,
+                    shelfmarkVm = shelfmarkVm,
                     stats = ui.stats,
                     history = history,
                     onOpenStats = { sheet = "stats" },
@@ -308,7 +342,33 @@ fun DandelionApp(
                 sheet == "filters" -> FilterSheet(ui.allBooks, ui.query.filterKind, ui.query.filter, vm::filter) { sheet = null }
                 sheet?.startsWith("book:") == true -> ui.allBooks.firstOrNull { it.book.id == sheet?.removePrefix("book:") }?.let { BookDetailSheet(it, vm) { sheet = null } }
             }
-            if (sheet == null) download?.let { id -> ui.allBooks.firstOrNull { it.book.id == id }?.let { DownloadSheet(it, vm, vm::dismissDownload) } }
+            if (sheet == null) {
+                shelfmarkReleases?.let { relUi ->
+                    ShelfmarkReleasesSheet(
+                        ui = relUi,
+                        vm = shelfmarkVm,
+                        onOpenActivity = shelfmarkVm::openActivitySheet,
+                        dismiss = shelfmarkVm::closeBook,
+                    )
+                }
+                if (shelfmarkReleases == null && shelfmarkActivityOpen) {
+                    ShelfmarkActivitySheet(
+                        vm = shelfmarkVm,
+                        onRefreshLibrary = {
+                            vm.repository.refresh(forceFull = false)
+                            shelfmarkVm.closeActivitySheet()
+                            vm.destination(Destination.LIBRARY)
+                        },
+                        onFallbackToSearch = {
+                            vm.destination(Destination.BROWSE)
+                        },
+                        dismiss = shelfmarkVm::closeActivitySheet,
+                    )
+                }
+                if (shelfmarkReleases == null && !shelfmarkActivityOpen) {
+                    download?.let { id -> ui.allBooks.firstOrNull { it.book.id == id }?.let { DownloadSheet(it, vm, vm::dismissDownload) } }
+                }
+            }
         }
     }
 }

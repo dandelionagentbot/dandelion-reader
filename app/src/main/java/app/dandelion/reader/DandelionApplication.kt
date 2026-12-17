@@ -24,6 +24,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     }
     val connections by lazy { SecureConnectionStore(this) }
     val suwayomiConnections by lazy { SecureSuwayomiStore(this) }
+    val shelfmarkConnections by lazy { SecureShelfmarkStore(this) }
     val preferences by lazy { Preferences(this) }
     val appThemeFlow: StateFlow<AppTheme> by lazy {
         preferences.values
@@ -32,6 +33,14 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             .stateIn(applicationScope, SharingStarted.Eagerly, AppTheme.GREEN)
     }
     val repository by lazy { LibraryRepository(this, database.library(), connections, preferences, applicationScope) }
+    val shelfmarkRepository by lazy {
+        ShelfmarkRepository(
+            context = this,
+            store = shelfmarkConnections,
+            scope = applicationScope,
+            onDownloadCompleted = { repository.refresh(forceFull = false) },
+        )
+    }
     val mangaRepository by lazy {
         MangaRepository(this, database.manga(), database.library(), suwayomiConnections, preferences, applicationScope)
     }
@@ -45,6 +54,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
         applicationScope.launch {
             connections.load()
             suwayomiConnections.load()
+            shelfmarkConnections.load()
             initialized.complete(Unit)
             repository.reconcileDownloads()
             mangaRepository.reconcileDownloads()

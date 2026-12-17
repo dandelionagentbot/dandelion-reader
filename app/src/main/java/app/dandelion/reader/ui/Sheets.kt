@@ -183,6 +183,7 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
 @Composable
 fun SettingsSheet(
     vm: LibraryViewModel,
+    shelfmarkVm: ShelfmarkViewModel,
     stats: LibraryStats,
     history: ReadingHistorySummary = ReadingHistorySummary(),
     onOpenStats: () -> Unit = {},
@@ -192,6 +193,9 @@ fun SettingsSheet(
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
+    val shelfmarkConnection by shelfmarkVm.connection.collectAsStateWithLifecycle()
+    val shelfmarkSources by shelfmarkVm.sources.collectAsStateWithLifecycle()
+    val shelfmarkStatus by shelfmarkVm.status.collectAsStateWithLifecycle()
     var confirmRemoveAll by remember { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
@@ -292,6 +296,31 @@ fun SettingsSheet(
             if (stats.downloadedCount > 0 && connection != null) {
                 val noun = if (stats.downloadedCount == 1) "book" else "books"
                 ActionRow("Remove all downloads", Symbols.Delete, "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}") { confirmRemoveAll = true }
+            }
+
+            SectionLabel("Shelfmark")
+            if (shelfmarkConnection == null) {
+                Text("Search and send books straight to Calibre-Web-Automated", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                ActionRow("Connect Shelfmark", Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+            } else {
+                Text(shelfmarkConnection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                Text(shelfmarkConnection?.normalizedEndpoint.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                if (shelfmarkSources.isNotEmpty()) {
+                    Text(
+                        shelfmarkSources.joinToString(" · ") { it.displayName },
+                        color = Ink.Accent.copy(alpha = .9f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                val activitySubtitle = when {
+                    shelfmarkStatus.errorCount > 0 -> "${shelfmarkStatus.errorCount} failed · tap to retry or switch source"
+                    shelfmarkStatus.activeCount > 0 -> "${shelfmarkStatus.activeCount} downloading"
+                    shelfmarkStatus.completed.isNotEmpty() -> "${shelfmarkStatus.completed.size} completed"
+                    else -> "View queue and download errors"
+                }
+                ActionRow("Shelfmark activity", Symbols.Download, activitySubtitle) { dismiss(); shelfmarkVm.openActivitySheet() }
+                ActionRow("Edit Shelfmark", Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
             }
 
             GlobalSettingsSection(preferences.appTheme, vm::appTheme)
