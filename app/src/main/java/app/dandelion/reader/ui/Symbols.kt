@@ -45,4 +45,16 @@ object Symbols {
     val History by lazy { outline("Reading history", "M12 7 V12 L15 14 M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12") }
     val Contrast by lazy { outline("Page theme", "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M12 3 V21 M12 7 L16 11 M12 12 L17 17") }
     val Crop by lazy { outline("Crop margins", "M6 3 V16 Q6 18 8 18 H21 M3 6 H16 Q18 6 18 8 V21") }
+    val Manga by lazy { outline("Manga", "M4 4 H13 V11 H4 Z M16 4 H20 V11 H16 Z M4 14 H9 V20 H4 Z M12 14 H20 V20 H12 Z") }
+    val Updates by lazy { outline("Updates", "M12 4 V6 M12 18 V20 M4 12 H6 M18 12 H20 M6.3 6.3 L7.8 7.8 M16.2 16.2 L17.7 17.7 M17.7 6.3 L16.2 7.8 M7.8 16.2 L6.3 17.7 M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12") }
+    val Browse by lazy { outline("Browse", "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z") }
+    val Bookmark by lazy { outline("Bookmark", "M6 4 H18 V20 L12 16 L6 20 Z") }
+    val Incognito by lazy { outline("Incognito", "M3 11 H21 M5 11 L7 5 H17 L19 11 M10 16 A2.5 2.5 0 1 1 5 16 A2.5 2.5 0 1 1 10 16 M19 16 A2.5 2.5 0 1 1 14 16 A2.5 2.5 0 1 1 19 16 M10 16 H14") }
+    val Grid by lazy { outline("Grid view", "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z") }
+    val Sort by lazy { outline("Sort", "M4 7 H15 M4 12 H12 M4 17 H9 M17 6 V18 M14 15 L17 18 L20 15") }
+    val Shelf by lazy { outline("Shelves", "M4 6 H20 M4 12 H20 M4 18 H20 M7 3 V6 M14 9 V12 M10 15 V18") }
+    val Pin by lazy { outline("Pin", "M12 17 V22 M7 4 H17 L15 10 L18 14 H6 L9 10 Z") }
+    val More by lazy { outline("More", "M12 6 H12.1 M12 12 H12.1 M12 18 H12.1") }
+    val DoublePage by lazy { outline("Double page", "M3 5 H11 V19 H3 Z M13 5 H21 V19 H13 Z") }
+    val Webtoon by lazy { outline("Webtoon", "M6 2 H18 V8 H6 Z M6 10 H18 V16 H6 Z M6 18 H18 V22 H6 Z") }
 }

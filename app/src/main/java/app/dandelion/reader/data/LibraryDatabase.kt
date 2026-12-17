@@ -68,6 +68,165 @@ interface LibraryDao {
     suspend fun deleteCropCache(bookId: String)
 }
 
+@Dao
+interface MangaDao {
+    // Categories / shelves
+    @Query("SELECT * FROM manga_categories WHERE serverId = :serverId ORDER BY sortOrder ASC, id ASC")
+    fun observeCategories(serverId: String): Flow<List<MangaCategoryEntity>>
+
+    @Query("SELECT * FROM manga_categories WHERE serverId = :serverId ORDER BY sortOrder ASC, id ASC")
+    suspend fun categories(serverId: String): List<MangaCategoryEntity>
+
+    @Upsert suspend fun upsertCategories(categories: List<MangaCategoryEntity>)
+
+    @Query("DELETE FROM manga_categories WHERE serverId = :serverId AND id NOT IN (:keepIds)")
+    suspend fun pruneCategories(serverId: String, keepIds: List<Int>)
+
+    @Query("DELETE FROM manga_categories WHERE serverId = :serverId")
+    suspend fun deleteCategoriesForServer(serverId: String)
+
+    @Query("UPDATE manga_categories SET hidden = :hidden WHERE serverId = :serverId AND id = :categoryId")
+    suspend fun setCategoryHidden(serverId: String, categoryId: Int, hidden: Boolean)
+
+    // Series
+    @Query("SELECT * FROM manga_series WHERE serverId = :serverId AND inLibrary = 1")
+    fun observeLibrarySeries(serverId: String): Flow<List<MangaSeriesEntity>>
+
+    @Query("SELECT * FROM manga_series WHERE id = :seriesId")
+    fun observeSeries(seriesId: String): Flow<MangaSeriesEntity?>
+
+    @Query("SELECT * FROM manga_series WHERE id = :seriesId")
+    suspend fun series(seriesId: String): MangaSeriesEntity?
+
+    @Query("SELECT * FROM manga_series WHERE serverId = :serverId")
+    suspend fun allSeriesForServer(serverId: String): List<MangaSeriesEntity>
+
+    @Upsert suspend fun upsertSeries(series: List<MangaSeriesEntity>)
+
+    @Upsert suspend fun upsertSingleSeries(series: MangaSeriesEntity)
+
+    @Query("UPDATE manga_series SET coverPath = :coverPath WHERE id = :seriesId")
+    suspend fun setSeriesCover(seriesId: String, coverPath: String?)
+
+    @Query("UPDATE manga_series SET preferredReaderMode = :mode WHERE id = :seriesId")
+    suspend fun setPreferredReaderMode(seriesId: String, mode: String?)
+
+    @Query("UPDATE manga_series SET inLibrary = :inLibrary WHERE id = :seriesId")
+    suspend fun setInLibrary(seriesId: String, inLibrary: Boolean)
+
+    @Query("UPDATE manga_series SET inLibrary = 0 WHERE serverId = :serverId AND id NOT IN (:activeIds)")
+    suspend fun markRemovedFromLibrary(serverId: String, activeIds: List<String>)
+
+    @Query("UPDATE manga_series SET inLibrary = 0 WHERE serverId = :serverId")
+    suspend fun clearLibraryFlags(serverId: String)
+
+    @Query("UPDATE manga_series SET unreadCount = :unreadCount, downloadedCount = :downloadedCount, totalChapters = :totalChapters, lastReadAt = :lastReadAt, latestChapterAt = :latestChapterAt WHERE id = :seriesId")
+    suspend fun updateSeriesCounts(
+        seriesId: String,
+        unreadCount: Int,
+        downloadedCount: Int,
+        totalChapters: Int,
+        lastReadAt: Long,
+        latestChapterAt: Long,
+    )
+
+    @Query("DELETE FROM manga_series WHERE serverId = :serverId")
+    suspend fun deleteSeriesForServer(serverId: String)
+
+    // Category cross refs
+    @Query(
+        "SELECT r.* FROM manga_category_cross_ref r " +
+            "INNER JOIN manga_series s ON s.id = r.seriesId " +
+            "WHERE s.serverId = :serverId",
+    )
+    fun observeCategoryCrossRefs(serverId: String): Flow<List<MangaCategoryCrossRef>>
+
+    @Query("SELECT categoryId FROM manga_category_cross_ref WHERE seriesId = :seriesId")
+    fun observeSeriesCategoryIds(seriesId: String): Flow<List<Int>>
+
+    @Query("SELECT categoryId FROM manga_category_cross_ref WHERE seriesId = :seriesId")
+    suspend fun seriesCategoryIds(seriesId: String): List<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategoryCrossRefs(refs: List<MangaCategoryCrossRef>)
+
+    @Query("DELETE FROM manga_category_cross_ref WHERE seriesId = :seriesId")
+    suspend fun deleteCrossRefsForSeries(seriesId: String)
+
+    @Query("DELETE FROM manga_category_cross_ref WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
+    suspend fun deleteCrossRefsForServer(serverId: String)
+
+    // Chapters
+    @Query("SELECT * FROM manga_chapters WHERE seriesId = :seriesId ORDER BY chapterNumber DESC, remoteId DESC")
+    fun observeChapters(seriesId: String): Flow<List<MangaChapterEntity>>
+
+    @Query("SELECT * FROM manga_chapters WHERE seriesId = :seriesId ORDER BY chapterNumber DESC, remoteId DESC")
+    suspend fun chapters(seriesId: String): List<MangaChapterEntity>
+
+    @Query("SELECT * FROM manga_chapters WHERE id = :chapterId")
+    suspend fun chapter(chapterId: String): MangaChapterEntity?
+
+    @Query("SELECT * FROM manga_chapters WHERE id = :chapterId")
+    fun observeChapter(chapterId: String): Flow<MangaChapterEntity?>
+
+    @Upsert suspend fun upsertChapters(chapters: List<MangaChapterEntity>)
+
+    @Query("UPDATE manga_chapters SET isRead = :isRead, lastPageRead = :lastPageRead, lastReadAt = :lastReadAt WHERE id = :chapterId")
+    suspend fun updateChapterReadProgress(chapterId: String, isRead: Boolean, lastPageRead: Int, lastReadAt: Long)
+
+    @Query("UPDATE manga_chapters SET isRead = :isRead WHERE id IN (:chapterIds)")
+    suspend fun updateChaptersRead(chapterIds: List<String>, isRead: Boolean)
+
+    @Query("UPDATE manga_chapters SET isBookmarked = :bookmarked WHERE id IN (:chapterIds)")
+    suspend fun updateChaptersBookmarked(chapterIds: List<String>, bookmarked: Boolean)
+
+    @Query("UPDATE manga_chapters SET localState = :state, localPath = :path, localBytes = :bytes WHERE id = :chapterId")
+    suspend fun updateChapterDownload(chapterId: String, state: String, path: String?, bytes: Long)
+
+    @Query("SELECT DISTINCT seriesId FROM manga_chapters WHERE isBookmarked = 1 AND seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
+    fun observeBookmarkedSeriesIds(serverId: String): Flow<List<String>>
+
+    @Transaction
+    @Query(
+        "SELECT c.* FROM manga_chapters c " +
+            "INNER JOIN manga_series s ON s.id = c.seriesId " +
+            "WHERE s.serverId = :serverId AND s.inLibrary = 1 " +
+            "ORDER BY CASE WHEN c.fetchedAt > 0 THEN c.fetchedAt ELSE c.uploadDate END DESC, c.remoteId DESC " +
+            "LIMIT :limit",
+    )
+    fun observeRecentUpdates(serverId: String, limit: Int = 150): Flow<List<MangaChapterWithSeries>>
+
+    @Transaction
+    @Query(
+        "SELECT c.* FROM manga_chapters c " +
+            "INNER JOIN manga_series s ON s.id = c.seriesId " +
+            "WHERE s.serverId = :serverId AND c.localState != 'none' " +
+            "ORDER BY CASE c.localState WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END ASC, c.remoteId DESC",
+    )
+    fun observeDownloadedAndQueuedChapters(serverId: String): Flow<List<MangaChapterWithSeries>>
+
+    @Query("SELECT * FROM manga_chapters WHERE localState != 'none'")
+    suspend fun allLocalChapters(): List<MangaChapterEntity>
+
+    @Query("DELETE FROM manga_chapters WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
+    suspend fun deleteChaptersForServer(serverId: String)
+
+    // Pending offline sync queue
+    @Upsert suspend fun upsertPendingSync(item: PendingMangaSyncEntity)
+
+    @Query("SELECT * FROM pending_manga_sync WHERE serverId = :serverId ORDER BY updatedAt ASC")
+    suspend fun pendingSyncs(serverId: String): List<PendingMangaSyncEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_manga_sync WHERE serverId = :serverId")
+    fun observePendingSyncCount(serverId: String): Flow<Int>
+
+    @Query("DELETE FROM pending_manga_sync WHERE chapterId = :chapterId")
+    suspend fun deletePendingSync(chapterId: String)
+
+    @Query("DELETE FROM pending_manga_sync WHERE serverId = :serverId")
+    suspend fun deletePendingSyncsForServer(serverId: String)
+}
+
 @Database(
     entities = [
         BookEntity::class,
@@ -76,13 +235,19 @@ interface LibraryDao {
         ReadingSessionEntity::class,
         PdfPageCacheEntity::class,
         PdfCropCacheEntity::class,
+        MangaCategoryEntity::class,
+        MangaSeriesEntity::class,
+        MangaCategoryCrossRef::class,
+        MangaChapterEntity::class,
+        PendingMangaSyncEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
+    abstract fun manga(): MangaDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -129,6 +294,113 @@ abstract class LibraryDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manga_categories` (
+                        `serverId` TEXT NOT NULL,
+                        `id` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `hidden` INTEGER NOT NULL,
+                        PRIMARY KEY(`serverId`, `id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_categories_serverId` ON `manga_categories` (`serverId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manga_series` (
+                        `id` TEXT NOT NULL,
+                        `serverId` TEXT NOT NULL,
+                        `remoteId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `genresJson` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `sourceName` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `coverPath` TEXT,
+                        `inLibrary` INTEGER NOT NULL,
+                        `unreadCount` INTEGER NOT NULL,
+                        `downloadedCount` INTEGER NOT NULL,
+                        `totalChapters` INTEGER NOT NULL,
+                        `lastReadAt` INTEGER NOT NULL,
+                        `latestChapterAt` INTEGER NOT NULL,
+                        `preferredReaderMode` TEXT,
+                        `searchText` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_series_serverId` ON `manga_series` (`serverId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_series_inLibrary` ON `manga_series` (`inLibrary`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_series_lastReadAt` ON `manga_series` (`lastReadAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_series_latestChapterAt` ON `manga_series` (`latestChapterAt`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manga_category_cross_ref` (
+                        `seriesId` TEXT NOT NULL,
+                        `categoryId` INTEGER NOT NULL,
+                        PRIMARY KEY(`seriesId`, `categoryId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_category_cross_ref_seriesId` ON `manga_category_cross_ref` (`seriesId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_category_cross_ref_categoryId` ON `manga_category_cross_ref` (`categoryId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manga_chapters` (
+                        `id` TEXT NOT NULL,
+                        `seriesId` TEXT NOT NULL,
+                        `remoteId` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `chapterNumber` REAL NOT NULL,
+                        `scanlator` TEXT NOT NULL,
+                        `uploadDate` INTEGER NOT NULL,
+                        `fetchedAt` INTEGER NOT NULL,
+                        `pageCount` INTEGER NOT NULL,
+                        `isRead` INTEGER NOT NULL,
+                        `isBookmarked` INTEGER NOT NULL,
+                        `lastPageRead` INTEGER NOT NULL,
+                        `lastReadAt` INTEGER NOT NULL,
+                        `localState` TEXT NOT NULL,
+                        `localPath` TEXT,
+                        `localBytes` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_chapters_seriesId` ON `manga_chapters` (`seriesId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_chapters_fetchedAt` ON `manga_chapters` (`fetchedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_chapters_localState` ON `manga_chapters` (`localState`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_manga_sync` (
+                        `chapterId` TEXT NOT NULL,
+                        `serverId` TEXT NOT NULL,
+                        `remoteChapterId` INTEGER NOT NULL,
+                        `isRead` INTEGER,
+                        `lastPageRead` INTEGER,
+                        `isBookmarked` INTEGER,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`chapterId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_manga_sync_serverId` ON `pending_manga_sync` (`serverId`)")
             }
         }
     }

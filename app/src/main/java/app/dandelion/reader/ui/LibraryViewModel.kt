@@ -93,7 +93,10 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         hasLocalBooks.value = list.any { it.book.isLocal }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val readingHistory = repository.dao.observeAllSessions()
+    val allSessions = repository.dao.observeAllSessions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val readingHistory = allSessions
         .map { summarizeReadingHistory(it) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ReadingHistorySummary())
@@ -251,6 +254,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun unread(id: String) { viewModelScope.launch { repository.markUnread(id) } }
     fun restart(item: LibraryBook) { viewModelScope.launch { repository.markUnread(item.book.id); open(item) } }
     fun mode(value: ReadingMode) { viewModelScope.launch { app.preferences.mode(value) } }
+    fun appMode(value: AppMode) { viewModelScope.launch { app.preferences.appMode(value) } }
     fun pageTheme(value: PageTheme) { viewModelScope.launch { app.preferences.pageTheme(value) } }
     fun keepAwake(value: Boolean) { viewModelScope.launch { app.preferences.keepAwake(value) } }
     fun cropMargins(value: Boolean) { viewModelScope.launch { app.preferences.cropMargins(value) } }

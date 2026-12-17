@@ -180,6 +180,7 @@ fun SettingsSheet(
     history: ReadingHistorySummary = ReadingHistorySummary(),
     onOpenStats: () -> Unit = {},
     onOpenLocalPdf: () -> Unit = {},
+    onSwitchToManga: (() -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
@@ -283,6 +284,9 @@ fun SettingsSheet(
             }
 
             ActionRow("Open local PDF", Symbols.File, "Import a PDF from this device") { onOpenLocalPdf() }
+            if (onSwitchToManga != null) {
+                ActionRow("Switch to Manga mode", Symbols.Manga, "Suwayomi-Server manga, manhwa & manhua") { dismiss(); onSwitchToManga() }
+            }
 
             val storageSummary = if (stats.downloadedCount > 0) {
                 val noun = if (stats.downloadedCount == 1) "book" else "books"
@@ -371,23 +375,46 @@ fun ReadingStatsSheet(
     books: List<LibraryBook>,
     onOpenBook: (LibraryBook) -> Unit,
     onClearHistory: () -> Unit,
+    allSessions: List<ReadingSessionEntity>? = null,
+    onOpenMangaSeries: ((String) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    var filterMode by rememberSaveable { mutableStateOf("all") } // "all", "books", "manga"
+    val rawSessions = allSessions ?: history.recentSessions
+    val hasMangaSessions = remember(rawSessions) { rawSessions.any { it.bookId.startsWith("manga:") } }
+    val hasBookSessions = remember(rawSessions) { rawSessions.any { !it.bookId.startsWith("manga:") } }
+    val activeSummary = remember(history, allSessions, filterMode) {
+        if (allSessions == null || filterMode == "all") history
+        else {
+            val filtered = allSessions.filter { s ->
+                val isManga = s.bookId.startsWith("manga:")
+                if (filterMode == "manga") isManga else !isManga
+            }
+            summarizeReadingHistory(filtered)
+        }
+    }
     val booksById = remember(books) { books.associateBy { it.book.id } }
-    val maxDayMs = remember(history.daily) { history.daily.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
+    val maxDayMs = remember(activeSummary.daily) { activeSummary.daily.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
     val todayKey = remember { localDayKey(System.currentTimeMillis()) }
 
     ReaderSheet(dismiss) {
-        Text("Reading history", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 14.dp))
+        Text("Reading history", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            if (allSessions != null && (hasMangaSessions || hasBookSessions)) {
+                Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = filterMode == "all", onClick = { filterMode = "all" }, label = { Text("All") })
+                    FilterChip(selected = filterMode == "books", onClick = { filterMode = "books" }, label = { Text("Books") })
+                    FilterChip(selected = filterMode == "manga", onClick = { filterMode = "manga" }, label = { Text("Manga") })
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 14.dp, horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                StatCell(formatReadingDuration(history.totalDurationMs), "Total time", Modifier.weight(1f))
-                StatCell(if (history.streakDays > 0) "${history.streakDays}d" else "0d", "Streak", Modifier.weight(1f))
-                StatCell(history.totalPagesRead.toString(), "Pages", Modifier.weight(1f))
+                StatCell(formatReadingDuration(activeSummary.totalDurationMs), "Total time", Modifier.weight(1f))
+                StatCell(if (activeSummary.streakDays > 0) "${activeSummary.streakDays}d" else "0d", "Streak", Modifier.weight(1f))
+                StatCell(activeSummary.totalPagesRead.toString(), "Pages", Modifier.weight(1f))
             }
 
             SectionLabel("Last 7 days")
@@ -396,7 +423,7 @@ fun ReadingStatsSheet(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("This week", color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    Text(formatReadingDuration(history.weekDurationMs), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                    Text(formatReadingDuration(activeSummary.weekDurationMs), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(
@@ -404,7 +431,7 @@ fun ReadingStatsSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    history.daily.forEach { day ->
+                    activeSummary.daily.forEach { day ->
                         val isToday = day.dayKey == todayKey
                         val fraction = if (day.durationMs > 0L) (day.durationMs.toFloat() / maxDayMs).coerceIn(0.14f, 1f) else 0f
                         Column(
@@ -436,25 +463,38 @@ fun ReadingStatsSheet(
             }
 
             SectionLabel("Recent sessions")
-            if (history.recentSessions.isEmpty()) {
-                Text("No reading sessions recorded yet. Open a PDF and read for a bit to start tracking your history.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            if (activeSummary.recentSessions.isEmpty()) {
+                Text("No reading sessions recorded yet. Open a PDF or manga chapter and read for a bit to start tracking your history.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             } else {
-                history.recentSessions.forEachIndexed { index, session ->
-                    val book = booksById[session.bookId]
-                    val clickableMod = if (book != null) Modifier.clickable { onOpenBook(book) } else Modifier
+                activeSummary.recentSessions.forEachIndexed { index, session ->
+                    val isManga = session.bookId.startsWith("manga:")
+                    val book = if (!isManga) booksById[session.bookId] else null
+                    val mangaSeriesId = if (isManga) session.bookId.removePrefix("manga:") else null
+                    val clickableMod = when {
+                        book != null -> Modifier.clickable { onOpenBook(book) }
+                        mangaSeriesId != null && onOpenMangaSeries != null -> Modifier.clickable { onOpenMangaSeries(mangaSeriesId) }
+                        else -> Modifier
+                    }
                     Row(
                         Modifier.fillMaxWidth().then(clickableMod).padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(session.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(session.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (isManga) {
+                                    Surface(color = Ink.Raised, shape = RoundedCornerShape(5.dp)) {
+                                        Text("Manga", color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(2.dp))
                             val range = if (session.startPage == session.endPage) "Page ${session.endPage + 1}" else "Pages ${session.startPage + 1}–${session.endPage + 1}"
                             Text("$range · ${formatReadingDuration(session.durationMs)}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         Text(formatSessionDate(session.endedAt), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                     }
-                    if (index < history.recentSessions.lastIndex) {
+                    if (index < activeSummary.recentSessions.lastIndex) {
                         HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
                     }
                 }
