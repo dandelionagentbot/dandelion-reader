@@ -387,6 +387,73 @@ private fun formatRawNumber(value: Float): String {
 }
 
 @Composable
+fun RemoveMangaDownloadsSheet(
+    localCount: Int,
+    localBytes: Long,
+    serverCount: Int,
+    hasServer: Boolean,
+    onClearLocal: () -> Unit,
+    onClearServer: () -> Unit,
+    dismiss: () -> Unit,
+) {
+    var pendingTarget by remember { mutableStateOf<String?>(null) }
+
+    ReaderSheet(dismiss) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            Text("Remove all downloads", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Choose whether to clear offline copies on this device or cached chapters on your Suwayomi server. Your reading progress will be kept.",
+                color = Ink.Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(14.dp))
+            ActionRow(
+                label = "Clear device downloads",
+                icon = Symbols.Download,
+                subtitle = if (localCount > 0) "$localCount chapter${if (localCount == 1) "" else "s"} · ${formatBytes(localBytes)} on this device"
+                else "No chapters saved on this device",
+            ) {
+                if (localCount > 0) pendingTarget = "local"
+            }
+            if (hasServer) {
+                ActionRow(
+                    label = "Clear server downloads",
+                    icon = Symbols.Server,
+                    subtitle = if (serverCount > 0) "$serverCount cached chapter${if (serverCount == 1) "" else "s"} detected · clears all on Suwayomi"
+                    else "Removes all downloaded chapters on Suwayomi-Server",
+                ) {
+                    pendingTarget = "server"
+                }
+            }
+        }
+    }
+
+    if (pendingTarget != null) {
+        val isServer = pendingTarget == "server"
+        AlertDialog(
+            onDismissRequest = { pendingTarget = null },
+            title = { Text(if (isServer) "Clear all server downloads?" else "Clear all device downloads?") },
+            text = {
+                Text(
+                    if (isServer) "Deletes every downloaded chapter stored on your Suwayomi server. Your library and reading progress will be kept."
+                    else "Frees ${formatBytes(localBytes)} on this device. Your reading progress will be kept.",
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    pendingTarget = null
+                    if (isServer) onClearServer() else onClearLocal()
+                    dismiss()
+                }) { Text("Remove", color = Ink.Error) }
+            },
+            dismissButton = { TextButton({ pendingTarget = null }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
+}
+
+@Composable
 fun MangaMigrateScreen(
     state: MangaMigrationState,
     vm: MangaViewModel,

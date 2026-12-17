@@ -860,6 +860,90 @@ class SuwayomiMangaTest {
         assertEquals(2, multiSeries.lines.size)
     }
 
+    @Test
+    fun `MangaRepository clears all local and server downloads cleanly`(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).allowMainThreadQueries().build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val store = SecureSuwayomiStore(context)
+        val prefs = Preferences(context)
+        val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, scope)
+
+        val deletedOnServer = mutableListOf<Int>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = JSONObject(request.body.readUtf8())
+                val query = body.getString("query")
+                val vars = body.optJSONObject("variables") ?: JSONObject()
+                return when {
+                    query.contains("GetServerDownloadedChapters") -> jsonResponse(
+                        """{"data":{"chapters":{"nodes":[{"id":701},{"id":702}]}}}""",
+                    )
+                    query.contains("DeleteDownloadedChapters") -> {
+                        val ids = vars.getJSONObject("input").getJSONArray("ids")
+                        for (i in 0 until ids.length()) deletedOnServer += ids.getInt(i)
+                        jsonResponse("""{"data":{"deleteDownloadedChapters":{"chapters":[{"id":701,"isDownloaded":false},{"id":702,"isDownloaded":false}]}}}""")
+                    }
+                    else -> MockResponse().setResponseCode(400)
+                }
+            }
+        }
+        server.start()
+        try {
+            val conn = SuwayomiConnection(
+                endpoint = server.url("/").toString().trimEnd('/'),
+                authMode = SuwayomiAuthMode.NONE,
+                allowHttp = true,
+                id = "suw-clear-dl-test",
+            )
+            store.setInMemoryForTest(conn)
+            val sid = mangaSeriesId(conn.id, 77)
+            val c1 = mangaChapterId(conn.id, 701)
+            val c2 = mangaChapterId(conn.id, 702)
+            db.manga().upsertSingleSeries(
+                MangaSeriesEntity(id = sid, serverId = conn.id, remoteId = 77, title = "Download Cleanup", inLibrary = true, totalChapters = 2, downloadedCount = 2),
+            )
+            val d1 = repo.chapterDirectory(sid, 701).apply { mkdirs(); File(this, "0000.img").writeBytes(byteArrayOf(1, 2, 3)) }
+            val d2 = repo.chapterDirectory(sid, 702).apply { mkdirs(); File(this, "0000.img").writeBytes(byteArrayOf(4, 5, 6)) }
+            db.manga().upsertChapters(
+                listOf(
+                    MangaChapterEntity(id = c1, seriesId = sid, remoteId = 701, name = "Ch. 1", chapterNumber = 1f, localState = MangaChapterEntity.READY, localPath = d1.path, localBytes = 3L, serverDownloaded = true),
+                    MangaChapterEntity(id = c2, seriesId = sid, remoteId = 702, name = "Ch. 2", chapterNumber = 2f, localState = MangaChapterEntity.READY, localPath = d2.path, localBytes = 3L, serverDownloaded = true),
+                ),
+            )
+
+            val clearedLocal = repo.deleteAllLocalDownloads()
+            assertEquals(2, clearedLocal)
+            assertFalse("Local chapter dir 1 must be removed", d1.exists())
+            assertFalse("Local chapter dir 2 must be removed", d2.exists())
+            assertFalse(db.manga().chapter(c1)!!.isDownloaded)
+            assertFalse(db.manga().chapter(c2)!!.isDownloaded)
+            assertEquals(0, db.manga().series(sid)!!.downloadedCount)
+
+            val clearedServer = repo.deleteAllServerDownloads()
+            assertEquals(2, clearedServer)
+            assertEquals(listOf(701, 702), deletedOnServer)
+            assertFalse(db.manga().chapter(c1)!!.serverDownloaded)
+            assertFalse(db.manga().chapter(c2)!!.serverDownloaded)
+            assertEquals(0, db.manga().observeServerDownloadedCount(conn.id).first())
+        } finally {
+            server.shutdown()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `formatChapterBoundary produces minimalist chapter transition text`() {
+        val plain = MangaChapterEntity(id = "c2", seriesId = "s1", remoteId = 2, name = "Chapter 2", chapterNumber = 2f)
+        assertEquals("Next · Ch. 2" to null, app.dandelion.reader.reader.formatChapterBoundary("Next", plain))
+
+        val named = MangaChapterEntity(id = "c4", seriesId = "s1", remoteId = 4, name = "Ch. 4 - Steel Beam Girl", chapterNumber = 4f)
+        assertEquals("Next · Ch. 4" to "Steel Beam Girl", app.dandelion.reader.reader.formatChapterBoundary("Next", named))
+
+        val unnumbered = MangaChapterEntity(id = "c0", seriesId = "s1", remoteId = 0, name = "Bonus Omake", chapterNumber = -1f)
+        assertEquals("Previous · Bonus Omake" to null, app.dandelion.reader.reader.formatChapterBoundary("Previous", unnumbered))
+    }
+
     private fun jsonResponse(body: String): MockResponse = MockResponse()
         .setResponseCode(200)
         .setHeader("Content-Type", "application/json")

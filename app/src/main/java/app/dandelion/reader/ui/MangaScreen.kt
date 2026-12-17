@@ -107,7 +107,6 @@ fun MangaMainScreen(
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
     onDisplayFilter: () -> Unit,
-    onManageShelves: () -> Unit,
 ) {
     val ui by vm.libraryUi.collectAsStateWithLifecycle()
     val sync by vm.sync.collectAsStateWithLifecycle()
@@ -208,7 +207,6 @@ fun MangaMainScreen(
                             onSwitchMode = onSwitchMode,
                             onSettings = onSettings,
                             onDisplayFilter = onDisplayFilter,
-                            onManageShelves = onManageShelves,
                         )
                         MangaDestination.UPDATES -> MangaUpdatesTab(
                             vm = vm,
@@ -323,7 +321,6 @@ private fun MangaLibraryTab(
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
     onDisplayFilter: () -> Unit,
-    onManageShelves: () -> Unit,
 ) {
     val context = LocalContext.current
     val pullState = rememberPullToRefreshState()
@@ -396,11 +393,6 @@ private fun MangaLibraryTab(
                                     selected = ui.selectedCategoryId == cat.id,
                                     onClick = { vm.selectCategory(cat.id) },
                                 )
-                            }
-                            item(key = "shelf-manage") {
-                                IconButton(onManageShelves, modifier = Modifier.size(34.dp)) {
-                                    Icon(Symbols.Shelf, "Manage shelves", tint = Ink.Muted, modifier = Modifier.size(17.dp))
-                                }
                             }
                         }
                     }
@@ -620,40 +612,55 @@ private fun MangaSeriesGridTile(
     ) {
         Box {
             MangaCover(series.id, series.title, series.coverPath, context, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-            // Top-left unread & downloaded count badges
+            // Top-left unread & downloaded count badges (compact pill / circle matching Book mode cover badge)
             if (series.unreadCount > 0 || series.downloadedCount > 0) {
                 Row(
-                    Modifier.align(Alignment.TopStart).padding(5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    Modifier.align(Alignment.TopStart).padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (series.unreadCount > 0) {
+                        val badgeHeight = if (dense) 18.dp else 20.dp
                         Surface(
-                            color = Ink.Background.copy(alpha = .90f),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
+                            color = Ink.Background.copy(alpha = .86f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.height(badgeHeight).widthIn(min = badgeHeight),
                         ) {
-                            Text(
-                                series.unreadCount.toString(),
-                                color = Ink.Accent,
-                                fontSize = if (dense) 9.sp else 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = if (series.unreadCount < 10) 0.dp else 6.dp),
+                            ) {
+                                Text(
+                                    series.unreadCount.toString(),
+                                    color = Ink.Accent,
+                                    fontSize = if (dense) 9.sp else 10.sp,
+                                    lineHeight = if (dense) 9.sp else 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                     if (series.downloadedCount > 0) {
+                        val badgeHeight = if (dense) 18.dp else 20.dp
                         Surface(
-                            color = Ink.Background.copy(alpha = .90f),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(.5.dp, Ink.Warm.copy(alpha = .45f)),
+                            color = Ink.Background.copy(alpha = .86f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.height(badgeHeight).widthIn(min = badgeHeight),
                         ) {
-                            Text(
-                                series.downloadedCount.toString(),
-                                color = Ink.Warm,
-                                fontSize = if (dense) 9.sp else 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = if (series.downloadedCount < 10) 0.dp else 6.dp),
+                            ) {
+                                Text(
+                                    series.downloadedCount.toString(),
+                                    color = Ink.Warm,
+                                    fontSize = if (dense) 9.sp else 10.sp,
+                                    lineHeight = if (dense) 9.sp else 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -1134,60 +1141,78 @@ private fun MangaBrowseTab(
         when (section) {
             BrowseSection.SOURCES -> {
                 item(key = "search", contentType = "search") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(Ink.Surface)
-                                .padding(start = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Symbols.Search, null, Modifier.size(20.dp), tint = Ink.Muted)
-                            Spacer(Modifier.width(10.dp))
-                            BasicTextField(
-                                value = searchInput,
-                                onValueChange = {
-                                    searchInput = it
-                                    if (it.isBlank() && globalActive) vm.clearGlobalSearch()
-                                },
-                                modifier = Modifier.weight(1f).padding(vertical = 15.dp),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
-                                cursorBrush = SolidColor(Ink.Accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = {
-                                    focusManager.clearFocus()
-                                    if (searchInput.isNotBlank()) vm.runGlobalSearch(searchInput)
-                                }),
-                                decorationBox = { field ->
-                                    if (searchInput.isEmpty()) Text("Filter sources or global search…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                                    field()
-                                },
-                            )
-                            if (searchInput.isNotEmpty()) {
-                                IconButton({
-                                    searchInput = ""
-                                    vm.clearGlobalSearch()
-                                }) { Icon(Symbols.Cancel, "Clear", Modifier.size(18.dp), tint = Ink.Muted) }
-                            }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Ink.Surface)
+                            .padding(start = 16.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Symbols.Search, null, Modifier.size(20.dp), tint = Ink.Muted)
+                        Spacer(Modifier.width(10.dp))
+                        BasicTextField(
+                            value = searchInput,
+                            onValueChange = {
+                                searchInput = it
+                                if (it.isBlank() && globalActive) vm.clearGlobalSearch()
+                            },
+                            modifier = Modifier.weight(1f).padding(vertical = 15.dp),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
+                            cursorBrush = SolidColor(Ink.Accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                focusManager.clearFocus()
+                                if (searchInput.isNotBlank()) vm.runGlobalSearch(searchInput)
+                            }),
+                            decorationBox = { field ->
+                                if (searchInput.isEmpty()) Text("Search sources or titles…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                field()
+                            },
+                        )
+                        if (searchInput.isNotEmpty()) {
+                            IconButton({
+                                searchInput = ""
+                                vm.clearGlobalSearch()
+                            }) { Icon(Symbols.Cancel, "Clear", Modifier.size(18.dp), tint = Ink.Muted) }
                         }
-
-                        if (searchInput.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { focusManager.clearFocus(); vm.runGlobalSearch(searchInput) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
-                                ) {
-                                    Icon(Symbols.Search, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Global search \"$searchInput\"", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                        Surface(
+                            onClick = {
                                 if (globalActive) {
-                                    TextButton(vm::clearGlobalSearch) { Text("Show sources") }
+                                    focusManager.clearFocus()
+                                    vm.clearGlobalSearch()
+                                } else if (searchInput.isNotBlank()) {
+                                    focusManager.clearFocus()
+                                    vm.runGlobalSearch(searchInput)
                                 }
+                            },
+                            color = when {
+                                globalActive -> Ink.Accent.copy(alpha = .20f)
+                                searchInput.isNotBlank() -> Ink.Raised
+                                else -> Ink.Raised.copy(alpha = .65f)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.padding(end = 4.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                val highlight = globalActive || searchInput.isNotBlank()
+                                Icon(
+                                    Symbols.Browse,
+                                    "Global search",
+                                    Modifier.size(15.dp),
+                                    tint = if (highlight) Ink.Accent else Ink.Muted,
+                                )
+                                Text(
+                                    if (globalActive) "Sources" else "Global",
+                                    color = if (highlight) Ink.Accent else Ink.Muted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                     }
@@ -1720,6 +1745,7 @@ private fun SourceBrowseScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MangaDownloadsTab(
     vm: MangaViewModel,
@@ -1731,153 +1757,191 @@ private fun MangaDownloadsTab(
     onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val activeQueue = remember(downloads) { downloads.filter { it.chapter.isDownloadActive || it.chapter.localState == MangaChapterEntity.FAILED } }
     val readyChapters = remember(downloads) { downloads.filter { it.chapter.localState == MangaChapterEntity.READY } }
-    val readyBySeries = remember(readyChapters) {
+    val readyBySeries = remember(readyChapters, searchQuery) {
+        val needle = SearchQuery(searchQuery)
         readyChapters.groupBy { it.series }.entries
             .filter { it.key != null }
             .map { (series, list) -> series!! to list }
-            .sortedByDescending { it.second.sumOf { c -> c.chapter.localBytes } }
+            .filter { (series, _) -> needle.matches(series.searchText.ifBlank { normalizeSearch(series.title) }) }
+            .sortedBy { normalizeSearch(it.first.title) }
     }
     val totalBytes = remember(readyChapters) { readyChapters.sumOf { it.chapter.localBytes.coerceAtLeast(0L) } }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive((108 * density.fontScale.coerceIn(1f, 1.65f)).dp),
+        modifier = Modifier.fillMaxSize().imePadding(),
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
             top = insets.calculateTopPadding() + 14.dp,
             bottom = insets.calculateBottomPadding() + 24.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        item(key = "header", contentType = "header") {
-            MangaTabHeader(
-                title = "Downloads",
-                incognito = incognito,
-                onSwitchMode = onSwitchMode,
-                onSettings = onSettings,
-            )
-        }
-
-        item(key = "summary", contentType = "summary") {
-            Surface(
-                color = Ink.Surface,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .55f)),
-            ) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${readyChapters.size} offline chapters", style = MaterialTheme.typography.titleMedium, color = Ink.Text)
-                        val detail = buildString {
-                            append(formatBytes(totalBytes))
-                            if (activeQueue.any { it.chapter.isDownloadActive }) {
-                                append(" · ${activeQueue.count { it.chapter.isDownloadActive }} in queue")
-                            }
-                        }
-                        Text(detail, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (activeQueue.any { it.chapter.isDownloadActive }) {
-                        TextButton(vm::cancelAllDownloads) {
-                            Text("Cancel all", color = Ink.Error)
-                        }
-                    }
-                }
+        item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+            Column(Modifier.fillMaxWidth()) {
+                MangaTabHeader(
+                    title = "Downloaded",
+                    incognito = incognito,
+                    onSwitchMode = onSwitchMode,
+                    onSettings = onSettings,
+                )
+                Spacer(Modifier.height(16.dp))
+                SearchField(
+                    value = searchQuery,
+                    change = { searchQuery = it },
+                    placeholder = "Search your downloads",
+                )
             }
         }
 
         if (activeQueue.isNotEmpty()) {
-            item(key = "queue-title", contentType = "section") {
-                Text("Download queue", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
-            }
-            items(activeQueue, key = { "q:${it.chapter.id}" }, contentType = { "queue-row" }) { entry ->
-                val ch = entry.chapter
-                val series = entry.series
-                val prog = downloadProgress[ch.id]
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Ink.Surface.copy(alpha = .75f))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(series?.title ?: "Manga", color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                when {
-                                    ch.localState == MangaChapterEntity.FAILED -> "${ch.name} · Failed"
-                                    prog != null && prog.totalPages > 0 -> "${ch.name} · ${prog.completedPages}/${prog.totalPages} pages"
-                                    ch.localState == MangaChapterEntity.RUNNING -> "${ch.name} · Downloading…"
-                                    else -> "${ch.name} · Queued"
-                                },
-                                color = if (ch.localState == MangaChapterEntity.FAILED) Ink.Error else Ink.Muted,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (ch.localState == MangaChapterEntity.FAILED) {
-                            TextButton({ vm.downloadChapter(ch.id) }) { Text("Retry") }
-                        }
-                        IconButton({ vm.cancelChapterDownload(ch.id) }) {
-                            Icon(Symbols.Close, "Cancel download", Modifier.size(18.dp), tint = Ink.Muted)
+            item(key = "queue", span = { GridItemSpan(maxLineSpan) }, contentType = "queue") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("In progress", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        if (activeQueue.any { it.chapter.isDownloadActive }) {
+                            TextButton(
+                                onClick = vm::cancelAllDownloads,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("Cancel all", color = Ink.Error, style = MaterialTheme.typography.labelMedium) }
                         }
                     }
-                    if (ch.isDownloadActive) {
-                        if (prog != null && prog.totalPages > 0) {
-                            LinearProgressIndicator(
-                                progress = { (prog.completedPages.toFloat() / prog.totalPages).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(3.dp),
-                                color = Ink.Accent,
-                                trackColor = Ink.Line,
-                                drawStopIndicator = {},
-                            )
-                        } else {
-                            LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line)
+                    activeQueue.forEach { entry ->
+                        val ch = entry.chapter
+                        val series = entry.series
+                        val prog = downloadProgress[ch.id]
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Ink.Surface.copy(alpha = .75f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(series?.title ?: "Manga", color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        when {
+                                            ch.localState == MangaChapterEntity.FAILED -> "${ch.name} · Failed"
+                                            prog != null && prog.totalPages > 0 -> "${ch.name} · ${prog.completedPages}/${prog.totalPages} pages"
+                                            ch.localState == MangaChapterEntity.RUNNING -> "${ch.name} · Downloading…"
+                                            else -> "${ch.name} · Queued"
+                                        },
+                                        color = if (ch.localState == MangaChapterEntity.FAILED) Ink.Error else Ink.Muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (ch.localState == MangaChapterEntity.FAILED) {
+                                    TextButton({ vm.downloadChapter(ch.id) }) { Text("Retry") }
+                                }
+                                IconButton({ vm.cancelChapterDownload(ch.id) }) {
+                                    Icon(Symbols.Close, "Cancel download", Modifier.size(18.dp), tint = Ink.Muted)
+                                }
+                            }
+                            if (ch.isDownloadActive) {
+                                if (prog != null && prog.totalPages > 0) {
+                                    LinearProgressIndicator(
+                                        progress = { (prog.completedPages.toFloat() / prog.totalPages).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                                        color = Ink.Accent,
+                                        trackColor = Ink.Line,
+                                        drawStopIndicator = {},
+                                    )
+                                } else {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (readyBySeries.isNotEmpty()) {
-            item(key = "offline-title", contentType = "section") {
-                Text("Saved on this device", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
-            }
-            items(readyBySeries, key = { "dl-series:${it.first.id}" }, contentType = { "series-dl" }) { (series, chList) ->
-                val bytes = chList.sumOf { it.chapter.localBytes.coerceAtLeast(0L) }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Ink.Surface.copy(alpha = .7f))
-                        .clickable { vm.openSeriesDetail(series.id) }
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(42.dp).height(60.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(series.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${chList.size} chapter${if (chList.size == 1) "" else "s"} · ${formatBytes(bytes)}",
-                            color = Ink.Muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    IconButton({ vm.deleteSeriesDownloads(series.id) }) {
-                        Icon(Symbols.Delete, "Delete series downloads", Modifier.size(19.dp), tint = Ink.Muted)
-                    }
+        item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (searchQuery.isNotBlank()) "Search results" else "On this device",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Ink.Text,
+                )
+                Spacer(Modifier.weight(1f))
+                val summary = if (readyChapters.isNotEmpty()) {
+                    "${readyBySeries.size} · ${formatBytes(totalBytes)}"
+                } else {
+                    readyBySeries.size.toString()
                 }
+                Text(summary, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
-        } else if (activeQueue.isEmpty()) {
-            item(key = "empty-dl", contentType = "empty") {
+        }
+
+        if (readyBySeries.isEmpty() && activeQueue.isEmpty()) {
+            item(key = "empty-dl", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("No offline chapters", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                    Text(
+                        if (searchQuery.isNotBlank()) "No downloads found" else "Ready when you are",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Ink.Text,
+                    )
                     Spacer(Modifier.height(10.dp))
-                    Text("Download chapters from any series to read seamlessly when Suwayomi is offline.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (searchQuery.isNotBlank()) "Try another title or author."
+                        else "Download chapters from any series to read offline.",
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
+            }
+        }
+
+        items(readyBySeries, key = { "dl-series:${it.first.id}" }, contentType = { "series-dl" }) { (series, chList) ->
+            val bytes = chList.sumOf { it.chapter.localBytes.coerceAtLeast(0L) }
+            Column(
+                Modifier.combinedClickable(
+                    onClick = { vm.openSeriesDetail(series.id) },
+                    onLongClick = { vm.resumeSeries(series.id) },
+                    onLongClickLabel = "Resume series",
+                ),
+            ) {
+                Box {
+                    MangaCover(series.id, series.title, series.coverPath, context, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                    Surface(
+                        Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp),
+                        color = Ink.Background.copy(alpha = .88f),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Symbols.Downloaded, null, Modifier.size(14.dp), tint = Ink.Accent)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(9.dp))
+                Text(
+                    series.title,
+                    color = Ink.Text,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${chList.size} ch · ${formatBytes(bytes)}",
+                    Modifier.padding(top = 3.dp),
+                    color = Ink.Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1892,27 +1956,27 @@ fun ChapterDownloadButton(
     onDelete: () -> Unit,
 ) {
     when (chapter.localState) {
-        MangaChapterEntity.READY -> IconButton(onDelete) {
-            Icon(Symbols.Downloaded, "Remove offline chapter", Modifier.size(20.dp), tint = Ink.Accent)
+        MangaChapterEntity.READY -> IconButton(onDelete, modifier = Modifier.size(38.dp)) {
+            Icon(Symbols.Downloaded, "Remove offline chapter", Modifier.size(18.dp), tint = Ink.Accent)
         }
-        MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel) {
+        MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel, modifier = Modifier.size(38.dp)) {
             if (progress != null && progress.totalPages > 0) {
                 CircularProgressIndicator(
                     progress = { (progress.completedPages.toFloat() / progress.totalPages).coerceIn(0f, 1f) },
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                     color = Ink.Warm,
                     trackColor = Ink.Line,
-                    strokeWidth = 2.dp,
+                    strokeWidth = 1.8.dp,
                 )
             } else {
-                CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Warm, strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Warm, strokeWidth = 1.8.dp)
             }
         }
-        MangaChapterEntity.FAILED -> IconButton(onDownload) {
-            Icon(Symbols.Refresh, "Retry download", Modifier.size(19.dp), tint = Ink.Error)
+        MangaChapterEntity.FAILED -> IconButton(onDownload, modifier = Modifier.size(38.dp)) {
+            Icon(Symbols.Refresh, "Retry download", Modifier.size(18.dp), tint = Ink.Error)
         }
-        else -> IconButton(onDownload) {
-            Icon(Symbols.Download, "Download chapter", Modifier.size(20.dp), tint = Ink.Muted)
+        else -> IconButton(onDownload, modifier = Modifier.size(38.dp)) {
+            Icon(Symbols.Download, "Download chapter", Modifier.size(18.dp), tint = Ink.Muted)
         }
     }
 }

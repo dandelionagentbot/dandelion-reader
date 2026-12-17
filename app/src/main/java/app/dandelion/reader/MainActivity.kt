@@ -217,7 +217,6 @@ fun DandelionApp(
                         onSwitchMode = { chosen -> sheet = null; vm.appMode(chosen) },
                         onSettings = { sheet = "manga-settings" },
                         onDisplayFilter = { sheet = "manga-display" },
-                        onManageShelves = { sheet = "manga-shelves" },
                     )
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
                     when (sheet) {
@@ -232,7 +231,6 @@ fun DandelionApp(
                         "manga-display" -> MangaDisplayFilterSheet(
                             vm = mangaVm,
                             ui = mangaUi,
-                            onManageShelves = { sheet = "manga-shelves" },
                             dismiss = { sheet = null },
                         )
                         "manga-shelves" -> ManageShelvesSheet(
@@ -296,7 +294,6 @@ fun DandelionApp(
                     history = history,
                     onOpenStats = { sheet = "stats" },
                     onOpenLocalPdf = { sheet = null; openLocalPdf() },
-                    onSwitchToManga = { vm.appMode(AppMode.MANGA) },
                     dismiss = { sheet = null },
                 )
                 sheet == "stats" -> ReadingStatsSheet(
