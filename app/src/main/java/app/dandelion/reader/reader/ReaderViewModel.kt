@@ -3,6 +3,10 @@ package app.dandelion.reader.reader
 import android.app.Application
 import android.graphics.PointF
 import android.os.SystemClock
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -22,6 +26,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val error = MutableStateFlow<String?>(null)
     val pageError = MutableStateFlow(false)
     val toc = MutableStateFlow<List<TocEntry>>(emptyList())
+    val searchState = TextFieldState()
     val searchQuery = MutableStateFlow("")
     val searching = MutableStateFlow(false)
     val searchMatches = MutableStateFlow<List<PdfSearchMatch>>(emptyList())
@@ -47,6 +52,14 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     private val visitedPages = HashSet<Int>()
 
     init {
+        viewModelScope.launch {
+            snapshotFlow { searchState.text.toString() }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { text ->
+                    if (searchQuery.value != text) performSearch(text)
+                }
+        }
         viewModelScope.launch {
             app.initialized.await()
             var opened: PdfEngine? = null
@@ -317,6 +330,13 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     }
 
     fun search(query: String) {
+        if (searchState.text.toString() != query) {
+            searchState.setTextAndPlaceCursorAtEnd(query)
+        }
+        performSearch(query)
+    }
+
+    private fun performSearch(query: String) {
         searchQuery.value = query
         searchJob?.cancel()
         val trimmed = query.trim()
@@ -376,6 +396,9 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     fun clearSearch() {
         searchJob?.cancel()
+        if (searchState.text.isNotEmpty()) {
+            searchState.clearText()
+        }
         searchQuery.value = ""
         searching.value = false
         searchMatches.value = emptyList()

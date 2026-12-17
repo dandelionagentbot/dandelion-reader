@@ -13,8 +13,10 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -356,8 +358,7 @@ private fun MangaLibraryTab(
                 Spacer(Modifier.height(16.dp))
 
                 SearchField(
-                    value = ui.filter.query,
-                    change = vm::search,
+                    state = vm.searchState,
                     placeholder = "Search title, author, genre…",
                     onFilters = onDisplayFilter,
                     filterActive = ui.filter.hasActiveFilters,
@@ -990,11 +991,22 @@ private fun MangaBrowseTab(
     val context = LocalContext.current
     val pullState = rememberPullToRefreshState()
 
-    var searchInput by rememberSaveable { mutableStateOf("") }
+    val searchState = rememberTextFieldState()
+    val searchInput = searchState.text.toString()
     var selectedLang by rememberSaveable { mutableStateOf(ALL_LANGUAGES) }
-    var extSearchInput by rememberSaveable { mutableStateOf("") }
+    val extSearchState = rememberTextFieldState()
+    val extSearchInput = extSearchState.text.toString()
     var extSelectedLang by rememberSaveable { mutableStateOf(ALL_LANGUAGES) }
     var expandedMigrateSource by rememberSaveable { mutableStateOf<String?>(null) }
+    val latestGlobalActive by rememberUpdatedState(globalActive)
+
+    LaunchedEffect(searchState) {
+        snapshotFlow { searchState.text.toString() }
+            .distinctUntilChanged()
+            .collect { text ->
+                if (text.isBlank() && latestGlobalActive) vm.clearGlobalSearch()
+            }
+    }
 
     LaunchedEffect(Unit) {
         if (sources.isEmpty() && !loading) vm.loadSources()
@@ -1141,81 +1153,55 @@ private fun MangaBrowseTab(
         when (section) {
             BrowseSection.SOURCES -> {
                 item(key = "search", contentType = "search") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(Ink.Surface)
-                            .padding(start = 16.dp, end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Symbols.Search, null, Modifier.size(20.dp), tint = Ink.Muted)
-                        Spacer(Modifier.width(10.dp))
-                        BasicTextField(
-                            value = searchInput,
-                            onValueChange = {
-                                searchInput = it
-                                if (it.isBlank() && globalActive) vm.clearGlobalSearch()
-                            },
-                            modifier = Modifier.weight(1f).padding(vertical = 15.dp),
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
-                            cursorBrush = SolidColor(Ink.Accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = {
-                                focusManager.clearFocus()
-                                if (searchInput.isNotBlank()) vm.runGlobalSearch(searchInput)
-                            }),
-                            decorationBox = { field ->
-                                if (searchInput.isEmpty()) Text("Search sources or titles…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                field()
-                            },
-                        )
-                        if (searchInput.isNotEmpty()) {
-                            IconButton({
-                                searchInput = ""
-                                vm.clearGlobalSearch()
-                            }) { Icon(Symbols.Cancel, "Clear", Modifier.size(18.dp), tint = Ink.Muted) }
-                        }
-                        Surface(
-                            onClick = {
-                                if (globalActive) {
-                                    focusManager.clearFocus()
-                                    vm.clearGlobalSearch()
-                                } else if (searchInput.isNotBlank()) {
-                                    focusManager.clearFocus()
-                                    vm.runGlobalSearch(searchInput)
-                                }
-                            },
-                            color = when {
-                                globalActive -> Ink.Accent.copy(alpha = .20f)
-                                searchInput.isNotBlank() -> Ink.Raised
-                                else -> Ink.Raised.copy(alpha = .65f)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.padding(end = 4.dp),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    SearchField(
+                        state = searchState,
+                        placeholder = "Search sources or titles…",
+                        onSearch = {
+                            val q = searchState.text.toString()
+                            if (q.isNotBlank()) vm.runGlobalSearch(q)
+                        },
+                        onClear = vm::clearGlobalSearch,
+                        trailing = {
+                            val currentQuery = searchState.text.toString()
+                            Surface(
+                                onClick = {
+                                    if (globalActive) {
+                                        focusManager.clearFocus()
+                                        vm.clearGlobalSearch()
+                                    } else if (currentQuery.isNotBlank()) {
+                                        focusManager.clearFocus()
+                                        vm.runGlobalSearch(currentQuery)
+                                    }
+                                },
+                                color = when {
+                                    globalActive -> Ink.Accent.copy(alpha = .20f)
+                                    currentQuery.isNotBlank() -> Ink.Raised
+                                    else -> Ink.Raised.copy(alpha = .65f)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.padding(end = 10.dp),
                             ) {
-                                val highlight = globalActive || searchInput.isNotBlank()
-                                Icon(
-                                    Symbols.Browse,
-                                    "Global search",
-                                    Modifier.size(15.dp),
-                                    tint = if (highlight) Ink.Accent else Ink.Muted,
-                                )
-                                Text(
-                                    if (globalActive) "Sources" else "Global",
-                                    color = if (highlight) Ink.Accent else Ink.Muted,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    val highlight = globalActive || currentQuery.isNotBlank()
+                                    Icon(
+                                        Symbols.Browse,
+                                        "Global search",
+                                        Modifier.size(15.dp),
+                                        tint = if (highlight) Ink.Accent else Ink.Muted,
+                                    )
+                                    Text(
+                                        if (globalActive) "Sources" else "Global",
+                                        color = if (highlight) Ink.Accent else Ink.Muted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                             }
-                        }
-                    }
+                        },
+                    )
                 }
 
                 if (globalActive) {
@@ -1322,8 +1308,7 @@ private fun MangaBrowseTab(
             BrowseSection.EXTENSIONS -> {
                 item(key = "ext-search", contentType = "search") {
                     SearchField(
-                        value = extSearchInput,
-                        change = { extSearchInput = it },
+                        state = extSearchState,
                         placeholder = "Search providers from server repos…",
                     )
                 }
@@ -1607,7 +1592,8 @@ private fun SourceBrowseScreen(
     onBack: () -> Unit,
     onSelectManga: (RemoteMangaSeries) -> Unit,
 ) {
-    var searchText by rememberSaveable(state.source.id) { mutableStateOf(state.query) }
+    val searchState = key(state.source.id) { rememberTextFieldState(initialText = state.query) }
+    val searchText = searchState.text.toString()
     val focusManager = LocalFocusManager.current
     BackHandler(onBack = onBack)
 
@@ -1657,24 +1643,26 @@ private fun SourceBrowseScreen(
                 Icon(Symbols.Search, null, Modifier.size(18.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
+                    state = searchState,
                     modifier = Modifier.weight(1f).padding(vertical = 12.dp),
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
                     cursorBrush = SolidColor(Ink.Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {
+                    onKeyboardAction = {
                         focusManager.clearFocus()
-                        if (searchText.isNotBlank()) vm.switchSourceMode(SourceFetchType.SEARCH, searchText)
-                    }),
-                    decorationBox = { field ->
-                        if (searchText.isEmpty()) Text("Search ${state.source.displayName}…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                        field()
+                        val q = searchState.text.toString()
+                        if (q.isNotBlank()) vm.switchSourceMode(SourceFetchType.SEARCH, q)
+                    },
+                    decorator = { field ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (searchState.text.isEmpty()) Text("Search ${state.source.displayName}…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            field()
+                        }
                     },
                 )
-                if (searchText.isNotEmpty()) {
-                    IconButton({ searchText = ""; vm.switchSourceMode(SourceFetchType.POPULAR) }) {
+                if (searchState.text.isNotEmpty()) {
+                    IconButton({ searchState.clearText(); vm.switchSourceMode(SourceFetchType.POPULAR) }) {
                         Icon(Symbols.Cancel, "Clear", Modifier.size(18.dp), tint = Ink.Muted)
                     }
                 }
@@ -1739,7 +1727,8 @@ private fun MangaDownloadsTab(
 ) {
     val context = LocalContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val searchState = rememberTextFieldState()
+    val searchQuery = searchState.text.toString()
     val activeQueue = remember(downloads) { downloads.filter { it.chapter.isDownloadActive || it.chapter.localState == MangaChapterEntity.FAILED } }
     val readyChapters = remember(downloads) { downloads.filter { it.chapter.localState == MangaChapterEntity.READY } }
     val readyBySeries = remember(readyChapters, searchQuery) {
@@ -1774,8 +1763,7 @@ private fun MangaDownloadsTab(
                 )
                 Spacer(Modifier.height(16.dp))
                 SearchField(
-                    value = searchQuery,
-                    change = { searchQuery = it },
+                    state = searchState,
                     placeholder = "Search your downloads",
                 )
             }

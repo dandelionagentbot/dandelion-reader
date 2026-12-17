@@ -9,8 +9,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -459,7 +460,7 @@ fun MangaMigrateScreen(
     vm: MangaViewModel,
     onBack: () -> Unit,
 ) {
-    var queryInput by rememberSaveable(state.sourceSeries.id) { mutableStateOf(state.query) }
+    val queryState = key(state.sourceSeries.id) { rememberTextFieldState(initialText = state.query) }
     val focusManager = LocalFocusManager.current
 
     BackHandler(onBack = onBack)
@@ -494,26 +495,28 @@ fun MangaMigrateScreen(
                 Icon(Symbols.Search, null, Modifier.size(19.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(10.dp))
                 BasicTextField(
-                    value = queryInput,
-                    onValueChange = { queryInput = it },
+                    state = queryState,
                     modifier = Modifier.weight(1f).padding(vertical = 13.dp),
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
                     cursorBrush = SolidColor(Ink.Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {
+                    onKeyboardAction = {
                         focusManager.clearFocus()
-                        if (queryInput.isNotBlank()) vm.runMigrationSearch(queryInput)
-                    }),
-                    decorationBox = { field ->
-                        if (queryInput.isEmpty()) Text("Search alternative providers…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                        field()
+                        val q = queryState.text.toString()
+                        if (q.isNotBlank()) vm.runMigrationSearch(q)
+                    },
+                    decorator = { field ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (queryState.text.isEmpty()) Text("Search alternative providers…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            field()
+                        }
                     },
                 )
-                if (queryInput.isNotEmpty()) {
+                if (queryState.text.isNotEmpty()) {
                     IconButton({
                         focusManager.clearFocus()
-                        vm.runMigrationSearch(queryInput)
+                        vm.runMigrationSearch(queryState.text.toString())
                     }) {
                         Icon(Symbols.Forward, "Search providers", Modifier.size(18.dp), tint = Ink.Accent)
                     }
