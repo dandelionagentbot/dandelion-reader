@@ -40,6 +40,7 @@ data class AppPreferences(
     val mangaPinnedSources: Set<String> = emptySet(),
     val mangaLastSync: Long = 0L,
     val mangaSyncKey: String = "",
+    val mangaNotifyNewChapters: Boolean = false,
 )
 
 class Preferences(context: Context) {
@@ -70,6 +71,7 @@ class Preferences(context: Context) {
             mangaPinnedSources = it[MANGA_PINNED_SOURCES] ?: emptySet(),
             mangaLastSync = it[MANGA_SYNC_TIME] ?: 0L,
             mangaSyncKey = it[MANGA_SYNC_KEY].orEmpty(),
+            mangaNotifyNewChapters = it[MANGA_NOTIFY_NEW_CHAPTERS] ?: false,
         )
     }
 
@@ -79,6 +81,7 @@ class Preferences(context: Context) {
     suspend fun cropMargins(value: Boolean) { store.edit { it[CROP_MARGINS] = value } }
     suspend fun appMode(value: AppMode) { store.edit { it[APP_MODE] = value.name } }
     suspend fun mangaIncognito(value: Boolean) { store.edit { it[MANGA_INCOGNITO] = value } }
+    suspend fun mangaNotifyNewChapters(value: Boolean) { store.edit { it[MANGA_NOTIFY_NEW_CHAPTERS] = value } }
     suspend fun mangaShowAllShelf(value: Boolean) { store.edit { it[MANGA_SHOW_ALL_SHELF] = value } }
     suspend fun mangaGridColumns(columns: Int) { store.edit { it[MANGA_GRID_COLUMNS] = columns.coerceIn(0, 4) } }
     suspend fun mangaSort(sort: MangaSort, ascending: Boolean) {
@@ -152,6 +155,7 @@ class Preferences(context: Context) {
         private val MANGA_PINNED_SOURCES = stringSetPreferencesKey("manga_pinned_sources")
         private val MANGA_SYNC_KEY = stringPreferencesKey("manga_sync_key")
         private val MANGA_SYNC_TIME = longPreferencesKey("manga_sync_time")
+        private val MANGA_NOTIFY_NEW_CHAPTERS = booleanPreferencesKey("manga_notify_new_chapters")
 
         internal fun encodeValidators(map: Map<String, SyncValidator>): String {
             val root = JSONObject()

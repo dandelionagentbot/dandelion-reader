@@ -82,7 +82,11 @@ internal fun sheetScrollGuard(): NestedScrollConnection = object : NestedScrollC
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderSheet(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun ReaderSheet(
+    dismiss: () -> Unit,
+    fixedHeight: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val density = LocalDensity.current
     val maxHeight = with(density) { (LocalWindowInfo.current.containerSize.height * .84f).toDp() }
     val scrollGuard = remember { sheetScrollGuard() }
@@ -110,7 +114,8 @@ fun ReaderSheet(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState,
         containerColor = Ink.Surface, contentColor = Ink.Text, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = Ink.Muted.copy(alpha = .5f)) }) {
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).nestedScroll(scrollGuard).navigationBarsPadding(), content = content)
+        val heightMod = if (fixedHeight) Modifier.height(maxHeight) else Modifier.heightIn(max = maxHeight)
+        Column(Modifier.fillMaxWidth().then(heightMod).nestedScroll(scrollGuard).navigationBarsPadding(), content = content)
     }
 }
 
@@ -395,19 +400,23 @@ fun ReadingStatsSheet(
         }
     }
     val booksById = remember(books) { books.associateBy { it.book.id } }
-    val maxDayMs = remember(activeSummary.daily) { activeSummary.daily.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
+    val fallbackDaily = remember { summarizeReadingHistory(emptyList()).daily }
+    val chartDays = remember(activeSummary.daily, fallbackDaily) {
+        if (activeSummary.daily.size == 7) activeSummary.daily else fallbackDaily
+    }
+    val maxDayMs = remember(chartDays) { chartDays.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
     val todayKey = remember { localDayKey(System.currentTimeMillis()) }
 
-    ReaderSheet(dismiss) {
+    ReaderSheet(dismiss = dismiss, fixedHeight = true) {
         Text("Reading history", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            if (allSessions != null && (hasMangaSessions || hasBookSessions)) {
-                Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = filterMode == "all", onClick = { filterMode = "all" }, label = { Text("All") })
-                    FilterChip(selected = filterMode == "books", onClick = { filterMode = "books" }, label = { Text("Books") })
-                    FilterChip(selected = filterMode == "manga", onClick = { filterMode = "manga" }, label = { Text("Manga") })
-                }
+        if (allSessions != null && (hasMangaSessions || hasBookSessions)) {
+            Row(Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = filterMode == "all", onClick = { filterMode = "all" }, label = { Text("All") })
+                FilterChip(selected = filterMode == "books", onClick = { filterMode = "books" }, label = { Text("Books") })
+                FilterChip(selected = filterMode == "manga", onClick = { filterMode = "manga" }, label = { Text("Manga") })
             }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Row(
                 Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 14.dp, horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -421,32 +430,34 @@ fun ReadingStatsSheet(
             Column(
                 Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("This week", color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Text(formatReadingDuration(activeSummary.weekDurationMs), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    Modifier.fillMaxWidth().height(76.dp),
+                    Modifier.fillMaxWidth().height(86.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
-                    activeSummary.daily.forEach { day ->
+                    val maxBarHeightDp = 62.dp
+                    chartDays.forEach { day ->
                         val isToday = day.dayKey == todayKey
                         val fraction = if (day.durationMs > 0L) (day.durationMs.toFloat() / maxDayMs).coerceIn(0.14f, 1f) else 0f
+                        val barHeight = if (fraction > 0f) maxBarHeightDp * fraction else 5.dp
                         Column(
-                            Modifier.weight(1f).fillMaxHeight(),
+                            Modifier.weight(1f).height(86.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Bottom,
                         ) {
                             Box(
-                                Modifier.weight(1f).fillMaxWidth(),
+                                Modifier.fillMaxWidth().height(maxBarHeightDp),
                                 contentAlignment = Alignment.BottomCenter,
                             ) {
                                 Box(
                                     Modifier
                                         .width(14.dp)
-                                        .fillMaxHeight(if (fraction > 0f) fraction else 0.08f)
+                                        .height(barHeight)
                                         .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
                                         .background(if (fraction > 0f) (if (isToday) Ink.Accent else Ink.Accent.copy(alpha = .55f)) else Ink.Line.copy(alpha = .7f)),
                                 )
@@ -456,6 +467,8 @@ fun ReadingStatsSheet(
                                 day.label,
                                 color = if (isToday) Ink.Accent else Ink.Muted,
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                modifier = Modifier.height(18.dp),
                             )
                         }
                     }

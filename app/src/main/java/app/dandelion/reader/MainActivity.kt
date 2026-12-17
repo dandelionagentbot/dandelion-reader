@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.AppMode
+import app.dandelion.reader.data.MangaUpdateNotifier
 import app.dandelion.reader.reader.MangaReaderActivity
 import app.dandelion.reader.reader.ReaderActivity
 import app.dandelion.reader.ui.*
@@ -32,22 +33,37 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
     private val incomingPdfUri = MutableStateFlow<Uri?>(null)
+    private val incomingMangaNotification = MutableStateFlow<Pair<Boolean, String?>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
-        handlePdfIntent(intent)
-        setContent { DandelionTheme { DandelionApp(incomingPdfUri = incomingPdfUri) } }
+        handleLaunchIntent(intent)
+        setContent {
+            DandelionTheme {
+                DandelionApp(
+                    incomingPdfUri = incomingPdfUri,
+                    incomingMangaNotification = incomingMangaNotification,
+                )
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handlePdfIntent(intent)
+        handleLaunchIntent(intent)
     }
 
-    private fun handlePdfIntent(intent: Intent?) {
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(MangaUpdateNotifier.EXTRA_OPEN_MANGA_UPDATES, false) == true) {
+            val seriesId = intent.getStringExtra(MangaUpdateNotifier.EXTRA_OPEN_MANGA_SERIES_ID)
+            incomingMangaNotification.value = true to seriesId
+            intent.removeExtra(MangaUpdateNotifier.EXTRA_OPEN_MANGA_UPDATES)
+            intent.removeExtra(MangaUpdateNotifier.EXTRA_OPEN_MANGA_SERIES_ID)
+            return
+        }
         val uri: Uri? = when (intent?.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) {
@@ -71,6 +87,7 @@ fun DandelionApp(
     vm: LibraryViewModel = viewModel(),
     mangaVm: MangaViewModel = viewModel(),
     incomingPdfUri: MutableStateFlow<Uri?> = remember { MutableStateFlow(null) },
+    incomingMangaNotification: MutableStateFlow<Pair<Boolean, String?>?> = remember { MutableStateFlow(null) },
 ) {
     val ready by vm.initialized.collectAsStateWithLifecycle()
     val preferences by vm.preferences.collectAsStateWithLifecycle()
@@ -101,6 +118,7 @@ fun DandelionApp(
     val mangaMessage by mangaVm.message.collectAsStateWithLifecycle()
 
     val pendingExternalUri by incomingPdfUri.collectAsStateWithLifecycle()
+    val pendingMangaNotification by incomingMangaNotification.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -129,6 +147,18 @@ fun DandelionApp(
             incomingPdfUri.value = null
             vm.appMode(AppMode.BOOKS)
             vm.importLocalPdf(uri)
+        }
+    }
+    LaunchedEffect(ready, pendingMangaNotification) {
+        if (ready && pendingMangaNotification != null) {
+            val (_, seriesId) = pendingMangaNotification!!
+            incomingMangaNotification.value = null
+            vm.appMode(AppMode.MANGA)
+            if (!seriesId.isNullOrBlank()) {
+                mangaVm.openSeriesDetail(seriesId)
+            } else {
+                mangaVm.destination(MangaDestination.UPDATES)
+            }
         }
     }
     LaunchedEffect(open) {
@@ -195,9 +225,13 @@ fun DandelionApp(
                             vm = mangaVm,
                             ui = mangaUi,
                             history = history,
-                            onSwitchToBooks = { vm.appMode(AppMode.BOOKS) },
                             onOpenStats = { sheet = "stats" },
                             onManageShelves = { sheet = "manga-shelves" },
+                            onManageExtensions = {
+                                sheet = null
+                                mangaVm.destination(MangaDestination.BROWSE)
+                                mangaVm.requestBrowseSection(BrowseSection.EXTENSIONS)
+                            },
                             dismiss = { sheet = null },
                         )
                         "manga-display" -> MangaDisplayFilterSheet(

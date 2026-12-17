@@ -1,6 +1,10 @@
 package app.dandelion.reader.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,7 +48,7 @@ fun MangaSeriesDetailScreen(
     var synopsisExpanded by remember(series?.id) { mutableStateOf(false) }
     var showCategoriesSheet by remember { mutableStateOf(false) }
     var showChapterFilterSheet by remember { mutableStateOf(false) }
-    var showBulkDownloadMenu by remember { mutableStateOf(false) }
+    var showDownloadSheet by remember { mutableStateOf(false) }
     var selectedChapterIds by remember(series?.id) { mutableStateOf<Set<String>>(emptySet()) }
     val multiSelect = selectedChapterIds.isNotEmpty()
 
@@ -151,30 +155,12 @@ fun MangaSeriesDetailScreen(
                                     }) { Text(if (selectedChapterIds.size == detail.chapters.size) "None" else "All") }
                                 } else {
                                     Spacer(Modifier.weight(1f))
-                                    Box {
-                                        IconButton({ showBulkDownloadMenu = true }) {
-                                            Icon(Symbols.Download, "Bulk download", tint = Ink.Text, modifier = Modifier.size(21.dp))
-                                        }
-                                        DropdownMenu(showBulkDownloadMenu, { showBulkDownloadMenu = false }, containerColor = Ink.Raised) {
-                                            DropdownMenuItem(
-                                                text = { Text("Download next 5 unread") },
-                                                onClick = { showBulkDownloadMenu = false; vm.downloadNextUnread(series.id, 5) },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Download next 10 unread") },
-                                                onClick = { showBulkDownloadMenu = false; vm.downloadNextUnread(series.id, 10) },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Download all unread") },
-                                                onClick = { showBulkDownloadMenu = false; vm.downloadNextUnread(series.id, null) },
-                                            )
-                                            if (series.downloadedCount > 0) {
-                                                HorizontalDivider(color = Ink.Line)
-                                                DropdownMenuItem(
-                                                    text = { Text("Delete all local chapters", color = Ink.Error) },
-                                                    onClick = { showBulkDownloadMenu = false; vm.deleteSeriesDownloads(series.id) },
-                                                )
-                                            }
+                                    IconButton({ showDownloadSheet = true }) {
+                                        Icon(Symbols.Download, "Download chapters", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                                    }
+                                    if (series.inLibrary) {
+                                        IconButton({ vm.startMigration(series.id) }) {
+                                            Icon(Symbols.Migrate, "Migrate series", tint = Ink.Text, modifier = Modifier.size(21.dp))
                                         }
                                     }
                                     IconButton({ vm.refreshActiveSeriesDetail(refreshOnline = true) }, enabled = !detail.loading) {
@@ -347,14 +333,28 @@ fun MangaSeriesDetailScreen(
                                 onMarkPreviousRead = { vm.markPreviousChaptersRead(series.id, chapter) },
                                 onBookmark = { vm.toggleChaptersBookmarked(series.id, listOf(chapter.id), !chapter.isBookmarked) },
                                 onDownload = { vm.downloadChapter(chapter.id) },
+                                onDownloadServer = { vm.downloadChaptersToServer(series.id, listOf(chapter.id)) },
                                 onCancelDownload = { vm.cancelChapterDownload(chapter.id) },
                                 onDeleteDownload = { vm.deleteChapterDownload(chapter.id) },
+                                onDeleteServerDownload = { vm.deleteChaptersFromServer(series.id, listOf(chapter.id)) },
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showDownloadSheet && series != null) {
+        MangaDownloadSheet(
+            series = series,
+            chapters = detail.allChapters.ifEmpty { detail.chapters },
+            onDownloadLocal = { ids -> vm.downloadChapters(ids) },
+            onDownloadServer = { ids -> vm.downloadChaptersToServer(series.id, ids) },
+            onDeleteLocal = { vm.deleteSeriesDownloads(series.id) },
+            onDeleteServer = { ids -> vm.deleteChaptersFromServer(series.id, ids) },
+            dismiss = { showDownloadSheet = false },
+        )
     }
 
     if (showCategoriesSheet && series != null) {
@@ -406,8 +406,10 @@ private fun ChapterRowItem(
     onMarkPreviousRead: () -> Unit,
     onBookmark: () -> Unit,
     onDownload: () -> Unit,
+    onDownloadServer: () -> Unit,
     onCancelDownload: () -> Unit,
     onDeleteDownload: () -> Unit,
+    onDeleteServerDownload: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()) }
@@ -445,6 +447,7 @@ private fun ChapterRowItem(
                 if (chapter.scanlator.isNotBlank()) add(chapter.scanlator)
                 if (!chapter.isRead && chapter.lastPageRead > 0) add("Page ${chapter.lastPageRead + 1}")
                 if (chapter.isDownloaded && chapter.localBytes > 0L) add(formatBytes(chapter.localBytes))
+                if (chapter.serverDownloaded) add("On server")
             }.joinToString(" · ")
             if (meta.isNotBlank()) {
                 Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -481,8 +484,19 @@ private fun ChapterRowItem(
                     )
                 } else {
                     DropdownMenuItem(
-                        text = { Text("Download chapter") },
+                        text = { Text("Download to device") },
                         onClick = { menuOpen = false; onDownload() },
+                    )
+                }
+                if (chapter.serverDownloaded) {
+                    DropdownMenuItem(
+                        text = { Text("Delete server download", color = Ink.Error) },
+                        onClick = { menuOpen = false; onDeleteServerDownload() },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Download on server") },
+                        onClick = { menuOpen = false; onDownloadServer() },
                     )
                 }
             }
@@ -669,14 +683,37 @@ fun MangaSettingsSheet(
     vm: MangaViewModel,
     ui: MangaLibraryUi,
     history: ReadingHistorySummary,
-    onSwitchToBooks: () -> Unit,
     onOpenStats: () -> Unit,
     onManageShelves: () -> Unit,
+    onManageExtensions: () -> Unit,
     dismiss: () -> Unit,
 ) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
+    val extensions by vm.extensions.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val outdatedCount = remember(extensions) { extensions.count { it.isInstalled && it.hasUpdate } }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            vm.setNotifyNewChapters(true)
+        } else {
+            vm.message.value = "Notification permission denied"
+        }
+    }
+
+    val toggleNotifications: (Boolean) -> Unit = { wantEnabled ->
+        if (!wantEnabled) {
+            vm.setNotifyNewChapters(false)
+        } else if (Build.VERSION.SDK_INT >= 33 && !MangaUpdateNotifier.canPostNotifications(context)) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            vm.setNotifyNewChapters(true)
+        }
+    }
 
     ReaderSheet(dismiss) {
         Text("Manga settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
@@ -695,6 +732,22 @@ fun MangaSettingsSheet(
                     Text("Pauses reading history and Suwayomi progress sync", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(prefs.mangaIncognito, onCheckedChange = null)
+            }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(prefs.mangaNotifyNewChapters, role = Role.Switch, onValueChange = toggleNotifications)
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Symbols.Bell, null, Modifier.size(20.dp), tint = if (prefs.mangaNotifyNewChapters) Ink.Accent else Ink.Muted)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text("New chapter notifications", style = MaterialTheme.typography.bodyMedium)
+                    Text("Notify when library updates find new releases", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(prefs.mangaNotifyNewChapters, onCheckedChange = null)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -756,12 +809,17 @@ fun MangaSettingsSheet(
             ActionRow("Edit Suwayomi server", Symbols.Server) { dismiss(); vm.editConnection(true) }
             ActionRow("Add Suwayomi server", Symbols.Add) { dismiss(); vm.addServer(true) }
             ActionRow("Manage shelves", Symbols.Shelf) { dismiss(); onManageShelves() }
-            ActionRow("Sync library now", Symbols.Refresh) { vm.repository.refreshLibrary(); dismiss() }
+            ActionRow(
+                "Manage extensions",
+                Symbols.Extensions,
+                if (outdatedCount > 0) "$outdatedCount outdated provider${if (outdatedCount == 1) "" else "s"} ready to update"
+                else "Update or install providers from server repos",
+            ) { dismiss(); onManageExtensions() }
+            ActionRow("Sync library now", Symbols.Refresh) { vm.refreshLibraryManual(); dismiss() }
             ActionRow("Trigger server library update", Symbols.Updates, "Ask Suwayomi to check sources for new chapters") {
                 vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
                 dismiss()
             }
-            ActionRow("Switch to Books mode", Symbols.Book, "Calibre-Web & local PDFs") { dismiss(); onSwitchToBooks() }
 
             Text("About", Modifier.padding(top = 22.dp, bottom = 8.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)

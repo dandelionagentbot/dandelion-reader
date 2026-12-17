@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.room.Room
 import app.dandelion.reader.data.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
@@ -13,7 +14,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database by lazy {
         Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db")
-            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4)
             .build()
     }
     val connections by lazy { SecureConnectionStore(this) }
@@ -40,6 +41,8 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             initialized.complete(Unit)
             repository.reconcileDownloads()
             mangaRepository.reconcileDownloads()
+            val prefs = preferences.values.first()
+            MangaUpdateScheduler.syncSchedule(this@DandelionApplication, prefs.mangaNotifyNewChapters)
         }
     }
 }

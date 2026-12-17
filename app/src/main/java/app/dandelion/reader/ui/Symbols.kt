@@ -57,4 +57,7 @@ object Symbols {
     val More by lazy { outline("More", "M12 6 H12.1 M12 12 H12.1 M12 18 H12.1") }
     val DoublePage by lazy { outline("Double page", "M3 5 H11 V19 H3 Z M13 5 H21 V19 H13 Z") }
     val Webtoon by lazy { outline("Webtoon", "M6 2 H18 V8 H6 Z M6 10 H18 V16 H6 Z M6 18 H18 V22 H6 Z") }
+    val Bell by lazy { outline("Notifications", "M18 8 A6 6 0 0 0 6 8 C6 15 3 17 3 17 H21 C21 17 18 15 18 8 M10 20 A2 2 0 0 0 14 20") }
+    val Extensions by lazy { outline("Extensions", "M4 6 H11 V13 H4 Z M13 6 H20 V13 H13 Z M4 15 H11 V20 H4 Z M16.5 14.5 V20.5 M13.5 17.5 H19.5") }
+    val Migrate by lazy { outline("Migrate", "M7 7 H19 M15 3 L19 7 L15 11 M17 17 H5 M9 13 L5 17 L9 21") }
 }
