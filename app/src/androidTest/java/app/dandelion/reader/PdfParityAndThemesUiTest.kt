@@ -192,6 +192,8 @@ class PdfParityAndThemesUiTest {
             waitFor("Library did not open") { resumed<MainActivity>() != null }
             waitFor("Book cover did not appear") { device.hasObject(By.descStartsWith("Field Notes")) }
 
+            val initialActivity = resumed<MainActivity>()!!
+
             // 1. Inspect Book Settings -> Global settings & app themes
             device.findObject(By.desc("Settings")).click()
             assertNotNull("Settings sheet did not open", device.wait(Until.findObject(By.text("Settings")), 5000))
@@ -212,9 +214,11 @@ class PdfParityAndThemesUiTest {
             SystemClock.sleep(500)
             capture("03_books_settings_ocean_dark")
 
-            // Switch to Light theme and inspect Book library in Light mode
+            // Switch to Light theme and verify MainActivity was NOT recreated (no settings sheet flash!)
             device.findObject(By.text("Light")).click()
             SystemClock.sleep(500)
+            assertSame("Switching from dark to light theme recreated MainActivity", initialActivity, resumed<MainActivity>())
+            assertTrue("Settings sheet should remain open without flashing", device.hasObject(By.text("Global settings")))
             capture("04_books_settings_light")
             device.pressBack()
             SystemClock.sleep(500)

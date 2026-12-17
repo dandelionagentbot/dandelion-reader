@@ -17,6 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -804,6 +808,10 @@ fun ManageShelvesSheet(
     ui: MangaLibraryUi,
     dismiss: () -> Unit,
 ) {
+    val creating by vm.creatingCategory.collectAsStateWithLifecycle()
+    val createError by vm.createCategoryError.collectAsStateWithLifecycle()
+    var showCreateDialog by remember { mutableStateOf(false) }
+
     ReaderSheet(dismiss) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text("Shelves", style = MaterialTheme.typography.headlineMedium)
@@ -821,8 +829,13 @@ fun ManageShelvesSheet(
                 }
                 Switch(ui.showAllShelf, onCheckedChange = null)
             }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line)
+            ActionRow("New shelf", Symbols.Add, "Create a new category on Suwayomi") {
+                vm.clearCreateCategoryError()
+                showCreateDialog = true
+            }
             if (ui.allCategories.isNotEmpty()) {
-                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line)
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line)
                 Text("Visible Suwayomi categories", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(Modifier.heightIn(max = 300.dp)) {
@@ -844,6 +857,72 @@ fun ManageShelvesSheet(
                 }
             }
         }
+    }
+
+    if (showCreateDialog) {
+        var shelfName by remember { mutableStateOf("") }
+        val submit = {
+            if (!creating) {
+                vm.createCategory(shelfName) {
+                    showCreateDialog = false
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                if (!creating) {
+                    vm.clearCreateCategoryError()
+                    showCreateDialog = false
+                }
+            },
+            title = { Text("New shelf") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = shelfName,
+                        onValueChange = {
+                            shelfName = it.take(80)
+                            if (createError != null) vm.clearCreateCategoryError()
+                        },
+                        label = { Text("Shelf name") },
+                        singleLine = true,
+                        enabled = !creating,
+                        isError = createError != null,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                    )
+                    if (createError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(createError.orEmpty(), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = submit,
+                    enabled = !creating && shelfName.isNotBlank(),
+                ) {
+                    if (creating) {
+                        CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                    } else {
+                        Text("Create")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        vm.clearCreateCategoryError()
+                        showCreateDialog = false
+                    },
+                    enabled = !creating,
+                ) { Text("Cancel") }
+            },
+            containerColor = Ink.Surface,
+        )
     }
 }
 

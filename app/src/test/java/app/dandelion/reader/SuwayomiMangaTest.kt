@@ -953,6 +953,57 @@ class SuwayomiMangaTest {
         assertEquals("Previous · Bonus Omake" to null, app.dandelion.reader.reader.formatChapterBoundary("Previous", unnumbered))
     }
 
+    @Test
+    fun `createCategory creates shelf on Suwayomi and persists in Room`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).allowMainThreadQueries().build()
+        val store = SecureSuwayomiStore(context)
+        val prefs = Preferences(context)
+        val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        val createdNames = mutableListOf<String>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = JSONObject(request.body.readUtf8())
+                val query = body.getString("query")
+                val vars = body.optJSONObject("variables") ?: JSONObject()
+                return when {
+                    query.contains("CreateCategory") -> {
+                        val name = vars.getJSONObject("input").getString("name")
+                        createdNames += name
+                        jsonResponse("""{"data":{"createCategory":{"category":{"id":42,"name":"$name","order":4,"default":false,"mangas":{"totalCount":0}}}}}""")
+                    }
+                    query.contains("GetCategories") -> jsonResponse(
+                        """{"data":{"categories":{"nodes":[
+                            {"id":1,"name":"Manga","order":1,"default":false,"mangas":{"totalCount":2}},
+                            {"id":42,"name":"Favorites","order":4,"default":false,"mangas":{"totalCount":0}}
+                        ]}}}""",
+                    )
+                    else -> jsonResponse("""{"data":{}}""")
+                }
+            }
+        }
+        server.start()
+        try {
+            val conn = SuwayomiConnection(
+                endpoint = server.url("/").toString().trimEnd('/'),
+                authMode = SuwayomiAuthMode.NONE,
+                allowHttp = true,
+                id = "suw-create-cat-test",
+            )
+            store.setInMemoryForTest(conn)
+            val created = repo.createCategory("  Favorites  ")
+            assertEquals(listOf("Favorites"), createdNames)
+            assertEquals(42, created.id)
+            assertEquals("Favorites", created.name)
+            assertFalse(created.hidden)
+            val stored = db.manga().categories(conn.id)
+            assertTrue(stored.any { it.id == 42 && it.name == "Favorites" })
+        } finally {
+            server.shutdown()
+            db.close()
+        }
+    }
+
     private fun jsonResponse(body: String): MockResponse = MockResponse()
         .setResponseCode(200)
         .setHeader("Content-Type", "application/json")

@@ -43,17 +43,6 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         applicationScope.launch {
-            appThemeFlow.collect { theme ->
-                if (android.os.Build.VERSION.SDK_INT >= 31) {
-                    getSystemService(android.app.UiModeManager::class.java)
-                        .setApplicationNightMode(
-                            if (theme.isLight) android.app.UiModeManager.MODE_NIGHT_NO
-                            else android.app.UiModeManager.MODE_NIGHT_YES,
-                        )
-                }
-            }
-        }
-        applicationScope.launch {
             connections.load()
             suwayomiConnections.load()
             initialized.complete(Unit)

@@ -535,6 +535,41 @@ class MangaRepository(
         dao.setCategoryHidden(serverId, categoryId, hidden)
     }
 
+    suspend fun createCategory(name: String): MangaCategoryEntity = withContext(Dispatchers.IO) {
+        val trimmed = name.trim()
+        require(trimmed.isNotBlank()) { "Shelf name cannot be empty." }
+        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
+        val created = withFailover(connection) { _, client -> client.createCategory(trimmed) }
+        val existingById = dao.categories(connection.id).associateBy { it.id }
+        val entity = MangaCategoryEntity(
+            serverId = connection.id,
+            id = created.id,
+            name = created.name,
+            sortOrder = created.order,
+            isDefault = created.isDefault,
+            hidden = existingById[created.id]?.hidden ?: false,
+        )
+        dao.upsertCategories(listOf(entity))
+        // Best-effort refresh so sort order matches server if categories were reindexed.
+        runCatching {
+            val remoteCategories = withFailover(connection) { _, client -> client.fetchCategories() }
+            if (remoteCategories.isNotEmpty()) {
+                val refreshed = remoteCategories.map { cat ->
+                    MangaCategoryEntity(
+                        serverId = connection.id,
+                        id = cat.id,
+                        name = cat.name,
+                        sortOrder = cat.order,
+                        isDefault = cat.isDefault,
+                        hidden = existingById[cat.id]?.hidden ?: false,
+                    )
+                }
+                dao.upsertCategories(refreshed)
+            }
+        }
+        entity
+    }
+
     suspend fun setPreferredReaderMode(seriesId: String, mode: MangaReaderMode) = withContext(Dispatchers.IO) {
         dao.setPreferredReaderMode(seriesId, mode.name)
     }
