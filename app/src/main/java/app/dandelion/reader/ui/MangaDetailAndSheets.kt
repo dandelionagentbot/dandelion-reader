@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -685,15 +687,12 @@ fun MangaSettingsSheet(
     history: ReadingHistorySummary,
     onOpenStats: () -> Unit,
     onManageShelves: () -> Unit,
-    onManageExtensions: () -> Unit,
     dismiss: () -> Unit,
 ) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
-    val extensions by vm.extensions.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val outdatedCount = remember(extensions) { extensions.count { it.isInstalled && it.hasUpdate } }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -753,16 +752,8 @@ fun MangaSettingsSheet(
             Spacer(Modifier.height(10.dp))
             Text("Fallback reader mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Text("Manhwa/Manhua shelves default to Webtoon; Manga defaults to Paged (RTL).", color = Ink.Muted.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                MangaReaderMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = prefs.mangaReaderMode == mode,
-                        onClick = { vm.setDefaultReaderMode(mode) },
-                        label = { Text(mode.label) },
-                    )
-                }
-            }
+            Spacer(Modifier.height(10.dp))
+            MangaReaderModePicker(prefs.mangaReaderMode, vm::setDefaultReaderMode)
 
             Spacer(Modifier.height(16.dp))
             Surface(
@@ -809,13 +800,6 @@ fun MangaSettingsSheet(
             ActionRow("Edit Suwayomi server", Symbols.Server) { dismiss(); vm.editConnection(true) }
             ActionRow("Add Suwayomi server", Symbols.Add) { dismiss(); vm.addServer(true) }
             ActionRow("Manage shelves", Symbols.Shelf) { dismiss(); onManageShelves() }
-            ActionRow(
-                "Manage extensions",
-                Symbols.Extensions,
-                if (outdatedCount > 0) "$outdatedCount outdated provider${if (outdatedCount == 1) "" else "s"} ready to update"
-                else "Update or install providers from server repos",
-            ) { dismiss(); onManageExtensions() }
-            ActionRow("Sync library now", Symbols.Refresh) { vm.refreshLibraryManual(); dismiss() }
             ActionRow("Trigger server library update", Symbols.Updates, "Ask Suwayomi to check sources for new chapters") {
                 vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
                 dismiss()
@@ -824,6 +808,57 @@ fun MangaSettingsSheet(
             Text("About", Modifier.padding(top = 22.dp, bottom = 8.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
             Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+fun MangaReaderModePicker(selected: MangaReaderMode, onSelect: (MangaReaderMode) -> Unit) {
+    val rows = remember { MangaReaderMode.entries.chunked(2) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Ink.Raised, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        rows.forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                pair.forEach { mode ->
+                    val active = mode == selected
+                    val icon = when (mode) {
+                        MangaReaderMode.WEBTOON -> Symbols.Webtoon
+                        MangaReaderMode.PAGED_RTL -> Symbols.Book
+                        MangaReaderMode.PAGED_LTR -> Symbols.Book
+                        MangaReaderMode.DOUBLE_PAGE -> Symbols.DoublePage
+                    }
+                    Surface(
+                        onClick = { onSelect(mode) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { this.selected = active },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(icon, null, Modifier.size(17.dp), tint = if (active) Ink.Accent else Ink.Muted)
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) Ink.Accent else Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

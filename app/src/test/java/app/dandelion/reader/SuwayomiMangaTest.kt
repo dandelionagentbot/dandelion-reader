@@ -402,6 +402,7 @@ class SuwayomiMangaTest {
     fun `Shelf filtering, sorting, search, and smart reader mode defaults work across 120 series`() {
         // Smart reader-mode defaults by shelf name
         assertEquals(MangaReaderMode.WEBTOON, defaultMangaReaderModeForShelves(listOf("Manhwa")))
+        assertEquals(MangaReaderMode.WEBTOON, defaultMangaReaderModeForShelves(listOf("Manwha")))
         assertEquals(MangaReaderMode.WEBTOON, defaultMangaReaderModeForShelves(listOf("Action", "Manhua")))
         assertEquals(MangaReaderMode.PAGED_RTL, defaultMangaReaderModeForShelves(listOf("Manga")))
         assertEquals(MangaReaderMode.PAGED_LTR, defaultMangaReaderModeForShelves(listOf("Western Comics")))
@@ -438,10 +439,18 @@ class SuwayomiMangaTest {
             )
         }
 
-        // Shelf filter: Manhwa has 45 items (51..95)
+        // Shelf filter: Manhwa has 45 items (51..95); fully read entries (unreadCount == 0, e.g. 95) always sit at the bottom
         val manhwa = filterAndSortMangaLibrary(items, MangaLibraryFilter(categoryId = 2, sort = MangaSort.LAST_READ, ascending = false))
         assertEquals(45, manhwa.size)
-        assertEquals(95, manhwa.first().series.remoteId)
+        assertEquals(94, manhwa.first().series.remoteId)
+        assertTrue("Unread entries must precede all fully read entries", manhwa.dropWhile { it.series.unreadCount > 0 }.all { it.series.unreadCount == 0 })
+
+        // Ascending unread sort must put lowest non-zero unread first and fully read (0 unread) at the bottom
+        val ascUnread = filterAndSortMangaLibrary(items, MangaLibraryFilter(categoryId = 2, sort = MangaSort.UNREAD_COUNT, ascending = true))
+        assertEquals(45, ascUnread.size)
+        assertTrue("First entry in ascending unread sort must still have unread chapters", ascUnread.first().series.unreadCount > 0)
+        assertEquals(0, ascUnread.last().series.unreadCount)
+        assertTrue("Fully read entries must stay grouped at bottom", ascUnread.dropWhile { it.series.unreadCount > 0 }.all { it.series.unreadCount == 0 })
 
         // Search across All shelf
         val searched = filterAndSortMangaLibrary(items, MangaLibraryFilter(categoryId = null, query = "omniscient viewpoint"))
@@ -462,6 +471,12 @@ class SuwayomiMangaTest {
         )
         // Must be divisible by 10 (downloaded), 15 (bookmarked), 4 (completed), 2 (MangaDex) -> LCM(10,15,4) = 60 -> {60, 120}
         assertEquals(listOf(120, 60), filtered.map { it.series.remoteId })
+
+        // Language label formatting prevents duplicate 'all' keys
+        assertEquals("All languages", app.dandelion.reader.ui.formatLanguageFilterLabel("__all__"))
+        assertEquals("MULTI", app.dandelion.reader.ui.formatLanguageFilterLabel("all"))
+        assertEquals("LOCAL", app.dandelion.reader.ui.formatLanguageFilterLabel("localsourcelang"))
+        assertEquals("EN", app.dandelion.reader.ui.formatLanguageFilterLabel("en"))
     }
 
     @Test

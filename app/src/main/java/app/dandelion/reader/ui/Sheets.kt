@@ -285,7 +285,6 @@ fun SettingsSheet(
 
                 ActionRow("Edit server", Symbols.Server) { dismiss(); vm.editConnection(true) }
                 ActionRow("Add server", Symbols.Add) { dismiss(); vm.addServer(true) }
-                ActionRow("Refresh library", Symbols.Refresh) { vm.repository.refresh(); dismiss() }
             }
 
             ActionRow("Open local PDF", Symbols.File, "Import a PDF from this device") { onOpenLocalPdf() }

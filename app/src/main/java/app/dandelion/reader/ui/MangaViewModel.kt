@@ -118,8 +118,7 @@ class MangaViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, MangaDestination.LIBRARY)
     val browseSection = MutableStateFlow(BrowseSection.SOURCES)
 
-    // Library shelf & filter state
-    private val selectedCategoryId = MutableStateFlow<Int?>(null)
+    // Library shelf & filter state (selectedCategoryId is persisted in Preferences)
     private val searchQuery = MutableStateFlow("")
     private val unreadOnly = MutableStateFlow(false)
     private val downloadedOnly = MutableStateFlow(false)
@@ -195,14 +194,12 @@ class MangaViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val filterFlow = combine(
-        selectedCategoryId,
         searchQuery,
         unreadOnly,
         downloadedOnly,
         bookmarkedOnly,
-    ) { catId, q, unread, dl, bm ->
+    ) { q, unread, dl, bm ->
         MangaLibraryFilter(
-            categoryId = catId,
             query = q,
             unreadOnly = unread,
             downloadedOnly = dl,
@@ -210,6 +207,7 @@ class MangaViewModel(
         )
     }.combine(combine(statusFilter, sourceFilter, preferences) { st, src, prefs -> Triple(st, src, prefs) }) { base, (st, src, prefs) ->
         base.copy(
+            categoryId = prefs.mangaSelectedCategoryId,
             status = st,
             sourceName = src,
             sort = prefs.mangaSort,
@@ -406,7 +404,7 @@ class MangaViewModel(
                 repository.connect(routes, authMode, username, password, bearerToken, existingId, name)
                 editConnection(false)
                 addServer(false)
-                selectedCategoryId.value = null
+                app.preferences.mangaSelectedCategoryId(null)
                 sources.value = emptyList()
                 extensions.value = emptyList()
                 sourceBrowse.value = null
@@ -427,7 +425,7 @@ class MangaViewModel(
         if (connection.value?.id == serverId) return
         viewModelScope.launch {
             repository.selectServer(serverId)
-            selectedCategoryId.value = null
+            app.preferences.mangaSelectedCategoryId(null)
             sources.value = emptyList()
             extensions.value = emptyList()
             sourceBrowse.value = null
@@ -455,7 +453,9 @@ class MangaViewModel(
         }
     }
 
-    fun selectCategory(categoryId: Int?) { selectedCategoryId.value = categoryId }
+    fun selectCategory(categoryId: Int?) {
+        viewModelScope.launch { app.preferences.mangaSelectedCategoryId(categoryId) }
+    }
     fun search(text: String) { searchQuery.value = text }
     fun setUnreadOnly(value: Boolean) { unreadOnly.value = value }
     fun setDownloadedOnly(value: Boolean) { downloadedOnly.value = value }

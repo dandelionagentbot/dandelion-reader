@@ -144,10 +144,10 @@ class SuwayomiUiVerificationTest {
                     )
                     query.contains("GetExtensions") || query.contains("FetchExtensions") -> {
                         val list = """[
-                            {"pkgName":"eu.kanade.tachiyomi.extension.en.mangadex","name":"MangaDex","lang":"en","versionName":"1.4.21","versionCode":421,"iconUrl":"","isInstalled":true,"hasUpdate":true,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"},
+                            {"pkgName":"eu.kanade.tachiyomi.extension.all.mangadex","name":"MangaDex Multi","lang":"all","versionName":"1.4.21","versionCode":421,"iconUrl":"","isInstalled":true,"hasUpdate":true,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"},
                             {"pkgName":"eu.kanade.tachiyomi.extension.en.mangak","name":"MangaK","lang":"en","versionName":"1.2.0","versionCode":120,"iconUrl":"","isInstalled":true,"hasUpdate":false,"isObsolete":true,"isNsfw":false,"repo":""},
                             {"pkgName":"eu.kanade.tachiyomi.extension.en.bato","name":"Bato.to","lang":"en","versionName":"1.4.30","versionCode":430,"iconUrl":"","isInstalled":false,"hasUpdate":false,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"},
-                            {"pkgName":"eu.kanade.tachiyomi.extension.en.comick","name":"ComicK","lang":"en","versionName":"1.4.12","versionCode":412,"iconUrl":"","isInstalled":false,"hasUpdate":false,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"}
+                            {"pkgName":"eu.kanade.tachiyomi.extension.es.comick","name":"ComicK","lang":"es","versionName":"1.4.12","versionCode":412,"iconUrl":"","isInstalled":false,"hasUpdate":false,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"}
                         ]"""
                         if (query.contains("FetchExtensions")) jsonResponse("""{"data":{"fetchExtensions":{"extensions":$list}}}""")
                         else jsonResponse("""{"data":{"extensions":{"nodes":$list}}}""")
@@ -202,6 +202,7 @@ class SuwayomiUiVerificationTest {
                     name = "Test Suwayomi",
                 )
                 app.mangaRepository.synchronizeLibrary(awaitCovers = true)
+                app.preferences.mangaSelectedCategoryId(null)
                 app.preferences.appMode(AppMode.BOOKS)
             }
 
@@ -212,9 +213,11 @@ class SuwayomiUiVerificationTest {
                 )
             }
 
-            // 1. Books mode: check single mode switch button & capture coordinates
+            // 1. Books mode: check icon-only mode switch alongside Settings, no DANDELION READER title, no refresh icon
             val toMangaBtn = device.wait(Until.findObject(By.desc("Switch to Manga mode")), 15_000)
-            assertNotNull("Top-right single Manga switch button should exist in Books mode", toMangaBtn)
+            assertNotNull("Top-right icon-only Manga switch button should exist in Books mode", toMangaBtn)
+            assertNull("Top-left DANDELION READER title must be removed", device.findObject(By.text("DANDELION READER")))
+            assertNull("Top-right Refresh library icon must be removed", device.findObject(By.desc("Refresh library")))
             val booksSearch = device.wait(Until.findObject(By.desc("Search your library")), 10_000)
             assertNotNull("Books search field should exist", booksSearch)
             val booksSettings = device.wait(Until.findObject(By.desc("Settings")), 10_000)
@@ -222,12 +225,15 @@ class SuwayomiUiVerificationTest {
             val booksSwitchRect = toMangaBtn.visibleBounds
             val booksSearchRect = booksSearch.visibleBounds
             val booksSettingsRect = booksSettings.visibleBounds
+            assertTrue("Mode icon should sit inline alongside Settings icon", abs(booksSwitchRect.top - booksSettingsRect.top) <= 6)
             capture("01_books_home")
 
             // 2. Switch to Manga mode: verify zero-jitter alignment of header, settings button & search bar!
             toMangaBtn.click()
             val toBooksBtn = device.wait(Until.findObject(By.desc("Switch to Books mode")), 15_000)
-            assertNotNull("Top-right single Books switch button should exist in Manga mode", toBooksBtn)
+            assertNotNull("Top-right icon-only Books switch button should exist in Manga mode", toBooksBtn)
+            assertNull("Top-left DANDELION READER title must be removed in Manga mode", device.findObject(By.text("DANDELION READER")))
+            assertNull("Top-right Sync Suwayomi library icon must be removed", device.findObject(By.desc("Sync Suwayomi library")))
             val mangaSearch = device.wait(Until.findObject(By.desc("Search title, author, genre…")), 10_000)
             assertNotNull("Manga search field should exist", mangaSearch)
             val mangaSettings = device.wait(Until.findObject(By.desc("Manga settings")), 10_000)
@@ -240,18 +246,34 @@ class SuwayomiUiVerificationTest {
             assertTrue("Settings icon top Y must match (books=${booksSettingsRect.top}, manga=${mangaSettingsRect.top})", abs(booksSettingsRect.top - mangaSettingsRect.top) <= 6)
             assertTrue("Search bar top Y must match (books=${booksSearchRect.top}, manga=${mangaSearchRect.top})", abs(booksSearchRect.top - mangaSearchRect.top) <= 6)
 
-            // Verify shelves loaded with ZERO Validation errors!
+            // Verify shelves loaded with ZERO Validation errors & open Continue reading style!
             assertNull("Must not show lastReadAt validation error", device.findObject(By.textContains("Validation error")))
+            assertNotNull("Continue reading label should match Books style", device.wait(Until.findObject(By.text("Continue reading")), 5_000))
             assertNotNull("Manga shelf pill should be visible", device.wait(Until.findObject(By.text("Manga")), 5_000))
             assertNotNull("Manwha shelf pill should be visible", device.findObject(By.text("Manwha")))
             assertNotNull("Manhua shelf pill should be visible", device.findObject(By.text("Manhua")))
             assertNull("Empty Default shelf should be hidden", device.findObject(By.text("Default")))
             capture("02_manga_home")
 
-            // 3. Manga Settings: verify "Switch to Books mode" is GONE, "New chapter notifications" IS present
-            mangaSettings.click()
+            // Verify last opened shelf (Manwha) is persisted across mode switches!
+            device.findObject(By.text("Manwha")).click()
+            SystemClock.sleep(400)
+            assertNotNull("Manwha shelf should show Omniscient Reader", device.wait(Until.findObject(By.text("Omniscient Reader")), 5_000))
+            toBooksBtn.click()
+            device.wait(Until.findObject(By.desc("Switch to Manga mode")), 10_000).click()
+            val manwhaAfterSwitch = device.wait(Until.findObject(By.text("Manwha")), 10_000)
+            assertNotNull("Manwha shelf must remain visible", manwhaAfterSwitch)
+            assertNotNull("Last opened shelf (Manwha) must be remembered", device.wait(Until.findObject(By.text("Omniscient Reader")), 5_000))
+            // Return to All shelf for subsequent series detail checks
+            device.findObject(By.text("All")).click()
+            SystemClock.sleep(400)
+
+            // 3. Manga Settings: verify "Switch to Books mode", "Manage extensions", and "Sync library now" are GONE; unified reader picker & notifications ARE present
+            device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
             assertNotNull("New chapter notifications toggle must be visible", device.wait(Until.findObject(By.text("New chapter notifications")), 5_000))
-            assertNotNull("Manage extensions action must be visible", device.findObject(By.text("Manage extensions")))
+            assertNotNull("Double Page option in unified picker must be visible", device.findObject(By.text("Double Page")))
+            assertNull("Manage extensions must be removed from Manga settings", device.findObject(By.text("Manage extensions")))
+            assertNull("Sync library now must be removed from Manga settings", device.findObject(By.text("Sync library now")))
             assertNull("Switch to Books mode must be removed from Manga settings", device.findObject(By.text("Switch to Books mode")))
             capture("03_manga_settings")
 
@@ -320,12 +342,13 @@ class SuwayomiUiVerificationTest {
             device.pressBack()
             SystemClock.sleep(400)
 
-            // 6. Browse tab -> Extensions & Migrate sections
+            // 6. Browse tab -> Extensions (including lang="all" MULTI!) & Migrate sections
             device.wait(Until.findObject(By.text("Browse")), 5_000).click()
             val extTab = device.wait(Until.findObject(By.text("Extensions")), 5_000)
             assertNotNull("Extensions tab should appear in Browse", extTab)
             extTab.click()
-            assertNotNull("Updates available section should show", device.wait(Until.findObject(By.textContains("Updates available")), 10_000))
+            assertNotNull("Updates available section should show without crashing on lang=all", device.wait(Until.findObject(By.textContains("Updates available")), 10_000))
+            assertNotNull("MULTI language chip should render for lang=all", device.findObject(By.text("MULTI")))
             assertNotNull("Update all button should show", device.findObject(By.text("Update all")))
             assertNotNull("Available in server repo should show", device.findObject(By.textContains("Available in server repo")))
             capture("11_browse_extensions")

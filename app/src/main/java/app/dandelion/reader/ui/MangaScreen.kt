@@ -58,37 +58,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-@Composable
-fun AppModeSwitchButton(
-    active: AppMode,
-    onSwitch: (AppMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val target = if (active == AppMode.BOOKS) AppMode.MANGA else AppMode.BOOKS
-    val icon = if (target == AppMode.MANGA) Symbols.Manga else Symbols.Book
-    Surface(
-        onClick = { onSwitch(target) },
-        color = Ink.Surface,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
-        modifier = modifier
-            .height(30.dp)
-            .semantics { contentDescription = "Switch to ${target.label} mode" },
-    ) {
-        Row(
-            Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(icon, null, Modifier.size(14.dp), tint = Ink.Accent)
-            Text(
-                target.label,
-                color = Ink.Text,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+private const val ALL_LANGUAGES = "__all__"
+
+internal fun formatLanguageFilterLabel(lang: String): String = when (lang) {
+    ALL_LANGUAGES -> "All languages"
+    "all" -> "MULTI"
+    "localsourcelang" -> "LOCAL"
+    else -> lang.uppercase(Locale.ROOT)
 }
 
 @Composable
@@ -97,40 +73,30 @@ fun AppScreenHeader(
     activeMode: AppMode,
     onSwitchMode: ((AppMode) -> Unit)?,
     badge: (@Composable () -> Unit)? = null,
+    leadingActions: (@Composable RowScope.() -> Unit)? = null,
     trailingActions: @Composable RowScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth()) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
-            Modifier.fillMaxWidth().height(30.dp),
+            Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                "DANDELION READER",
-                color = Ink.Muted,
-                fontSize = 10.sp,
-                letterSpacing = 1.8.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            if (onSwitchMode != null) {
-                AppModeSwitchButton(active = activeMode, onSwitch = onSwitchMode)
+            Text(title, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
+            badge?.invoke()
+        }
+        leadingActions?.invoke(this)
+        if (onSwitchMode != null) {
+            val target = if (activeMode == AppMode.BOOKS) AppMode.MANGA else AppMode.BOOKS
+            val icon = if (target == AppMode.MANGA) Symbols.Manga else Symbols.Book
+            IconButton({ onSwitchMode(target) }) {
+                Icon(icon, "Switch to ${target.label} mode", tint = Ink.Text, modifier = Modifier.size(22.dp))
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(title, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
-                badge?.invoke()
-            }
-            trailingActions()
-        }
+        trailingActions()
     }
 }
 
@@ -319,7 +285,6 @@ private fun MangaTabHeader(
     incognito: Boolean,
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
-    trailingAction: (@Composable RowScope.() -> Unit)? = null,
 ) {
     AppScreenHeader(
         title = title,
@@ -340,7 +305,6 @@ private fun MangaTabHeader(
             }
         } else null,
         trailingActions = {
-            if (trailingAction != null) trailingAction()
             IconButton(onSettings) {
                 Icon(Symbols.Settings, "Manga settings", tint = Ink.Text, modifier = Modifier.size(22.dp))
             }
@@ -390,12 +354,6 @@ private fun MangaLibraryTab(
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
-                    trailingAction = {
-                        IconButton(vm::refreshLibraryManual, enabled = !sync.active) {
-                            if (sync.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                            else Icon(Symbols.Refresh, "Sync Suwayomi library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
-                        }
-                    },
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -620,27 +578,26 @@ private fun MangaContinueReadingStrip(
     onResume: () -> Unit,
     onDetails: () -> Unit,
 ) {
-    Surface(
-        color = Ink.Surface,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .55f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onResume, onLongClick = onDetails, onLongClickLabel = "Series details"),
-    ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(46.dp).height(66.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text("CONTINUE READING", color = Ink.Accent, fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(3.dp))
-                Text(series.title, color = Ink.Text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column {
+        Text("Continue reading", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onResume, onLongClick = onDetails, onLongClickLabel = "Series details"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(54.dp).height(78.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                Text(series.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(5.dp))
                 val sub = buildList {
                     if (series.unreadCount > 0) add("${series.unreadCount} unread") else add("Caught up")
                     if (series.downloadedCount > 0) add("${series.downloadedCount} offline")
                 }.joinToString(" · ")
                 Text(sub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
-            Icon(Symbols.Forward, "Resume reading", Modifier.size(20.dp), tint = Ink.Accent)
+            Icon(Symbols.Forward, "Resume reading", Modifier.size(22.dp), tint = Ink.Accent)
         }
     }
 }
@@ -893,7 +850,7 @@ private fun MangaUpdatesTab(
 
     PullToRefreshBox(
         isRefreshing = refreshing,
-        onRefresh = { vm.refreshUpdates(triggerServerUpdate = false) },
+        onRefresh = { vm.refreshUpdates(triggerServerUpdate = true) },
         state = pullState,
         modifier = Modifier.fillMaxSize(),
         indicator = {
@@ -922,12 +879,6 @@ private fun MangaUpdatesTab(
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
-                    trailingAction = {
-                        IconButton(onClick = { vm.refreshUpdates(triggerServerUpdate = true) }, enabled = !refreshing) {
-                            if (refreshing) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                            else Icon(Symbols.Refresh, "Check server for new chapters", tint = Ink.Accent, modifier = Modifier.size(22.dp))
-                        }
-                    },
                 )
             }
             if (updates.isEmpty()) {
@@ -1007,6 +958,7 @@ private fun MangaUpdatesTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MangaBrowseTab(
     vm: MangaViewModel,
@@ -1029,11 +981,12 @@ private fun MangaBrowseTab(
     val globalResults by vm.globalSearchResults.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
+    val pullState = rememberPullToRefreshState()
 
     var searchInput by rememberSaveable { mutableStateOf("") }
-    var selectedLang by rememberSaveable { mutableStateOf("all") }
+    var selectedLang by rememberSaveable { mutableStateOf(ALL_LANGUAGES) }
     var extSearchInput by rememberSaveable { mutableStateOf("") }
-    var extSelectedLang by rememberSaveable { mutableStateOf("all") }
+    var extSelectedLang by rememberSaveable { mutableStateOf(ALL_LANGUAGES) }
     var expandedMigrateSource by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -1041,14 +994,15 @@ private fun MangaBrowseTab(
         if (extensions.isEmpty() && !extensionsLoading) vm.loadExtensions(refreshOnline = false)
     }
 
-    val outdatedExtensions = remember(extensions) { extensions.filter { it.isInstalled && it.hasUpdate } }
+    val uniqueExtensions = remember(extensions) { extensions.distinctBy { it.pkgName } }
+    val outdatedExtensions = remember(uniqueExtensions) { uniqueExtensions.filter { it.isInstalled && it.hasUpdate } }
     val languages = remember(sources) {
-        listOf("all") + sources.map { it.lang.lowercase() }.filter { it.isNotBlank() }.distinct().sorted()
+        (listOf(ALL_LANGUAGES) + sources.map { it.lang.lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct().sorted()).distinct()
     }
     val filteredSources = remember(sources, searchInput, selectedLang, globalActive) {
         val needle = normalizeSearch(searchInput)
         sources.filter { src ->
-            val langMatch = selectedLang == "all" || src.lang.equals(selectedLang, ignoreCase = true)
+            val langMatch = selectedLang == ALL_LANGUAGES || src.lang.equals(selectedLang, ignoreCase = true)
             val textMatch = globalActive || needle.isBlank() ||
                 normalizeSearch(src.displayName).contains(needle) ||
                 normalizeSearch(src.lang).contains(needle)
@@ -1058,13 +1012,13 @@ private fun MangaBrowseTab(
     val pinnedSources = remember(filteredSources, pinnedSourceIds) { filteredSources.filter { it.id in pinnedSourceIds } }
     val otherSources = remember(filteredSources, pinnedSourceIds) { filteredSources.filter { it.id !in pinnedSourceIds } }
 
-    val extLanguages = remember(extensions) {
-        listOf("all") + extensions.map { it.lang.lowercase() }.filter { it.isNotBlank() }.distinct().sorted()
+    val extLanguages = remember(uniqueExtensions) {
+        (listOf(ALL_LANGUAGES) + uniqueExtensions.map { it.lang.lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct().sorted()).distinct()
     }
-    val filteredExtensions = remember(extensions, extSearchInput, extSelectedLang) {
+    val filteredExtensions = remember(uniqueExtensions, extSearchInput, extSelectedLang) {
         val needle = normalizeSearch(extSearchInput)
-        extensions.filter { ext ->
-            val langMatch = extSelectedLang == "all" || ext.lang.equals(extSelectedLang, ignoreCase = true)
+        uniqueExtensions.filter { ext ->
+            val langMatch = extSelectedLang == ALL_LANGUAGES || ext.lang.equals(extSelectedLang, ignoreCase = true)
             val textMatch = needle.isBlank() ||
                 normalizeSearch(ext.name).contains(needle) ||
                 normalizeSearch(ext.pkgName).contains(needle) ||
@@ -1090,49 +1044,46 @@ private fun MangaBrowseTab(
                 .thenBy { it.second.first.lowercase() })
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = insets.calculateTopPadding() + 14.dp,
-            bottom = insets.calculateBottomPadding() + 24.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "header", contentType = "header") {
-            MangaTabHeader(
-                title = "Browse",
-                incognito = incognito,
-                onSwitchMode = onSwitchMode,
-                onSettings = onSettings,
-                trailingAction = {
-                    val isBusy = when (section) {
-                        BrowseSection.SOURCES -> loading
-                        BrowseSection.EXTENSIONS -> extensionsLoading
-                        BrowseSection.MIGRATE -> loading
-                    }
-                    IconButton(
-                        onClick = {
-                            when (section) {
-                                BrowseSection.SOURCES -> vm.loadSources()
-                                BrowseSection.EXTENSIONS -> vm.loadExtensions(refreshOnline = true)
-                                BrowseSection.MIGRATE -> vm.loadSources()
-                            }
-                        },
-                        enabled = !isBusy,
-                    ) {
-                        if (isBusy) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                        else Icon(
-                            Symbols.Refresh,
-                            if (section == BrowseSection.EXTENSIONS) "Refresh extension repositories" else "Refresh sources",
-                            tint = Ink.Muted,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                },
+    val browseRefreshing = if (section == BrowseSection.EXTENSIONS) extensionsLoading else loading
+
+    PullToRefreshBox(
+        isRefreshing = browseRefreshing,
+        onRefresh = {
+            when (section) {
+                BrowseSection.EXTENSIONS -> vm.loadExtensions(refreshOnline = true)
+                else -> vm.loadSources()
+            }
+        },
+        state = pullState,
+        modifier = Modifier.fillMaxSize(),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = browseRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
+                containerColor = Ink.Raised,
+                color = Ink.Accent,
             )
-        }
+        },
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().imePadding(),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = insets.calculateTopPadding() + 14.dp,
+                bottom = insets.calculateBottomPadding() + 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "header", contentType = "header") {
+                MangaTabHeader(
+                    title = "Browse",
+                    incognito = incognito,
+                    onSwitchMode = onSwitchMode,
+                    onSettings = onSettings,
+                )
+            }
 
         // Section switcher: Sources | Extensions | Migrate
         item(key = "browse-sections", contentType = "sections") {
@@ -1293,7 +1244,7 @@ private fun MangaBrowseTab(
                                     FilterChip(
                                         selected = selectedLang == lang,
                                         onClick = { selectedLang = lang },
-                                        label = { Text(if (lang == "all") "All languages" else lang.uppercase()) },
+                                        label = { Text(formatLanguageFilterLabel(lang)) },
                                     )
                                 }
                             }
@@ -1359,7 +1310,7 @@ private fun MangaBrowseTab(
                                 FilterChip(
                                     selected = extSelectedLang == lang,
                                     onClick = { extSelectedLang = lang },
-                                    label = { Text(if (lang == "all") "All languages" else lang.uppercase()) },
+                                    label = { Text(formatLanguageFilterLabel(lang)) },
                                 )
                             }
                         }
@@ -1528,6 +1479,7 @@ private fun MangaBrowseTab(
                 }
             }
         }
+    }
     }
 }
 

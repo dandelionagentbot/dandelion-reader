@@ -227,11 +227,6 @@ fun DandelionApp(
                             history = history,
                             onOpenStats = { sheet = "stats" },
                             onManageShelves = { sheet = "manga-shelves" },
-                            onManageExtensions = {
-                                sheet = null
-                                mangaVm.destination(MangaDestination.BROWSE)
-                                mangaVm.requestBrowseSection(BrowseSection.EXTENSIONS)
-                            },
                             dismiss = { sheet = null },
                         )
                         "manga-display" -> MangaDisplayFilterSheet(
