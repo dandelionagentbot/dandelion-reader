@@ -1956,27 +1956,27 @@ fun ChapterDownloadButton(
     onDelete: () -> Unit,
 ) {
     when (chapter.localState) {
-        MangaChapterEntity.READY -> IconButton(onDelete) {
-            Icon(Symbols.Downloaded, "Remove offline chapter", Modifier.size(20.dp), tint = Ink.Accent)
+        MangaChapterEntity.READY -> IconButton(onDelete, modifier = Modifier.size(38.dp)) {
+            Icon(Symbols.Downloaded, "Remove offline chapter", Modifier.size(18.dp), tint = Ink.Accent)
         }
-        MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel) {
+        MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel, modifier = Modifier.size(38.dp)) {
             if (progress != null && progress.totalPages > 0) {
                 CircularProgressIndicator(
                     progress = { (progress.completedPages.toFloat() / progress.totalPages).coerceIn(0f, 1f) },
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                     color = Ink.Warm,
                     trackColor = Ink.Line,
-                    strokeWidth = 2.dp,
+                    strokeWidth = 1.8.dp,
                 )
             } else {
-                CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Warm, strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Warm, strokeWidth = 1.8.dp)
             }
         }
-        MangaChapterEntity.FAILED -> IconButton(onDownload) {
-            Icon(Symbols.Refresh, "Retry download", Modifier.size(19.dp), tint = Ink.Error)
+        MangaChapterEntity.FAILED -> IconButton(onDownload, modifier = Modifier.size(38.dp)) {
+            Icon(Symbols.Refresh, "Retry download", Modifier.size(18.dp), tint = Ink.Error)
         }
-        else -> IconButton(onDownload) {
-            Icon(Symbols.Download, "Download chapter", Modifier.size(20.dp), tint = Ink.Muted)
+        else -> IconButton(onDownload, modifier = Modifier.size(38.dp)) {
+            Icon(Symbols.Download, "Download chapter", Modifier.size(18.dp), tint = Ink.Muted)
         }
     }
 }
