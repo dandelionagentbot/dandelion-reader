@@ -404,6 +404,17 @@ class SuwayomiClient(
         executeGraphQL(DELETE_DOWNLOADED_CHAPTERS_MUTATION, JSONObject().put("input", input))
     }
 
+    suspend fun fetchAllServerDownloadedChapterIds(): List<Int> {
+        val data = executeGraphQL(SERVER_DOWNLOADED_CHAPTERS_QUERY)
+        val nodes = data.optJSONObject("chapters")?.optJSONArray("nodes") ?: JSONArray()
+        val ids = ArrayList<Int>(nodes.length())
+        for (i in 0 until nodes.length()) {
+            val id = nodes.optJSONObject(i)?.optInt("id", -1) ?: -1
+            if (id >= 0) ids += id
+        }
+        return ids
+    }
+
     suspend fun fetchSourceManga(
         sourceId: String,
         type: SourceFetchType,
@@ -1422,6 +1433,16 @@ class SuwayomiClient(
                 chapters {
                   id
                   isDownloaded
+                }
+              }
+            }
+        """
+
+        private const val SERVER_DOWNLOADED_CHAPTERS_QUERY = """
+            query GetServerDownloadedChapters {
+              chapters(condition: { isDownloaded: true }) {
+                nodes {
+                  id
                 }
               }
             }

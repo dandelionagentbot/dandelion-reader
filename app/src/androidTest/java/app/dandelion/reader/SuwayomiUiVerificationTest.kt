@@ -64,6 +64,7 @@ class SuwayomiUiVerificationTest {
         val cover3 = asset("cover-3.jpg")
 
         val server = MockWebServer()
+        val markedReadChapterIds = mutableListOf<Int>()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -71,6 +72,14 @@ class SuwayomiUiVerificationTest {
                     val img = when {
                         path.contains("/2/") -> cover2
                         path.contains("/3/") -> cover3
+                        else -> cover1
+                    }
+                    return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(img))
+                }
+                if (path.startsWith("/api/v1/manga/") && path.contains("/page/")) {
+                    val img = when {
+                        path.contains("/104/") -> cover2
+                        path.contains("/105/") -> cover3
                         else -> cover1
                     }
                     return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(img))
@@ -104,23 +113,48 @@ class SuwayomiUiVerificationTest {
                     query.contains("GetLibraryMangas") -> jsonResponse(
                         """{"data":{"mangas":{"pageInfo":{"hasNextPage":false},"nodes":[
                             {"id":1,"title":"Jujutsu Kaisen","author":"Gege Akutami","artist":"Gege Akutami","description":"Curse battles in modern Tokyo.","status":"COMPLETED","genre":["Action","Supernatural"],"sourceId":"101","source":{"id":"101","displayName":"MangaK (EN)","lang":"en"},"thumbnailUrl":"/api/v1/manga/1/thumbnail","inLibrary":true,"unreadCount":3,"downloadCount":1,"lastReadChapter":{"lastReadAt":1765900000},"latestUploadedChapter":{"uploadDate":1765920000000},"chapters":{"totalCount":5},"categories":{"nodes":[{"id":1}]}},
-                            {"id":2,"title":"Vagabond","author":"Takehiko Inoue","artist":"Takehiko Inoue","description":"Life of Miyamoto Musashi.","status":"ON_HIATUS","genre":["Historical","Seinen"],"sourceId":"102","source":{"id":"102","displayName":"MangaDex (EN)","lang":"en"},"thumbnailUrl":"/api/v1/manga/2/thumbnail","inLibrary":true,"unreadCount":2,"downloadCount":0,"lastReadChapter":{"lastReadAt":1765890000},"latestUploadedChapter":{"uploadDate":1765800000000},"chapters":{"totalCount":4},"categories":{"nodes":[{"id":1}]}},
+                            {"id":2,"title":"Vagabond","author":"Takehiko Inoue","artist":"Takehiko Inoue","description":"Life of Miyamoto Musashi.","status":"ON_HIATUS","genre":["Historical","Seinen"],"sourceId":"102","source":{"id":"102","displayName":"MangaDex (EN)","lang":"en"},"thumbnailUrl":"/api/v1/manga/2/thumbnail","inLibrary":true,"unreadCount":14,"downloadCount":0,"lastReadChapter":{"lastReadAt":1765890000},"latestUploadedChapter":{"uploadDate":1765800000000},"chapters":{"totalCount":16},"categories":{"nodes":[{"id":1}]}},
                             {"id":3,"title":"Omniscient Reader","author":"singNsong","artist":"Sleepy-C","description":"A web novel becomes reality.","status":"ONGOING","genre":["Fantasy","Action"],"sourceId":"103","source":{"id":"103","displayName":"Asura Scans (EN)","lang":"en"},"thumbnailUrl":"/api/v1/manga/3/thumbnail","inLibrary":true,"unreadCount":4,"downloadCount":0,"lastReadChapter":{"lastReadAt":1765910000},"latestUploadedChapter":{"uploadDate":1765915000000},"chapters":{"totalCount":6},"categories":{"nodes":[{"id":2}]}},
                             {"id":4,"title":"Tales of Demons and Gods","author":"Mad Snail","artist":"Jiang Ruotai","description":"Reborn at age 13.","status":"ONGOING","genre":["Martial Arts"],"sourceId":"102","source":{"id":"102","displayName":"MangaDex (EN)","lang":"en"},"thumbnailUrl":"/api/v1/manga/1/thumbnail","inLibrary":true,"unreadCount":5,"downloadCount":0,"lastReadChapter":null,"latestUploadedChapter":{"uploadDate":1765905000000},"chapters":{"totalCount":5},"categories":{"nodes":[{"id":3}]}}
                         ]}}}""",
                     )
+                    query.contains("FetchChapterPages") -> {
+                        val chId = vars.optJSONObject("input")?.optInt("chapterId", 103) ?: 103
+                        jsonResponse(
+                            """{"data":{"fetchChapterPages":{"pages":[
+                                "/api/v1/manga/1/chapter/$chId/page/0",
+                                "/api/v1/manga/1/chapter/$chId/page/1"
+                            ]}}}""",
+                        )
+                    }
+                    query.contains("UpdateChapter(") -> {
+                        val input = vars.optJSONObject("input")
+                        if (input != null && input.optJSONObject("patch")?.optBoolean("isRead", false) == true) {
+                            markedReadChapterIds += input.optInt("id")
+                        }
+                        val id = input?.optInt("id") ?: 105
+                        jsonResponse("""{"data":{"updateChapter":{"chapter":{"id":$id,"isRead":true,"lastPageRead":0,"isBookmarked":false}}}}""")
+                    }
+                    query.contains("UpdateChapters(") -> {
+                        val input = vars.optJSONObject("input")
+                        val ids = input?.optJSONArray("ids")
+                        if (ids != null && input.optJSONObject("patch")?.optBoolean("isRead", false) == true) {
+                            for (i in 0 until ids.length()) markedReadChapterIds += ids.getInt(i)
+                        }
+                        jsonResponse("""{"data":{"updateChapters":{"chapters":[]}}}""")
+                    }
                     query.contains("FetchMangaAndChapters") -> {
                         val id = vars.optInt("id", 1)
-                        val title = if (id == 201) "Jujutsu Kaisen" else "Jujutsu Kaisen"
+                        val title = "Jujutsu Kaisen"
                         val srcName = if (id == 201) "MangaDex (EN)" else "MangaK (EN)"
                         val srcId = if (id == 201) "102" else "101"
                         jsonResponse(
                             """{"data":{"fetchMangaAndChapters":{"manga":{"id":$id,"title":"$title","author":"Gege Akutami","artist":"Gege Akutami","description":"Curse battles in modern Tokyo.","status":"COMPLETED","genre":["Action","Supernatural"],"sourceId":"$srcId","source":{"id":"$srcId","displayName":"$srcName","lang":"en"},"thumbnailUrl":"/api/v1/manga/1/thumbnail","inLibrary":true,"unreadCount":3,"downloadCount":1,"lastReadChapter":{"lastReadAt":1765900000},"latestUploadedChapter":{"uploadDate":1765920000000},"chapters":{"totalCount":5},"categories":{"nodes":[{"id":1}]}},"chapters":[
-                                {"id":105,"mangaId":$id,"name":"Ch. 5 - Fearsome Womb","chapterNumber":5.0,"scanlator":"TCB","uploadDate":1765920000000,"fetchedAt":1765920100,"pageCount":19,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
-                                {"id":104,"mangaId":$id,"name":"Ch. 4 - Steel Beam Girl","chapterNumber":4.0,"scanlator":"TCB","uploadDate":1765830000000,"fetchedAt":1765830100,"pageCount":18,"isRead":false,"isBookmarked":true,"lastPageRead":0,"lastReadAt":0,"isDownloaded":true},
-                                {"id":103,"mangaId":$id,"name":"Ch. 3 - For Myself","chapterNumber":3.0,"scanlator":"TCB","uploadDate":1765740000000,"fetchedAt":1765740100,"pageCount":20,"isRead":false,"isBookmarked":false,"lastPageRead":4,"lastReadAt":1765900000,"isDownloaded":false},
-                                {"id":102,"mangaId":$id,"name":"Ch. 2 - Secret Execution","chapterNumber":2.0,"scanlator":"TCB","uploadDate":1765650000000,"fetchedAt":1765650100,"pageCount":21,"isRead":true,"isBookmarked":false,"lastPageRead":20,"lastReadAt":1765895000,"isDownloaded":false},
-                                {"id":101,"mangaId":$id,"name":"Ch. 1 - Ryomen Sukuna","chapterNumber":1.0,"scanlator":"TCB","uploadDate":1765560000000,"fetchedAt":1765560100,"pageCount":54,"isRead":true,"isBookmarked":false,"lastPageRead":53,"lastReadAt":1765890000,"isDownloaded":false}
+                                {"id":105,"mangaId":$id,"name":"Ch. 5 - Fearsome Womb","chapterNumber":5.0,"scanlator":"TCB","uploadDate":1765920000000,"fetchedAt":1765920100,"pageCount":2,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                                {"id":104,"mangaId":$id,"name":"Ch. 4 - Steel Beam Girl","chapterNumber":4.0,"scanlator":"TCB","uploadDate":1765830000000,"fetchedAt":1765830100,"pageCount":2,"isRead":false,"isBookmarked":true,"lastPageRead":0,"lastReadAt":0,"isDownloaded":true},
+                                {"id":103,"mangaId":$id,"name":"Ch. 3 - For Myself","chapterNumber":3.0,"scanlator":"TCB","uploadDate":1765740000000,"fetchedAt":1765740100,"pageCount":2,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":1765900000,"isDownloaded":false},
+                                {"id":102,"mangaId":$id,"name":"Ch. 2 - Secret Execution","chapterNumber":2.0,"scanlator":"TCB","uploadDate":1765650000000,"fetchedAt":1765650100,"pageCount":2,"isRead":true,"isBookmarked":false,"lastPageRead":1,"lastReadAt":1765895000,"isDownloaded":false},
+                                {"id":101,"mangaId":$id,"name":"Ch. 1 - Ryomen Sukuna","chapterNumber":1.0,"scanlator":"TCB","uploadDate":1765560000000,"fetchedAt":1765560100,"pageCount":2,"isRead":true,"isBookmarked":false,"lastPageRead":1,"lastReadAt":1765890000,"isDownloaded":false}
                             ]}}}""",
                         )
                     }
@@ -129,11 +163,11 @@ class SuwayomiUiVerificationTest {
                     )
                     query.contains("GetChapters") -> jsonResponse(
                         """{"data":{"chapters":{"nodes":[
-                            {"id":105,"mangaId":1,"name":"Ch. 5 - Fearsome Womb","chapterNumber":5.0,"scanlator":"TCB","uploadDate":1765920000000,"fetchedAt":1765920100,"pageCount":19,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
-                            {"id":104,"mangaId":1,"name":"Ch. 4 - Steel Beam Girl","chapterNumber":4.0,"scanlator":"TCB","uploadDate":1765830000000,"fetchedAt":1765830100,"pageCount":18,"isRead":false,"isBookmarked":true,"lastPageRead":0,"lastReadAt":0,"isDownloaded":true},
-                            {"id":103,"mangaId":1,"name":"Ch. 3 - For Myself","chapterNumber":3.0,"scanlator":"TCB","uploadDate":1765740000000,"fetchedAt":1765740100,"pageCount":20,"isRead":false,"isBookmarked":false,"lastPageRead":4,"lastReadAt":1765900000,"isDownloaded":false},
-                            {"id":102,"mangaId":1,"name":"Ch. 2 - Secret Execution","chapterNumber":2.0,"scanlator":"TCB","uploadDate":1765650000000,"fetchedAt":1765650100,"pageCount":21,"isRead":true,"isBookmarked":false,"lastPageRead":20,"lastReadAt":1765895000,"isDownloaded":false},
-                            {"id":101,"mangaId":1,"name":"Ch. 1 - Ryomen Sukuna","chapterNumber":1.0,"scanlator":"TCB","uploadDate":1765560000000,"fetchedAt":1765560100,"pageCount":54,"isRead":true,"isBookmarked":false,"lastPageRead":53,"lastReadAt":1765890000,"isDownloaded":false}
+                            {"id":105,"mangaId":1,"name":"Ch. 5 - Fearsome Womb","chapterNumber":5.0,"scanlator":"TCB","uploadDate":1765920000000,"fetchedAt":1765920100,"pageCount":2,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                            {"id":104,"mangaId":1,"name":"Ch. 4 - Steel Beam Girl","chapterNumber":4.0,"scanlator":"TCB","uploadDate":1765830000000,"fetchedAt":1765830100,"pageCount":2,"isRead":false,"isBookmarked":true,"lastPageRead":0,"lastReadAt":0,"isDownloaded":true},
+                            {"id":103,"mangaId":1,"name":"Ch. 3 - For Myself","chapterNumber":3.0,"scanlator":"TCB","uploadDate":1765740000000,"fetchedAt":1765740100,"pageCount":2,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":1765900000,"isDownloaded":false},
+                            {"id":102,"mangaId":1,"name":"Ch. 2 - Secret Execution","chapterNumber":2.0,"scanlator":"TCB","uploadDate":1765650000000,"fetchedAt":1765650100,"pageCount":2,"isRead":true,"isBookmarked":false,"lastPageRead":1,"lastReadAt":1765895000,"isDownloaded":false},
+                            {"id":101,"mangaId":1,"name":"Ch. 1 - Ryomen Sukuna","chapterNumber":1.0,"scanlator":"TCB","uploadDate":1765560000000,"fetchedAt":1765560100,"pageCount":2,"isRead":true,"isBookmarked":false,"lastPageRead":1,"lastReadAt":1765890000,"isDownloaded":false}
                         ]}}}""",
                     )
                     query.contains("GetSources") -> jsonResponse(
@@ -164,7 +198,7 @@ class SuwayomiUiVerificationTest {
         }
         server.start()
         try {
-            // Seed a local book + Book & Manga reading sessions so Books mode and Reading Stats are populated
+            // Seed a local book + Book & Manga reading sessions + 1 local downloaded manga chapter
             withContext(Dispatchers.IO) {
                 val now = System.currentTimeMillis()
                 val today = localDayKey(now)
@@ -193,7 +227,7 @@ class SuwayomiUiVerificationTest {
                     ReadingSessionEntity(bookId = "manga:s:1", bookTitle = "Jujutsu Kaisen", startedAt = now - 600_000L, endedAt = now - 300_000L, durationMs = 300_000L, pagesRead = 19, startPage = 0, endPage = 18, dayKey = today),
                 )
 
-                app.mangaRepository.connect(
+                val conn = app.mangaRepository.connect(
                     routes = listOf(RouteDraft(server.url("/").toString().trimEnd('/'), allowHttp = true)),
                     authMode = SuwayomiAuthMode.NONE,
                     username = "",
@@ -202,6 +236,23 @@ class SuwayomiUiVerificationTest {
                     name = "Test Suwayomi",
                 )
                 app.mangaRepository.synchronizeLibrary(awaitCovers = true)
+                val jjkId = mangaSeriesId(conn.id, 1)
+                app.mangaRepository.refreshSeriesDetail(jjkId, refreshOnline = true)
+                // Seed one locally downloaded chapter so the Downloaded tab shows a real cover grid entry
+                val ch104Id = mangaChapterId(conn.id, 104)
+                val ch104Dir = app.mangaRepository.chapterDirectory(jjkId, 104).apply { mkdirs() }
+                File(ch104Dir, "0000.img").writeBytes(cover2)
+                File(ch104Dir, "0001.img").writeBytes(cover2)
+                File(ch104Dir, ".complete").writeText("ok")
+                app.database.manga().updateChapterDownload(ch104Id, MangaChapterEntity.READY, ch104Dir.path, (cover2.size * 2).toLong())
+                app.database.manga().updateSeriesCounts(
+                    seriesId = jjkId,
+                    unreadCount = 3,
+                    downloadedCount = 1,
+                    totalChapters = 5,
+                    lastReadAt = 1765900000_000L,
+                    latestChapterAt = 1765920000_000L,
+                )
                 app.preferences.mangaSelectedCategoryId(null)
                 app.preferences.appMode(AppMode.BOOKS)
             }
@@ -228,12 +279,22 @@ class SuwayomiUiVerificationTest {
             assertTrue("Mode icon should sit inline alongside Settings icon", abs(booksSwitchRect.top - booksSettingsRect.top) <= 6)
             capture("01_books_home")
 
-            // 2. Switch to Manga mode: verify zero-jitter alignment of header, settings button & search bar!
-            toMangaBtn.click()
+            // Verify Books Settings removed redundant "Switch to Manga mode" & "Manage downloads"
+            booksSettings.click()
+            assertNotNull("Books Settings sheet should open", device.wait(Until.findObject(By.text("Settings")), 5_000))
+            assertNull("Switch to Manga mode must be removed from Books Settings", device.findObject(By.text("Switch to Manga mode")))
+            assertNull("Manage downloads must be removed from Books Settings", device.findObject(By.text("Manage downloads")))
+            capture("01b_books_settings")
+            device.pressBack()
+            SystemClock.sleep(400)
+
+            // 2. Switch to Manga mode: verify zero-jitter alignment, no Manage shelves button on home, circular/pill unread badges
+            device.wait(Until.findObject(By.desc("Switch to Manga mode")), 10_000).click()
             val toBooksBtn = device.wait(Until.findObject(By.desc("Switch to Books mode")), 15_000)
             assertNotNull("Top-right icon-only Books switch button should exist in Manga mode", toBooksBtn)
             assertNull("Top-left DANDELION READER title must be removed in Manga mode", device.findObject(By.text("DANDELION READER")))
             assertNull("Top-right Sync Suwayomi library icon must be removed", device.findObject(By.desc("Sync Suwayomi library")))
+            assertNull("Manage shelves button must be removed from home screen", device.findObject(By.desc("Manage shelves")))
             val mangaSearch = device.wait(Until.findObject(By.desc("Search title, author, genre…")), 10_000)
             assertNotNull("Manga search field should exist", mangaSearch)
             val mangaSettings = device.wait(Until.findObject(By.desc("Manga settings")), 10_000)
@@ -261,14 +322,14 @@ class SuwayomiUiVerificationTest {
             assertNotNull("Manwha shelf should show Omniscient Reader", device.wait(Until.findObject(By.text("Omniscient Reader")), 5_000))
             toBooksBtn.click()
             device.wait(Until.findObject(By.desc("Switch to Manga mode")), 10_000).click()
-            val manwhaAfterSwitch = device.wait(Until.findObject(By.text("Manwha")), 10_000)
-            assertNotNull("Manwha shelf must remain visible", manwhaAfterSwitch)
+            assertNotNull("Manwha shelf must remain visible", device.wait(Until.findObject(By.text("Manwha")), 10_000))
             assertNotNull("Last opened shelf (Manwha) must be remembered", device.wait(Until.findObject(By.text("Omniscient Reader")), 5_000))
-            // Return to All shelf for subsequent series detail checks
             device.findObject(By.text("All")).click()
             SystemClock.sleep(400)
 
-            // 3. Manga Settings: verify "Switch to Books mode", "Manage extensions", and "Sync library now" are GONE; unified reader picker & notifications ARE present
+            // 3. Manga Settings: verify clean controls, Reading Statistics, and Remove all downloads (device + server)
+            val w = device.displayWidth
+            val h = device.displayHeight
             device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
             assertNotNull("New chapter notifications toggle must be visible", device.wait(Until.findObject(By.text("New chapter notifications")), 5_000))
             assertNotNull("Double Page option in unified picker must be visible", device.findObject(By.text("Double Page")))
@@ -278,7 +339,7 @@ class SuwayomiUiVerificationTest {
             capture("03_manga_settings")
 
             // 4. Reading Statistics sheet: verify ZERO vertical jump when toggling Manga -> Books!
-            device.findObject(By.text("Reading statistics & history")).click()
+            device.wait(Until.findObject(By.text("Reading statistics & history")), 5_000).click()
             val statsHeading = device.wait(Until.findObject(By.text("Reading history")), 5_000)
             assertNotNull("Reading history sheet should open", statsHeading)
             val booksChip = device.wait(Until.findObject(By.text("Books")), 5_000)
@@ -302,13 +363,77 @@ class SuwayomiUiVerificationTest {
             device.pressBack()
             SystemClock.sleep(500)
 
-            // 5. Open Jujutsu Kaisen entry detail -> verify chapters load without error, open Download sheet & Migrate screen!
+            // 4a. Reopen Manga Settings and scroll down to verify "Remove all downloads" sheet (device + server)
+            device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
+            assertNotNull("Manga settings should reopen", device.wait(Until.findObject(By.text("New chapter notifications")), 5_000))
+            device.swipe(w / 2, (h * 0.8f).toInt(), w / 2, (h * 0.35f).toInt(), 12)
+            SystemClock.sleep(400)
+            val removeAllRow = device.wait(Until.findObject(By.text("Remove all downloads")), 5_000)
+            assertNotNull("Remove all downloads option must exist in Manga settings", removeAllRow)
+            removeAllRow.click()
+            assertNotNull("Clear device downloads option must appear", device.wait(Until.findObject(By.text("Clear device downloads")), 5_000))
+            assertNotNull("Clear server downloads option must appear", device.findObject(By.text("Clear server downloads")))
+            capture("03b_manga_remove_downloads")
+            device.pressBack()
+            SystemClock.sleep(300)
+            device.pressBack()
+            SystemClock.sleep(400)
+
+            // 4b. Downloaded tab: verify Book-mode-matching cover grid & "On this device" layout
+            device.wait(Until.findObject(By.text("Downloaded")), 5_000).click()
+            assertNotNull("Downloaded tab should show 'On this device' header", device.wait(Until.findObject(By.text("On this device")), 5_000))
+            assertNotNull("Downloaded series cover should render in grid", device.wait(Until.findObject(By.text("Jujutsu Kaisen")), 5_000))
+            capture("06b_manga_downloaded")
+            device.wait(Until.findObject(By.text("Library")), 5_000).click()
+            assertNotNull("Library tab should settle", device.wait(Until.findObject(By.text("Continue reading")), 5_000))
+            SystemClock.sleep(400)
+
+            // 5. Open Jujutsu Kaisen entry detail -> verify refined pills, bottom-right Resume FAB & swipe-right mark read!
             val jjk = device.wait(Until.findObject(By.text("Jujutsu Kaisen")), 10_000)
             assertNotNull("Jujutsu Kaisen entry should be visible", jjk)
-            jjk.click()
+            val jjkBounds = jjk.visibleBounds
+            device.click(jjkBounds.centerX(), jjkBounds.centerY())
             assertNotNull("Chapters should load on entry detail", device.wait(Until.findObject(By.text("5 chapters")), 10_000))
             assertNull("Must not show validation error on detail", device.findObject(By.textContains("Validation error")))
+            assertNotNull("Refined In library pill should exist", device.findObject(By.text("In library")))
+            val resumeFab = device.wait(Until.findObject(By.text("Resume")), 5_000)
+            assertNotNull("Minimalist bottom-right Resume button should exist", resumeFab)
+            assertTrue("Resume button must sit in lower half of screen", resumeFab.visibleBounds.top > h / 2)
+            assertTrue("Resume button must sit on right side of screen", resumeFab.visibleBounds.left > w / 2)
             capture("07_series_detail")
+
+            // Test swipe right on unread Ch. 5 to mark it as read and verify row snaps back cleanly
+            val ch5 = device.wait(Until.findObject(By.text("Ch. 5 - Fearsome Womb")), 5_000)
+            assertNotNull("Ch. 5 row should be visible", ch5)
+            val ch5Rect = ch5.visibleBounds
+            device.swipe((w * 0.15f).toInt(), ch5Rect.centerY(), (w * 0.75f).toInt(), ch5Rect.centerY(), 15)
+            SystemClock.sleep(800)
+            assertTrue("Swiping right on Ch. 5 should mark it as read", 105 in markedReadChapterIds)
+            val ch5After = device.wait(Until.findObject(By.text("Ch. 5 - Fearsome Womb")), 5_000)
+            assertNotNull("Ch. 5 row must snap back into place after swipe-to-read", ch5After)
+            assertTrue("Ch. 5 row must return to original X position", abs(ch5After.visibleBounds.left - ch5Rect.left) <= 12)
+            capture("07b_after_swipe_read")
+
+            // Launch seamless reader via bottom-right Resume FAB (starts at Ch. 3 page 1 in Paged RTL!)
+            resumeFab.click()
+            SystemClock.sleep(1500)
+            // In Paged RTL: tapping left edge advances forward: Ch. 3 p1 -> Ch. 3 p2 -> Next · Ch. 4 divider!
+            device.click((w * 0.12f).toInt(), h / 2)
+            SystemClock.sleep(700)
+            device.click((w * 0.12f).toInt(), h / 2)
+            assertNotNull(
+                "Minimalist Next chapter transition should appear seamlessly after last page",
+                device.wait(Until.findObject(By.text("Next · Ch. 4")), 6_000),
+            )
+            capture("07c_reader_transition_next")
+            // Advance one more page with NO button press -> directly into Ch. 4!
+            device.click((w * 0.12f).toInt(), h / 2)
+            SystemClock.sleep(700)
+            // Tap center to verify HUD updated to Ch. 4 seamlessly
+            device.click(w / 2, h / 2)
+            assertNotNull("Reader HUD should seamlessly advance to Ch. 4", device.wait(Until.findObject(By.textContains("Ch. 4")), 5_000))
+            device.pressBack()
+            SystemClock.sleep(500)
 
             // Open Download sheet
             val dlBtn = device.wait(Until.findObject(By.desc("Download chapters")), 5_000)
@@ -342,8 +467,12 @@ class SuwayomiUiVerificationTest {
             device.pressBack()
             SystemClock.sleep(400)
 
-            // 6. Browse tab -> Extensions (including lang="all" MULTI!) & Migrate sections
+            // 6. Browse tab -> Sources (integrated inline Global search) + Extensions (lang="all" MULTI!) + Migrate
             device.wait(Until.findObject(By.text("Browse")), 5_000).click()
+            assertNotNull("Inline Global search button should be integrated in search bar", device.wait(Until.findObject(By.text("Global")), 5_000))
+            assertNull("Separate bulky 'Search across all sources' button must be removed", device.findObject(By.text("Search across all sources")))
+            capture("10b_browse_sources")
+
             val extTab = device.wait(Until.findObject(By.text("Extensions")), 5_000)
             assertNotNull("Extensions tab should appear in Browse", extTab)
             extTab.click()

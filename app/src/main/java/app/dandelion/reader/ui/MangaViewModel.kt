@@ -17,7 +17,7 @@ enum class MangaDestination(val label: String) {
     LIBRARY("Library"),
     UPDATES("Updates"),
     BROWSE("Browse"),
-    DOWNLOADS("Downloads"),
+    DOWNLOADS("Downloaded"),
 }
 
 enum class BrowseSection(val label: String) {
@@ -189,6 +189,10 @@ class MangaViewModel(
     val downloads: StateFlow<List<MangaChapterWithSeries>> = connection.flatMapLatest { conn ->
         if (conn == null) flowOf(emptyList()) else repository.dao.observeDownloadedAndQueuedChapters(conn.id)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val serverDownloadedCount: StateFlow<Int> = connection.flatMapLatest { conn ->
+        if (conn == null) flowOf(0) else repository.dao.observeServerDownloadedCount(conn.id)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val allLibrarySeries: StateFlow<List<MangaSeriesEntity>> = seriesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1052,6 +1056,30 @@ class MangaViewModel(
         viewModelScope.launch {
             repository.deleteSeriesDownloads(seriesId)
             message.value = "Removed downloaded chapters"
+        }
+    }
+
+    fun deleteAllLocalDownloads() {
+        viewModelScope.launch {
+            try {
+                val removed = repository.deleteAllLocalDownloads()
+                message.value = if (removed > 0) "Removed $removed local chapter${if (removed == 1) "" else "s"}" else "No local downloads to remove"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun deleteAllServerDownloads() {
+        viewModelScope.launch {
+            try {
+                val removed = repository.deleteAllServerDownloads()
+                message.value = if (removed > 0) "Removed $removed chapter${if (removed == 1) "" else "s"} from Suwayomi server" else "No downloads on Suwayomi server"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
         }
     }
 

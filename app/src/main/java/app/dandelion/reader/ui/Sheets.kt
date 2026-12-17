@@ -185,7 +185,6 @@ fun SettingsSheet(
     history: ReadingHistorySummary = ReadingHistorySummary(),
     onOpenStats: () -> Unit = {},
     onOpenLocalPdf: () -> Unit = {},
-    onSwitchToManga: (() -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
@@ -288,17 +287,9 @@ fun SettingsSheet(
             }
 
             ActionRow("Open local PDF", Symbols.File, "Import a PDF from this device") { onOpenLocalPdf() }
-            if (onSwitchToManga != null) {
-                ActionRow("Switch to Manga mode", Symbols.Manga, "Suwayomi-Server manga, manhwa & manhua") { dismiss(); onSwitchToManga() }
-            }
-
-            val storageSummary = if (stats.downloadedCount > 0) {
-                val noun = if (stats.downloadedCount == 1) "book" else "books"
-                "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}"
-            } else "No local downloads"
-            ActionRow("Manage downloads", Symbols.Download, storageSummary) { vm.destination(Destination.DOWNLOADED); dismiss() }
             if (stats.downloadedCount > 0 && connection != null) {
-                ActionRow("Remove all downloads", Symbols.Delete, "Keeps your reading progress") { confirmRemoveAll = true }
+                val noun = if (stats.downloadedCount == 1) "book" else "books"
+                ActionRow("Remove all downloads", Symbols.Delete, "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}") { confirmRemoveAll = true }
             }
 
             SectionLabel("About")

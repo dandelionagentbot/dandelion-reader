@@ -969,7 +969,7 @@ class MangaRepository(
     }
 
     suspend fun cancelChapterDownload(chapterId: String) = withContext(Dispatchers.IO) {
-        work.cancelUniqueWork(chapterWorkName(chapterId)).result.awaitFuture()
+        runCatching { work.cancelUniqueWork(chapterWorkName(chapterId)).result.awaitFuture() }
         downloadMutation.withLock {
             downloadOwners.remove(chapterId)
             clearDownloadProgress(chapterId)
@@ -988,7 +988,7 @@ class MangaRepository(
     }
 
     suspend fun cancelAllActiveDownloads() = withContext(Dispatchers.IO) {
-        work.cancelAllWorkByTag(WORK_TAG).result.awaitFuture()
+        runCatching { work.cancelAllWorkByTag(WORK_TAG).result.awaitFuture() }
         val active = dao.allLocalChapters().filter { it.isDownloadActive }
         for (ch in active) {
             cancelChapterDownload(ch.id)
@@ -1012,6 +1012,40 @@ class MangaRepository(
         }
         File(chaptersDirectory, stableHash(seriesId).take(16)).deleteRecursively()
         recomputeSeriesCounts(seriesId)
+    }
+
+    suspend fun deleteAllLocalDownloads(): Int = withContext(Dispatchers.IO) {
+        val connection = store.connection.value
+        val seriesIds = if (connection != null) {
+            dao.allSeriesForServer(connection.id).map { it.id }.toSet()
+        } else {
+            emptySet()
+        }
+        cancelAllActiveDownloads()
+        val localChapters = dao.allLocalChapters().filter { seriesIds.isEmpty() || it.seriesId in seriesIds }
+        val touchedSeries = HashSet<String>()
+        for (ch in localChapters) {
+            deleteChapterDownload(ch.id)
+            touchedSeries += ch.seriesId
+        }
+        for (sid in touchedSeries) {
+            File(chaptersDirectory, stableHash(sid).take(16)).deleteRecursively()
+            recomputeSeriesCounts(sid)
+        }
+        localChapters.size
+    }
+
+    suspend fun deleteAllServerDownloads(): Int = withContext(Dispatchers.IO) {
+        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
+        val ids = withFailover(connection) { _, client ->
+            val remoteIds = client.fetchAllServerDownloadedChapterIds()
+            remoteIds.chunked(200).forEach { chunk ->
+                client.deleteServerDownloads(chunk)
+            }
+            remoteIds
+        }
+        dao.clearAllServerDownloadedForServer(connection.id)
+        ids.size
     }
 
     internal suspend fun beginChapterDownload(chapterId: String, owner: String) = downloadMutation.withLock {

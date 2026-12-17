@@ -186,6 +186,16 @@ interface MangaDao {
     @Query("UPDATE manga_chapters SET serverDownloaded = :downloaded WHERE id IN (:chapterIds)")
     suspend fun updateChaptersServerDownloaded(chapterIds: List<String>, downloaded: Boolean)
 
+    @Query("UPDATE manga_chapters SET serverDownloaded = 0 WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
+    suspend fun clearAllServerDownloadedForServer(serverId: String)
+
+    @Query(
+        "SELECT COUNT(*) FROM manga_chapters c " +
+            "INNER JOIN manga_series s ON s.id = c.seriesId " +
+            "WHERE s.serverId = :serverId AND c.serverDownloaded = 1",
+    )
+    fun observeServerDownloadedCount(serverId: String): Flow<Int>
+
     @Query(
         "SELECT c.id FROM manga_chapters c " +
             "INNER JOIN manga_series s ON s.id = c.seriesId " +
