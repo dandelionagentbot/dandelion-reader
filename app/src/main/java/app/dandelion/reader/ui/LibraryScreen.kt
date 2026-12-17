@@ -166,18 +166,15 @@ fun LibraryScreen(
                                 title = destination.label,
                                 activeMode = AppMode.BOOKS,
                                 onSwitchMode = onSwitchMode,
-                                trailingActions = {
-                                    if (connection != null) {
-                                        IconButton(vm.repository::refresh, enabled = !status.active) {
-                                            if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                            else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
-                                        }
-                                    } else {
+                                leadingActions = if (connection == null) {
+                                    {
                                         IconButton(onOpenLocalPdf, enabled = !importingLocal) {
                                             if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                                             else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
                                         }
                                     }
+                                } else null,
+                                trailingActions = {
                                     IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
                                 },
                             )

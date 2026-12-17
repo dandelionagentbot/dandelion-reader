@@ -283,11 +283,10 @@ fun filterAndSortMangaLibrary(
             .thenBy { normalizeSearch(it.series.title) }
     }
 
-    return if (filter.sort == MangaSort.ALPHABETICAL) {
-        if (filter.ascending) filtered.sortedWith(comparator) else filtered.sortedWith(comparator.reversed())
-    } else {
-        if (filter.ascending) filtered.sortedWith(comparator) else filtered.sortedWith(comparator.reversed())
-    }
+    val orderedBase = if (filter.ascending) comparator else comparator.reversed()
+    val withFullyReadAtBottom = compareBy<MangaSeriesWithCategories> { it.series.unreadCount <= 0 }
+        .then(orderedBase)
+    return filtered.sortedWith(withFullyReadAtBottom)
 }
 
 fun formatChapterNumber(chapterNumber: Float): String {
