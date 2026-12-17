@@ -80,9 +80,12 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     private val pendingOpen = saved.getStateFlow<String?>("pendingOpen", null)
     val editingConnection = saved.getStateFlow("editingConnection", false)
     val addingServer = saved.getStateFlow("addingServer", false)
-    private val query = combine(saved.getStateFlow("destination", Destination.LIBRARY.name), saved.getStateFlow("query", ""),
+    val destination: StateFlow<Destination> = saved.getStateFlow("destination", Destination.LIBRARY.name)
+        .map { runCatching { Destination.valueOf(it) }.getOrDefault(Destination.LIBRARY) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Destination.LIBRARY)
+    private val query = combine(destination, saved.getStateFlow("query", ""),
         saved.getStateFlow("filterKind", ""), saved.getStateFlow("filter", "")) { tab, text, kind, filter ->
-        LibraryQuery(runCatching { Destination.valueOf(tab) }.getOrDefault(Destination.LIBRARY), text, kind, filter)
+        LibraryQuery(tab, text, kind, filter)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryQuery())
     private val books = connection.flatMapLatest { current ->
         if (current == null) repository.dao.observeLocalBooks() else repository.dao.observeBooks(current.libraryKey)

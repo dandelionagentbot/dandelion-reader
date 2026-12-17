@@ -94,6 +94,24 @@ class HomeNavigationAndSheetTest {
                 available = Velocity(0f, 1400f),
             ),
         )
+
+        // If the user dragged the sheet downward via UserInput at the top edge, downward fling
+        // velocity must pass straight through to dismiss even if some inner velocity was consumed.
+        assertEquals(
+            Offset.Zero,
+            guard.onPostScroll(
+                consumed = Offset(0f, 12f),
+                available = Offset(0f, 110f),
+                source = NestedScrollSource.UserInput,
+            ),
+        )
+        assertEquals(
+            Velocity.Zero,
+            guard.onPostFling(
+                consumed = Velocity(0f, 40f),
+                available = Velocity(0f, 800f),
+            ),
+        )
     }
 
     @Test
