@@ -65,6 +65,7 @@ class SuwayomiUiVerificationTest {
 
         val server = MockWebServer()
         val markedReadChapterIds = mutableListOf<Int>()
+        val extraCategories = mutableListOf<Pair<Int, String>>()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -102,14 +103,25 @@ class SuwayomiUiVerificationTest {
                     query.contains("aboutServer") -> jsonResponse(
                         """{"data":{"aboutServer":{"name":"Suwayomi-Server","version":"v2.4.2373","revision":"r2373","buildType":"Stable"}}}""",
                     )
-                    query.contains("GetCategories") -> jsonResponse(
-                        """{"data":{"categories":{"nodes":[
+                    query.contains("GetCategories") -> {
+                        val extras = extraCategories.joinToString("") { (id, name) ->
+                            """,{"id":$id,"name":"$name","order":$id,"default":false,"mangas":{"totalCount":0}}"""
+                        }
+                        jsonResponse(
+                            """{"data":{"categories":{"nodes":[
                             {"id":0,"name":"Default","order":0,"default":true,"mangas":{"totalCount":0}},
                             {"id":1,"name":"Manga","order":1,"default":false,"mangas":{"totalCount":2}},
                             {"id":2,"name":"Manwha","order":2,"default":false,"mangas":{"totalCount":1}},
-                            {"id":3,"name":"Manhua","order":3,"default":false,"mangas":{"totalCount":1}}
+                            {"id":3,"name":"Manhua","order":3,"default":false,"mangas":{"totalCount":1}}$extras
                         ]}}}""",
-                    )
+                        )
+                    }
+                    query.contains("CreateCategory") -> {
+                        val name = vars.optJSONObject("input")?.optString("name").orEmpty().ifBlank { "New Shelf" }
+                        val newId = 10 + extraCategories.size
+                        extraCategories += newId to name
+                        jsonResponse("""{"data":{"createCategory":{"category":{"id":$newId,"name":"$name","order":$newId,"default":false,"mangas":{"totalCount":0}}}}}""")
+                    }
                     query.contains("GetLibraryMangas") -> jsonResponse(
                         """{"data":{"mangas":{"pageInfo":{"hasNextPage":false},"nodes":[
                             {"id":1,"title":"Jujutsu Kaisen","author":"Gege Akutami","artist":"Gege Akutami","description":"Curse battles in modern Tokyo.","status":"COMPLETED","genre":["Action","Supernatural"],"sourceId":"101","source":{"id":"101","displayName":"MangaK (EN)","lang":"en"},"thumbnailUrl":"/api/v1/manga/1/thumbnail","inLibrary":true,"unreadCount":3,"downloadCount":1,"lastReadChapter":{"lastReadAt":1765900000},"latestUploadedChapter":{"uploadDate":1765920000000},"chapters":{"totalCount":5},"categories":{"nodes":[{"id":1}]}},
@@ -480,9 +492,38 @@ class SuwayomiUiVerificationTest {
             assertNotNull("MULTI language chip should render for lang=all", device.findObject(By.text("MULTI")))
             assertNotNull("Update all button should show", device.findObject(By.text("Update all")))
             assertNotNull("Available in server repo should show", device.findObject(By.textContains("Available in server repo")))
+            assertNull("Install button must be an icon, not a text pill", device.findObject(By.text("Install")))
+            assertNull("Uninstall button must be an icon, not a text pill", device.findObject(By.text("Uninstall")))
+            assertNotNull("Update icon button should exist", device.findObject(By.desc("Update MangaDex Multi")))
+            assertNotNull("Uninstall icon button should exist", device.findObject(By.desc("Uninstall MangaK")))
+            assertNotNull("Install icon button should exist", device.findObject(By.desc("Install Bato.to")))
             capture("11_browse_extensions")
 
-            device.findObject(By.text("Migrate")).click()
+            // 7. Manage shelves -> New shelf creation
+            device.wait(Until.findObject(By.text("Library")), 5_000).click()
+            SystemClock.sleep(900)
+            device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
+            assertNotNull("Manga settings should open", device.wait(Until.findObject(By.text("Manga settings")), 5_000))
+            SystemClock.sleep(500)
+            device.swipe(device.displayWidth / 2, (device.displayHeight * 0.78).toInt(), device.displayWidth / 2, (device.displayHeight * 0.35).toInt(), 18)
+            SystemClock.sleep(400)
+            val manageShelves = device.wait(Until.findObject(By.text("Manage shelves")), 5_000)
+            assertNotNull("Manage shelves action should appear", manageShelves)
+            manageShelves.click()
+            assertNotNull("Shelves sheet should open", device.wait(Until.findObject(By.text("New shelf")), 5_000))
+            capture("13_manage_shelves")
+            device.findObject(By.text("New shelf")).click()
+            val inputField = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5_000)
+            assertNotNull("Shelf name input should appear", inputField)
+            inputField.text = "Favorites"
+            device.wait(Until.findObject(By.text("Create")), 5_000).click()
+            assertNotNull("Created shelf 'Favorites' should appear in list", device.wait(Until.findObject(By.text("Favorites")), 8_000))
+            capture("14_manage_shelves_created")
+            device.pressBack()
+            SystemClock.sleep(400)
+
+            device.wait(Until.findObject(By.text("Browse")), 5_000).click()
+            device.wait(Until.findObject(By.text("Migrate")), 5_000).click()
             assertNotNull("Migrate provider group should show", device.wait(Until.findObject(By.text("MangaK (EN)")), 5_000))
             capture("12_browse_migrate")
         } finally {

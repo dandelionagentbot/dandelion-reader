@@ -477,6 +477,38 @@ class MangaViewModel(
     fun setGridColumns(columns: Int) { viewModelScope.launch { app.preferences.mangaGridColumns(columns) } }
     fun setSort(sort: MangaSort, ascending: Boolean) { viewModelScope.launch { app.preferences.mangaSort(sort, ascending) } }
     fun setShowAllShelf(show: Boolean) { viewModelScope.launch { app.preferences.mangaShowAllShelf(show) } }
+    val creatingCategory = MutableStateFlow(false)
+    val createCategoryError = MutableStateFlow<String?>(null)
+
+    fun clearCreateCategoryError() { createCategoryError.value = null }
+
+    fun createCategory(name: String, onCreated: () -> Unit = {}) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) {
+            createCategoryError.value = "Enter a shelf name"
+            return
+        }
+        if (libraryUi.value.allCategories.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            createCategoryError.value = "A shelf with that name already exists"
+            return
+        }
+        if (creatingCategory.value) return
+        viewModelScope.launch {
+            creatingCategory.value = true
+            createCategoryError.value = null
+            try {
+                val created = repository.createCategory(trimmed)
+                message.value = "Created shelf \"${created.name}\""
+                onCreated()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                createCategoryError.value = LibraryRepository.userMessage(e)
+            } finally {
+                creatingCategory.value = false
+            }
+        }
+    }
+
     fun setCategoryHidden(categoryId: Int, hidden: Boolean) { viewModelScope.launch { repository.setCategoryHidden(categoryId, hidden) } }
     fun setAppTheme(theme: AppTheme) { viewModelScope.launch { app.preferences.appTheme(theme) } }
     fun setIncognito(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaIncognito(enabled) } }

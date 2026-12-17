@@ -183,6 +183,25 @@ class SuwayomiClient(
         return parseCategories(nodes)
     }
 
+    suspend fun createCategory(name: String): RemoteMangaCategory {
+        val trimmed = name.trim()
+        require(trimmed.isNotBlank()) { "Shelf name cannot be empty." }
+        val input = JSONObject().put("name", trimmed)
+        val data = executeGraphQL(CREATE_CATEGORY_MUTATION, JSONObject().put("input", input))
+        val node = data.optJSONObject("createCategory")?.optJSONObject("category")
+        if (node != null) {
+            return RemoteMangaCategory(
+                id = node.optInt("id"),
+                name = node.optString("name", trimmed).ifBlank { trimmed },
+                order = node.optInt("order", 0),
+                isDefault = node.optBoolean("default", false),
+                totalCount = node.optJSONObject("mangas")?.optInt("totalCount", 0) ?: 0,
+            )
+        }
+        return fetchCategories().firstOrNull { it.name.equals(trimmed, ignoreCase = true) }
+            ?: throw CatalogException("Suwayomi did not return the created shelf.")
+    }
+
     /**
      * Fetches the full in-library manga catalog using paginated GraphQL queries
      * (handles 100+ to 1,000+ entries cleanly without N+1 requests).
@@ -889,6 +908,22 @@ class SuwayomiClient(
             query GetCategories {
               categories {
                 nodes {
+                  id
+                  name
+                  order
+                  default
+                  mangas {
+                    totalCount
+                  }
+                }
+              }
+            }
+        """
+
+        private const val CREATE_CATEGORY_MUTATION = """
+            mutation CreateCategory(${'$'}input: CreateCategoryInput!) {
+              createCategory(input: ${'$'}input) {
+                category {
                   id
                   name
                   order

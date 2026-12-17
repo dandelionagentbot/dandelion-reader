@@ -1372,8 +1372,7 @@ private fun MangaBrowseTab(
                         ExtensionRow(
                             ext = ext,
                             busy = ext.pkgName in busyPkgs,
-                            actionLabel = "Update",
-                            accentAction = true,
+                            action = ExtensionAction.UPDATE,
                             onAction = { vm.updateExtension(ext) },
                         )
                     }
@@ -1387,8 +1386,7 @@ private fun MangaBrowseTab(
                         ExtensionRow(
                             ext = ext,
                             busy = ext.pkgName in busyPkgs,
-                            actionLabel = "Uninstall",
-                            accentAction = false,
+                            action = ExtensionAction.UNINSTALL,
                             onAction = { vm.uninstallExtension(ext) },
                         )
                     }
@@ -1402,8 +1400,7 @@ private fun MangaBrowseTab(
                         ExtensionRow(
                             ext = ext,
                             busy = ext.pkgName in busyPkgs,
-                            actionLabel = "Install",
-                            accentAction = true,
+                            action = ExtensionAction.INSTALL,
                             onAction = { vm.installExtension(ext) },
                         )
                     }
@@ -1508,12 +1505,13 @@ private fun MangaBrowseTab(
     }
 }
 
+private enum class ExtensionAction { INSTALL, UNINSTALL, UPDATE }
+
 @Composable
 private fun ExtensionRow(
     ext: RemoteMangaExtension,
     busy: Boolean,
-    actionLabel: String,
-    accentAction: Boolean,
+    action: ExtensionAction,
     onAction: () -> Unit,
 ) {
     Row(
@@ -1521,11 +1519,11 @@ private fun ExtensionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Ink.Surface.copy(alpha = .75f))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Symbols.Extensions, null, Modifier.size(19.dp), tint = if (ext.hasUpdate) Ink.Warm else Ink.Accent)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     ext.name,
@@ -1552,34 +1550,17 @@ private fun ExtensionRow(
             }
         }
         if (busy) {
-            CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
-        } else if (accentAction) {
-            Surface(
-                onClick = onAction,
-                color = Ink.Accent.copy(alpha = .16f),
-                shape = RoundedCornerShape(9.dp),
-                border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
-            ) {
-                Text(
-                    actionLabel,
-                    color = Ink.Accent,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                )
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
             }
         } else {
-            Surface(
-                onClick = onAction,
-                color = Ink.Raised,
-                shape = RoundedCornerShape(9.dp),
-                border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
-            ) {
-                Text(
-                    actionLabel,
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                )
+            val (icon, description, tint) = when (action) {
+                ExtensionAction.INSTALL -> Triple(Symbols.Download, "Install ${ext.name}", Ink.Accent)
+                ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, "Uninstall ${ext.name}", Ink.Muted)
+                ExtensionAction.UPDATE -> Triple(Symbols.Refresh, "Update ${ext.name}", Ink.Warm)
+            }
+            IconButton(onClick = onAction) {
+                Icon(icon, description, Modifier.size(20.dp), tint = tint)
             }
         }
     }
