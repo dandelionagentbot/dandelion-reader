@@ -2,6 +2,9 @@ package app.dandelion.reader.ui
 
 import android.app.Application
 import android.net.*
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -83,6 +86,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     val destination: StateFlow<Destination> = saved.getStateFlow("destination", Destination.LIBRARY.name)
         .map { runCatching { Destination.valueOf(it) }.getOrDefault(Destination.LIBRARY) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Destination.LIBRARY)
+    val searchState = TextFieldState(initialText = saved.get<String>("query") ?: "")
     private val query = combine(destination, saved.getStateFlow("query", ""),
         saved.getStateFlow("filterKind", ""), saved.getStateFlow("filter", "")) { tab, text, kind, filter ->
         LibraryQuery(tab, text, kind, filter)
@@ -125,6 +129,13 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     init {
         runCatching { connectivity.registerDefaultNetworkCallback(callback) }
         viewModelScope.launch {
+            snapshotFlow { searchState.text.toString() }
+                .distinctUntilChanged()
+                .collect { text ->
+                    if (saved.get<String>("query") != text) saved["query"] = text
+                }
+        }
+        viewModelScope.launch {
             app.initialized.await()
             hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
             initialized.value = true
@@ -161,7 +172,12 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         }
     }
     fun destination(value: Destination) { saved["destination"] = value.name }
-    fun search(value: String) { saved["query"] = value }
+    fun search(value: String) {
+        if (searchState.text.toString() != value) {
+            searchState.setTextAndPlaceCursorAtEnd(value)
+        }
+        saved["query"] = value
+    }
     fun filter(kind: String = "", value: String = "") {
         saved["filterKind"] = kind; saved["filter"] = value
         if (kind == "status" && (value == "finished" || value == "unread") && query.value.destination == Destination.READING) {

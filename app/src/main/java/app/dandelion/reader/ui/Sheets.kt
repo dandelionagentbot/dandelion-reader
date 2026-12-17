@@ -7,6 +7,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -698,7 +700,8 @@ fun statusFilterLabel(value: String): String = when (value) {
 @Composable
 fun FilterSheet(books: List<LibraryBook>, kind: String, selected: String, onSelect: (String, String) -> Unit, dismiss: () -> Unit) {
     var category by rememberSaveable { mutableStateOf(kind.ifBlank { "author" }) }
-    var query by rememberSaveable { mutableStateOf("") }
+    val queryState = rememberTextFieldState()
+    val query = queryState.text.toString()
     val values = remember(books, category, query) {
         if (category == "status") emptyList()
         else {
@@ -718,12 +721,12 @@ fun FilterSheet(books: List<LibraryBook>, kind: String, selected: String, onSele
         Column(Modifier.padding(horizontal = 24.dp)) {
             Text("Browse your library", style = MaterialTheme.typography.headlineMedium)
             Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(category == "author", { category = "author"; query = "" }, label = { Text("Authors") })
-                FilterChip(category == "tag", { category = "tag"; query = "" }, label = { Text("Tags") })
-                FilterChip(category == "status", { category = "status"; query = "" }, label = { Text("Status") })
+                FilterChip(category == "author", { category = "author"; queryState.clearText() }, label = { Text("Authors") })
+                FilterChip(category == "tag", { category = "tag"; queryState.clearText() }, label = { Text("Tags") })
+                FilterChip(category == "status", { category = "status"; queryState.clearText() }, label = { Text("Status") })
             }
             if (category != "status") {
-                SearchField(query, { query = it }, if (category == "author") "Find an author" else "Find a tag")
+                SearchField(queryState, if (category == "author") "Find an author" else "Find a tag")
             }
             LazyColumn(Modifier.heightIn(max = 380.dp).padding(top = 12.dp)) {
                 item(key = "all", contentType = "choice") { ActionRow("All books", Symbols.All) { onSelect("", ""); dismiss() } }

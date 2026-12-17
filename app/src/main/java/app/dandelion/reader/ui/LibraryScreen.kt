@@ -11,8 +11,10 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -179,7 +181,7 @@ fun LibraryScreen(
                                 },
                             )
                             Spacer(Modifier.height(16.dp))
-                            SearchField(ui.query.text, vm::search, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
+                            SearchField(vm.searchState, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
                         }
                     }
                     if (ui.query.filter.isNotBlank() || !ui.online || status.error != null || status.active && ui.allBooks.isEmpty()) {
@@ -251,18 +253,71 @@ fun LibraryScreen(
 }
 
 @Composable
-fun SearchField(value: String, change: (String) -> Unit, placeholder: String, onFilters: (() -> Unit)? = null, filterActive: Boolean = false) {
+fun SearchField(
+    state: TextFieldState,
+    placeholder: String,
+    onFilters: (() -> Unit)? = null,
+    filterActive: Boolean = false,
+    onSearch: (() -> Unit)? = null,
+    onClear: (() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
     val focus = LocalFocusManager.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(15.dp)).background(Ink.Surface).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(Ink.Surface)
+            .padding(start = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Icon(Symbols.Search, null, Modifier.size(21.dp), tint = Ink.Muted)
         Spacer(Modifier.width(10.dp))
-        BasicTextField(value, change, Modifier.weight(1f).padding(vertical = 15.dp).semantics { contentDescription = placeholder },
-            singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text), cursorBrush = SolidColor(Ink.Accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-            decorationBox = { field -> if (value.isEmpty()) Text(placeholder, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium); field() })
-        if (value.isNotEmpty()) IconButton({ change("") }) { Icon(Symbols.Cancel, "Clear search", Modifier.size(19.dp), tint = Ink.Muted) }
-        if (onFilters != null) IconButton(onFilters) { Icon(Symbols.Filter, "Filter by author or tag", Modifier.size(22.dp), tint = if (filterActive) Ink.Accent else Ink.Muted) }
-        else Spacer(Modifier.width(12.dp))
+        BasicTextField(
+            state = state,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 15.dp)
+                .semantics { contentDescription = placeholder },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
+            cursorBrush = SolidColor(Ink.Accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            onKeyboardAction = {
+                focus.clearFocus()
+                onSearch?.invoke()
+            },
+            decorator = { field ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (state.text.isEmpty()) {
+                        Text(
+                            placeholder,
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    field()
+                }
+            },
+        )
+        if (state.text.isNotEmpty()) {
+            IconButton({
+                state.clearText()
+                onClear?.invoke()
+            }) {
+                Icon(Symbols.Cancel, "Clear search", Modifier.size(19.dp), tint = Ink.Muted)
+            }
+        }
+        when {
+            trailing != null -> trailing()
+            onFilters != null -> IconButton(onFilters) {
+                Icon(Symbols.Filter, "Filter by author or tag", Modifier.size(22.dp), tint = if (filterActive) Ink.Accent else Ink.Muted)
+            }
+            else -> Spacer(Modifier.width(12.dp))
+        }
     }
 }
 

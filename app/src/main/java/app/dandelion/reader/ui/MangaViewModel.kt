@@ -4,6 +4,9 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -119,7 +122,8 @@ class MangaViewModel(
     val browseSection = MutableStateFlow(BrowseSection.SOURCES)
 
     // Library shelf & filter state (selectedCategoryId is persisted in Preferences)
-    private val searchQuery = MutableStateFlow("")
+    val searchState = TextFieldState(initialText = saved.get<String>("mangaSearchQuery") ?: "")
+    private val searchQuery = MutableStateFlow(searchState.text.toString())
     private val unreadOnly = MutableStateFlow(false)
     private val downloadedOnly = MutableStateFlow(false)
     private val bookmarkedOnly = MutableStateFlow(false)
@@ -336,6 +340,14 @@ class MangaViewModel(
     init {
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
         viewModelScope.launch {
+            snapshotFlow { searchState.text.toString() }
+                .distinctUntilChanged()
+                .collect { text ->
+                    if (saved.get<String>("mangaSearchQuery") != text) saved["mangaSearchQuery"] = text
+                    if (searchQuery.value != text) searchQuery.value = text
+                }
+        }
+        viewModelScope.launch {
             app.initialized.await()
             if (app.suwayomiConnections.unreadable) {
                 connectionError.value = "Your saved Suwayomi connection could not be unlocked. Connect again."
@@ -460,7 +472,13 @@ class MangaViewModel(
     fun selectCategory(categoryId: Int?) {
         viewModelScope.launch { app.preferences.mangaSelectedCategoryId(categoryId) }
     }
-    fun search(text: String) { searchQuery.value = text }
+    fun search(text: String) {
+        if (searchState.text.toString() != text) {
+            searchState.setTextAndPlaceCursorAtEnd(text)
+        }
+        saved["mangaSearchQuery"] = text
+        searchQuery.value = text
+    }
     fun setUnreadOnly(value: Boolean) { unreadOnly.value = value }
     fun setDownloadedOnly(value: Boolean) { downloadedOnly.value = value }
     fun setBookmarkedOnly(value: Boolean) { bookmarkedOnly.value = value }

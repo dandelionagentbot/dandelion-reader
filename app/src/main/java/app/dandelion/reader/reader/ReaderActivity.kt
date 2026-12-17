@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -114,7 +116,6 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val pageError by vm.pageError.collectAsStateWithLifecycle()
     val toc by vm.toc.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
-    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
     val searchMatches by vm.searchMatches.collectAsStateWithLifecycle()
     val activeMatchIndex by vm.activeMatchIndex.collectAsStateWithLifecycle()
@@ -289,11 +290,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             Surface(color = Ink.Background.copy(alpha = .95f)) {
                 if (searchOpen) {
                     ReaderSearchBar(
-                        query = searchQuery,
+                        state = vm.searchState,
                         searching = searching,
                         count = searchMatches.size,
                         activeIndex = activeMatchIndex,
-                        onQuery = vm::search,
                         onPrevious = vm::previousMatch,
                         onNext = vm::nextMatch,
                         onClose = { searchOpen = false; vm.clearSearch() },
@@ -588,11 +588,10 @@ private fun PdfReaderSettingsSheet(
 
 @Composable
 private fun ReaderSearchBar(
-    query: String,
+    state: TextFieldState,
     searching: Boolean,
     count: Int,
     activeIndex: Int,
-    onQuery: (String) -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
@@ -606,22 +605,23 @@ private fun ReaderSearchBar(
     ) {
         IconButton(onClose) { Icon(Symbols.Close, "Close search", tint = Ink.Text, modifier = Modifier.size(20.dp)) }
         BasicTextField(
-            value = query,
-            onValueChange = onQuery,
+            state = state,
             modifier = Modifier.weight(1f).focusRequester(focusRequester).padding(vertical = 12.dp).semantics { contentDescription = "Search in document" },
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
             cursorBrush = SolidColor(Ink.Accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-            decorationBox = { inner ->
-                if (query.isEmpty()) Text("Search in document", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                inner()
+            onKeyboardAction = { focusManager.clearFocus() },
+            decorator = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (state.text.isEmpty()) Text("Search in document", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                    inner()
+                }
             },
         )
         if (searching) {
             CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(16.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-        } else if (query.isNotBlank()) {
+        } else if (state.text.isNotBlank()) {
             Text(
                 if (count > 0) "${activeIndex + 1}/$count" else "0",
                 color = Ink.Muted,
