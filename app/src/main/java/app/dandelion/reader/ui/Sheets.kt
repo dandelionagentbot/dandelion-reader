@@ -38,31 +38,76 @@ import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 internal fun sheetScrollGuard(): NestedScrollConnection = object : NestedScrollConnection {
+    private var sheetDraggedDown = false
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (available.y < 0f && source == NestedScrollSource.UserInput) {
+            sheetDraggedDown = false
+        }
+        return Offset.Zero
+    }
+
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset = when {
         // Sheet is already expanded (skipPartiallyExpanded = true): absorb leftover scroll-down
         // (finger-up) delta at the bottom edge so it never leaks into ModalBottomSheet.
-        available.y < 0f -> Offset(0f, available.y)
+        available.y < 0f -> {
+            sheetDraggedDown = false
+            Offset(0f, available.y)
+        }
         // Absorb fling-driven overscroll at the top edge so flinging back up does not drag the sheet.
         source == NestedScrollSource.SideEffect && available.y > 0f -> Offset(0f, available.y)
+        // User is actively pulling the sheet downward at the top edge: record so onPostFling lets it dismiss cleanly.
+        source == NestedScrollSource.UserInput && available.y > 0f -> {
+            sheetDraggedDown = true
+            Offset.Zero
+        }
         else -> Offset.Zero
     }
 
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = when {
-        // Consume leftover upward fling velocity at the bottom of scrollable sheets so Material 3's
-        // ModalBottomSheet does not pass it to sheetState.settle() and spring-bounce the sheet.
-        available.y < 0f -> Velocity(0f, available.y)
-        // Consume leftover downward fling velocity when the inner content scrolled during the fling.
-        available.y > 0f && consumed.y > 0f -> Velocity(0f, available.y)
-        else -> Velocity.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        val draggedSheet = sheetDraggedDown
+        sheetDraggedDown = false
+        return when {
+            // Consume leftover upward fling velocity at the bottom of scrollable sheets so Material 3's
+            // ModalBottomSheet does not pass it to sheetState.settle() and spring-bounce the sheet.
+            available.y < 0f -> Velocity(0f, available.y)
+            // If the user actually dragged the sheet downward, always pass downward velocity through to dismiss.
+            draggedSheet && available.y > 0f -> Velocity.Zero
+            // Otherwise, if inner content consumed downward velocity during a fling back to top, absorb the remainder.
+            available.y > 0f && consumed.y > 0f -> Velocity(0f, available.y)
+            else -> Velocity.Zero
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderSheet(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val maxHeight = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * .84f).toDp() }
+    val density = LocalDensity.current
+    val maxHeight = with(density) { (LocalWindowInfo.current.containerSize.height * .84f).toDp() }
     val scrollGuard = remember { sheetScrollGuard() }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    val positionalThreshold = remember(density) { { with(density) { 32.dp.toPx() } } }
+    val velocityThreshold = remember(density) { { with(density) { 75.dp.toPx() } } }
+    val sheetState = rememberSaveable(
+        density,
+        saver = SheetState.Saver(
+            skipPartiallyExpanded = true,
+            positionalThreshold = positionalThreshold,
+            velocityThreshold = velocityThreshold,
+            confirmValueChange = { true },
+            skipHiddenState = false,
+        ),
+    ) {
+        SheetState(
+            skipPartiallyExpanded = true,
+            positionalThreshold = positionalThreshold,
+            velocityThreshold = velocityThreshold,
+            initialValue = SheetValue.Hidden,
+            confirmValueChange = { true },
+            skipHiddenState = false,
+        )
+    }
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState,
         containerColor = Ink.Surface, contentColor = Ink.Text, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = Ink.Muted.copy(alpha = .5f)) }) {
         Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).nestedScroll(scrollGuard).navigationBarsPadding(), content = content)
@@ -143,10 +188,9 @@ fun SettingsSheet(
     var confirmRemoveAll by remember { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text("Settings", style = MaterialTheme.typography.headlineMedium)
-
-            SectionLabel("Reading")
+        Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            SectionLabel("Reading", topPadding = 16.dp)
             Text("Default reading mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             ModePicker(preferences.mode, vm::mode)
@@ -335,10 +379,8 @@ fun ReadingStatsSheet(
     val todayKey = remember { localDayKey(System.currentTimeMillis()) }
 
     ReaderSheet(dismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text("Reading history", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(16.dp))
-
+        Text("Reading history", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 14.dp))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Row(
                 Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 14.dp, horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -584,7 +626,9 @@ fun ActionRow(label: String, icon: androidx.compose.ui.graphics.vector.ImageVect
     }
 }
 
-@Composable private fun SectionLabel(text: String) { Text(text, Modifier.padding(top = 28.dp, bottom = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium) }
+@Composable private fun SectionLabel(text: String, topPadding: androidx.compose.ui.unit.Dp = 28.dp) {
+    Text(text, Modifier.padding(top = topPadding, bottom = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+}
 fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.getDefault(), "%.2f GB", bytes / (1024.0 * 1024 * 1024))
     bytes >= 1024L * 1024 -> String.format(java.util.Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024))

@@ -1,10 +1,13 @@
 package app.dandelion.reader.ui
 
 import android.animation.ValueAnimator
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -36,6 +39,7 @@ import coil3.request.crossfade
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,39 +55,77 @@ fun LibraryScreen(
     val status by vm.sync.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val importingLocal by vm.importingLocal.collectAsStateWithLifecycle()
+    val destination by vm.destination.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val topProtection = Ink.Background.copy(alpha = .96f)
     val pullState = rememberPullToRefreshState()
     val destinations = Destination.entries
-    val pagerState = rememberPagerState(initialPage = ui.query.destination.ordinal) { destinations.size }
-    val latestDestination by rememberUpdatedState(ui.query.destination)
+    val pagerState = rememberPagerState(initialPage = destination.ordinal) { destinations.size }
+    val latestDestination by rememberUpdatedState(destination)
+    var programmaticTarget by remember { mutableStateOf<Int?>(null) }
 
+    val animateToTab: (Int) -> Unit = { target ->
+        scope.launch {
+            programmaticTarget = target
+            try {
+                if (ValueAnimator.areAnimatorsEnabled()) pagerState.animateScrollToPage(target)
+                else pagerState.scrollToPage(target)
+            } finally {
+                if (programmaticTarget == target) programmaticTarget = null
+            }
+        }
+    }
+
+    // Sync user swipes -> ViewModel synchronously as currentPage changes, without echoing back into pagerState.
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.isScrollInProgress }
+        snapshotFlow { Triple(pagerState.currentPage, pagerState.settledPage, pagerState.isScrollInProgress) }
             .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) {
-                    val destination = destinations[pagerState.settledPage]
-                    if (destination != latestDestination) {
+            .collect { (current, settled, scrolling) ->
+                if (programmaticTarget == null) {
+                    val page = if (scrolling) current else settled
+                    val swiped = destinations[page]
+                    if (swiped != latestDestination) {
                         focusManager.clearFocus()
-                        vm.destination(destination)
+                        vm.destination(swiped)
                     }
                 }
             }
     }
-    LaunchedEffect(ui.query.destination) {
-        val target = ui.query.destination.ordinal
-        if (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f) {
-            if (ValueAnimator.areAnimatorsEnabled()) pagerState.animateScrollToPage(target)
-            else pagerState.scrollToPage(target)
+    // Sync external programmatic destination changes (e.g. Settings -> Manage downloads, filter/server switches) -> Pager.
+    LaunchedEffect(destination) {
+        val target = destination.ordinal
+        if (programmaticTarget != target && !pagerState.isScrollInProgress && pagerState.currentPage != target) {
+            animateToTab(target)
         }
     }
 
+    val pagerFling = PagerDefaults.flingBehavior(
+        state = pagerState,
+        snapPositionalThreshold = 0.22f,
+        snapAnimationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+    )
+
     val continueReading = remember(ui.allBooks) { ui.allBooks.filter { it.progress?.let { p -> p.started && !p.finished } == true }.maxByOrNull { it.progress?.lastRead ?: 0 } }
-    val activeTab = if (pagerState.isScrollInProgress) destinations[pagerState.targetPage] else ui.query.destination
-    Scaffold(containerColor = Ink.Background, bottomBar = { LibraryTabs(activeTab, vm::destination) }) { insets ->
+    val activeTab = destinations[programmaticTarget ?: pagerState.currentPage]
+    Scaffold(
+        containerColor = Ink.Background,
+        bottomBar = {
+            LibraryTabs(activeTab) { chosen ->
+                focusManager.clearFocus()
+                vm.destination(chosen)
+                val target = chosen.ordinal
+                if (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f) {
+                    animateToTab(target)
+                }
+            }
+        },
+    ) { insets ->
         PullToRefreshBox(
             isRefreshing = status.active,
             onRefresh = vm.repository::refresh,
@@ -101,6 +143,8 @@ fun LibraryScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 2,
+                flingBehavior = pagerFling,
                 key = { destinations[it].name },
                 modifier = Modifier.fillMaxSize().consumeWindowInsets(insets),
             ) { page ->
