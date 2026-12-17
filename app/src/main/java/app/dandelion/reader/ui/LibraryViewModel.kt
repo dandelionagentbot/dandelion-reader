@@ -253,11 +253,14 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     }
     fun unread(id: String) { viewModelScope.launch { repository.markUnread(id) } }
     fun restart(item: LibraryBook) { viewModelScope.launch { repository.markUnread(item.book.id); open(item) } }
+    fun appTheme(value: AppTheme) { viewModelScope.launch { app.preferences.appTheme(value) } }
     fun mode(value: ReadingMode) { viewModelScope.launch { app.preferences.mode(value) } }
     fun appMode(value: AppMode) { viewModelScope.launch { app.preferences.appMode(value) } }
     fun pageTheme(value: PageTheme) { viewModelScope.launch { app.preferences.pageTheme(value) } }
     fun keepAwake(value: Boolean) { viewModelScope.launch { app.preferences.keepAwake(value) } }
     fun cropMargins(value: Boolean) { viewModelScope.launch { app.preferences.cropMargins(value) } }
+    fun pdfTapZones(value: Boolean) { viewModelScope.launch { app.preferences.pdfTapZones(value) } }
+    fun pdfDoublePageLandscape(value: Boolean) { viewModelScope.launch { app.preferences.pdfDoublePageLandscape(value) } }
     fun importLocalPdf(uri: Uri) {
         if (importingLocal.value) return
         viewModelScope.launch {

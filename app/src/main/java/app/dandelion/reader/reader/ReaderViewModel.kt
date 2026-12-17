@@ -29,6 +29,8 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val jumpMatch = MutableStateFlow<PdfSearchMatch?>(null)
     val selection = MutableStateFlow<PdfSelection?>(null)
     val returnAnchor = MutableStateFlow<ReadingAnchor?>(null)
+    val bookmarks = app.repository.dao.observeBookmarks(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     private var clock = 0L
     private var searchJob: Job? = null
@@ -267,6 +269,51 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     fun toggleCropMargins() {
         val next = !preferences.value.cropMargins
         viewModelScope.launch { app.preferences.cropMargins(next) }
+    }
+
+    fun setCropMargins(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.cropMargins(enabled) }
+    }
+
+    fun setTapZones(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.pdfTapZones(enabled) }
+    }
+
+    fun setDimming(alpha: Float) {
+        viewModelScope.launch { app.preferences.pdfDimming(alpha) }
+    }
+
+    fun setKeepAwake(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.keepAwake(enabled) }
+    }
+
+    fun setDoublePageLandscape(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.pdfDoublePageLandscape(enabled) }
+    }
+
+    fun setDoublePageRtl(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.pdfDoublePageRtl(enabled) }
+    }
+
+    fun toggleBookmark(visiblePages: List<Int> = listOf(progress.value.page)) {
+        val pages = visiblePages.ifEmpty { listOf(progress.value.page) }.distinct()
+        val currentBookmarked = bookmarks.value.mapTo(HashSet()) { it.page }
+        val matching = pages.filter { it in currentBookmarked }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (matching.isNotEmpty()) {
+                matching.forEach { app.repository.dao.deleteBookmark(id, it) }
+            } else {
+                val targetPage = pages.first().coerceAtLeast(0)
+                val label = toc.value.lastOrNull { it.page <= targetPage }?.title.orEmpty()
+                app.repository.dao.putBookmark(PdfBookmarkEntity(bookId = id, page = targetPage, label = label))
+            }
+        }
+    }
+
+    fun removeBookmark(page: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.deleteBookmark(id, page)
+        }
     }
 
     fun search(query: String) {

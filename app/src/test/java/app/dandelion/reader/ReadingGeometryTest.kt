@@ -79,4 +79,49 @@ class ReadingGeometryTest {
             assertTrue("$requested became $actual", actual < requested * 1.19f + 1e-6)
         }
     }
+
+    @Test fun `rtl paged geometry places first page on the right and advances leftward`() {
+        val g = ReadingGeometry(pages, 400f, 800f, ReadingMode.BOOK_RTL, rtl = true)
+        assertEquals(4, g.spreads.size)
+        assertEquals(3, g.visualSlotFor(0))
+        assertEquals(0, g.visualSlotFor(3))
+        assertEquals(0, g.slotForVisual(3))
+        assertEquals(3, g.slotForVisual(0))
+        assertEquals(1200.0, g.scrollFor(ReadingAnchor(0)), 0.01)
+        assertEquals(0.0, g.scrollFor(ReadingAnchor(3)), 0.01)
+        // Page 0 should be in the rightmost viewport slot; page 3 in the leftmost.
+        assertTrue(g.rects[0].left > g.rects[1].left)
+        assertTrue(g.rects[1].left > g.rects[2].left)
+        assertTrue(g.rects[2].left > g.rects[3].left)
+    }
+
+    @Test fun `double page geometry pairs portrait pages and keeps wide pages solo`() {
+        // pages: [0: 600x900 portrait, 1: 900x600 wide, 2: 600x1200 portrait, 3: 600x900 portrait]
+        val g = ReadingGeometry(pages, 1000f, 700f, ReadingMode.DOUBLE_PAGE, gap = 8f, rtl = false)
+        assertEquals(3, g.spreads.size)
+        assertEquals(listOf(0), g.spreads[0].pageIndices)
+        assertEquals(listOf(1), g.spreads[1].pageIndices)
+        assertEquals(listOf(2, 3), g.spreads[2].pageIndices)
+        assertEquals(2, g.slotForPage(2))
+        assertEquals(2, g.slotForPage(3))
+        // In LTR spread [2, 3], page 2 is on the left and page 3 is on the right.
+        assertTrue(g.rects[2].right < g.rects[3].left)
+        assertEquals(2000.0, g.scrollFor(ReadingAnchor(2)), 0.01)
+        assertEquals(2000.0, g.scrollFor(ReadingAnchor(3)), 0.01)
+    }
+
+    @Test fun `rtl double page geometry orders paired pages right to left and slots right to left`() {
+        val portraitPages = List(4) { PageSize(600f, 900f) }
+        val g = ReadingGeometry(portraitPages, 1000f, 700f, ReadingMode.DOUBLE_PAGE, gap = 8f, rtl = true)
+        assertEquals(2, g.spreads.size)
+        assertEquals(listOf(0, 1), g.spreads[0].pageIndices)
+        assertEquals(listOf(2, 3), g.spreads[1].pageIndices)
+        // Spread 0 is visually on the right (visual slot 1 -> x = 1000..2000)
+        assertEquals(1000.0, g.scrollFor(ReadingAnchor(0)), 0.01)
+        assertEquals(0.0, g.scrollFor(ReadingAnchor(2)), 0.01)
+        // Inside spread 0 (RTL), page 0 is on the right and page 1 is on the left.
+        assertTrue(g.rects[1].right < g.rects[0].left)
+        // Inside spread 1 (RTL), page 2 is on the right and page 3 is on the left.
+        assertTrue(g.rects[3].right < g.rects[2].left)
+    }
 }

@@ -10,7 +10,25 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import org.json.JSONArray
 
-enum class ReadingMode { CONTINUOUS, BOOK }
+enum class ReadingMode(val label: String) {
+    CONTINUOUS("Continuous"),
+    BOOK("Paged (LTR)"),
+    BOOK_RTL("Paged (RTL)"),
+    DOUBLE_PAGE("Double Page");
+
+    val isPaged: Boolean get() = this != CONTINUOUS
+    val isRtl: Boolean get() = this == BOOK_RTL
+    val isDoublePage: Boolean get() = this == DOUBLE_PAGE
+}
+
+enum class AppTheme(val label: String, val isLight: Boolean = false) {
+    GREEN("Green"),
+    PURPLE("Purple"),
+    OLED_BLACK("OLED Black"),
+    DARK("Dark"),
+    OCEAN_DARK("Ocean Dark"),
+    LIGHT("Light", isLight = true),
+}
 
 enum class PageTheme(val label: String) {
     ORIGINAL("Original"),
@@ -129,6 +147,18 @@ data class PdfCropCacheEntity(
     val fileLength: Long,
     val lastModified: Long,
     val cropsJson: String,
+)
+
+@Entity(
+    tableName = "pdf_bookmarks",
+    primaryKeys = ["bookId", "page"],
+    indices = [Index("bookId")],
+)
+data class PdfBookmarkEntity(
+    val bookId: String,
+    val page: Int,
+    val label: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 data class DailyReadingStat(

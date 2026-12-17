@@ -16,10 +16,15 @@ data class SyncValidator(
 )
 
 data class AppPreferences(
+    val appTheme: AppTheme = AppTheme.GREEN,
     val mode: ReadingMode = ReadingMode.CONTINUOUS,
     val pageTheme: PageTheme = PageTheme.ORIGINAL,
     val keepAwake: Boolean = true,
     val cropMargins: Boolean = true,
+    val pdfTapZones: Boolean = true,
+    val pdfDimming: Float = 0f,
+    val pdfDoublePageLandscape: Boolean = false,
+    val pdfDoublePageRtl: Boolean = false,
     val syncKey: String = "",
     val lastSync: Long = 0,
     val syncValidators: Map<String, SyncValidator> = emptyMap(),
@@ -48,10 +53,15 @@ class Preferences(context: Context) {
     private val store = context.readerPreferences
     val values = store.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }.map {
         AppPreferences(
+            appTheme = runCatching { AppTheme.valueOf(it[APP_THEME].orEmpty()) }.getOrDefault(AppTheme.GREEN),
             mode = runCatching { ReadingMode.valueOf(it[MODE].orEmpty()) }.getOrDefault(ReadingMode.CONTINUOUS),
             pageTheme = runCatching { PageTheme.valueOf(it[PAGE_THEME].orEmpty()) }.getOrDefault(PageTheme.ORIGINAL),
             keepAwake = it[AWAKE] ?: true,
             cropMargins = it[CROP_MARGINS] ?: true,
+            pdfTapZones = it[PDF_TAP_ZONES] ?: true,
+            pdfDimming = (it[PDF_DIMMING] ?: 0f).coerceIn(0f, 0.75f),
+            pdfDoublePageLandscape = it[PDF_DOUBLE_PAGE_LANDSCAPE] ?: false,
+            pdfDoublePageRtl = it[PDF_DOUBLE_PAGE_RTL] ?: false,
             syncKey = it[SYNC_KEY].orEmpty(),
             lastSync = it[SYNC_TIME] ?: 0,
             syncValidators = decodeValidators(it[SYNC_VALIDATORS].orEmpty()),
@@ -77,10 +87,15 @@ class Preferences(context: Context) {
         )
     }
 
+    suspend fun appTheme(theme: AppTheme) { store.edit { it[APP_THEME] = theme.name } }
     suspend fun mode(mode: ReadingMode) { store.edit { it[MODE] = mode.name } }
     suspend fun pageTheme(theme: PageTheme) { store.edit { it[PAGE_THEME] = theme.name } }
     suspend fun keepAwake(value: Boolean) { store.edit { it[AWAKE] = value } }
     suspend fun cropMargins(value: Boolean) { store.edit { it[CROP_MARGINS] = value } }
+    suspend fun pdfTapZones(value: Boolean) { store.edit { it[PDF_TAP_ZONES] = value } }
+    suspend fun pdfDimming(value: Float) { store.edit { it[PDF_DIMMING] = value.coerceIn(0f, 0.75f) } }
+    suspend fun pdfDoublePageLandscape(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_LANDSCAPE] = value } }
+    suspend fun pdfDoublePageRtl(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_RTL] = value } }
     suspend fun appMode(value: AppMode) { store.edit { it[APP_MODE] = value.name } }
     suspend fun mangaIncognito(value: Boolean) { store.edit { it[MANGA_INCOGNITO] = value } }
     suspend fun mangaNotifyNewChapters(value: Boolean) { store.edit { it[MANGA_NOTIFY_NEW_CHAPTERS] = value } }
@@ -139,10 +154,15 @@ class Preferences(context: Context) {
     }
 
     companion object {
+        private val APP_THEME = stringPreferencesKey("app_theme")
         private val MODE = stringPreferencesKey("mode")
         private val PAGE_THEME = stringPreferencesKey("page_theme")
         private val AWAKE = booleanPreferencesKey("keep_awake")
         private val CROP_MARGINS = booleanPreferencesKey("crop_margins")
+        private val PDF_TAP_ZONES = booleanPreferencesKey("pdf_tap_zones")
+        private val PDF_DIMMING = floatPreferencesKey("pdf_dimming")
+        private val PDF_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("pdf_double_page_landscape")
+        private val PDF_DOUBLE_PAGE_RTL = booleanPreferencesKey("pdf_double_page_rtl")
         private val SYNC_KEY = stringPreferencesKey("sync_key")
         private val SYNC_TIME = longPreferencesKey("sync_time")
         private val SYNC_VALIDATORS = stringPreferencesKey("sync_validators")

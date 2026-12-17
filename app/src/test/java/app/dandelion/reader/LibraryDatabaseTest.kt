@@ -61,4 +61,40 @@ class LibraryDatabaseTest {
         assertEquals(0f, ReadingProgress(book.id, 0, 0).fraction)
         assertTrue(ReadingProgress(book.id, 10, 20, .5f).fraction in 0f..1f)
     }
+
+    @Test fun `pdf bookmarks persist sorted by page and survive reopen`() = runBlocking {
+        val dao = database.library()
+        dao.putBookmark(PdfBookmarkEntity(book.id, 12, "Chapter 2", 200L))
+        dao.putBookmark(PdfBookmarkEntity(book.id, 3, "Chapter 1", 100L))
+        dao.putBookmark(PdfBookmarkEntity(book.id, 12, "Chapter 2 Updated", 300L))
+        database.close(); database = open()
+        val loaded = database.library().bookmarks(book.id)
+        assertEquals(listOf(3, 12), loaded.map { it.page })
+        assertEquals("Chapter 2 Updated", loaded[1].label)
+        database.library().deleteBookmark(book.id, 3)
+        assertEquals(listOf(12), database.library().bookmarks(book.id).map { it.page })
+        database.library().deleteBookmarksForBook(book.id)
+        assertTrue(database.library().bookmarks(book.id).isEmpty())
+    }
+
+    @Test fun `all app themes provide distinct palettes and light flag`() {
+        val palettes = AppTheme.entries.map { it to app.dandelion.reader.ui.paletteFor(it) }
+        assertEquals(6, palettes.size)
+        assertEquals(
+            setOf(AppTheme.GREEN, AppTheme.PURPLE, AppTheme.OLED_BLACK, AppTheme.DARK, AppTheme.OCEAN_DARK, AppTheme.LIGHT),
+            AppTheme.entries.toSet(),
+        )
+        assertTrue(app.dandelion.reader.ui.paletteFor(AppTheme.LIGHT).isLight)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), app.dandelion.reader.ui.paletteFor(AppTheme.OLED_BLACK).background)
+        assertTrue(palettes.filter { it.first != AppTheme.LIGHT }.all { !it.second.isLight })
+        assertEquals(6, palettes.map { it.second.background }.toSet().size)
+    }
+
+    @Test fun `new reading modes round trip through Room converters`() {
+        val converters = Converters()
+        ReadingMode.entries.forEach { mode ->
+            assertEquals(mode, converters.decodeMode(converters.encodeMode(mode)))
+        }
+        assertEquals(ReadingMode.CONTINUOUS, converters.decodeMode("UNKNOWN"))
+    }
 }

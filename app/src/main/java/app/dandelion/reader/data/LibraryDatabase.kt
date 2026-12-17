@@ -66,6 +66,16 @@ interface LibraryDao {
     @Upsert suspend fun putCropCache(cache: PdfCropCacheEntity)
     @Query("DELETE FROM pdf_crop_cache WHERE bookId = :bookId")
     suspend fun deleteCropCache(bookId: String)
+
+    @Query("SELECT * FROM pdf_bookmarks WHERE bookId = :bookId ORDER BY page ASC")
+    fun observeBookmarks(bookId: String): Flow<List<PdfBookmarkEntity>>
+    @Query("SELECT * FROM pdf_bookmarks WHERE bookId = :bookId ORDER BY page ASC")
+    suspend fun bookmarks(bookId: String): List<PdfBookmarkEntity>
+    @Upsert suspend fun putBookmark(bookmark: PdfBookmarkEntity)
+    @Query("DELETE FROM pdf_bookmarks WHERE bookId = :bookId AND page = :page")
+    suspend fun deleteBookmark(bookId: String, page: Int)
+    @Query("DELETE FROM pdf_bookmarks WHERE bookId = :bookId")
+    suspend fun deleteBookmarksForBook(bookId: String)
 }
 
 @Dao
@@ -255,13 +265,14 @@ interface MangaDao {
         ReadingSessionEntity::class,
         PdfPageCacheEntity::class,
         PdfCropCacheEntity::class,
+        PdfBookmarkEntity::class,
         MangaCategoryEntity::class,
         MangaSeriesEntity::class,
         MangaCategoryCrossRef::class,
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -427,6 +438,23 @@ abstract class LibraryDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `manga_chapters` ADD COLUMN `serverDownloaded` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pdf_bookmarks` (
+                        `bookId` TEXT NOT NULL,
+                        `page` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`bookId`, `page`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_bookmarks_bookId` ON `pdf_bookmarks` (`bookId`)")
             }
         }
     }

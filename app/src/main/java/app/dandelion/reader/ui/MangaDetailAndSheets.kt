@@ -989,6 +989,8 @@ fun MangaSettingsSheet(
                 dismiss()
             }
 
+            GlobalSettingsSection(prefs.appTheme, vm::setAppTheme)
+
             Text("About", Modifier.padding(top = 22.dp, bottom = 8.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
             Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)

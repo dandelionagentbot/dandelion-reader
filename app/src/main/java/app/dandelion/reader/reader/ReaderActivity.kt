@@ -3,30 +3,35 @@ package app.dandelion.reader.reader
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,11 +42,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,18 +63,41 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.dandelion.reader.data.AppPreferences
 import app.dandelion.reader.data.PageTheme
+import app.dandelion.reader.data.PdfBookmarkEntity
 import app.dandelion.reader.data.ReadingMode
 import app.dandelion.reader.ui.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class ReaderActivity : ComponentActivity() {
+    internal val volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         setContent { DandelionTheme { ReaderScreen(this) } }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            volumeKeyEvents.tryEmit(keyCode)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 }
 
@@ -82,6 +113,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val error by vm.error.collectAsStateWithLifecycle()
     val pageError by vm.pageError.collectAsStateWithLifecycle()
     val toc by vm.toc.collectAsStateWithLifecycle()
+    val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
     val searchMatches by vm.searchMatches.collectAsStateWithLifecycle()
@@ -91,18 +123,38 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val returnAnchor by vm.returnAnchor.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val snackbar = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var controls by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var showToc by rememberSaveable { mutableStateOf(false) }
-    var showModes by remember { mutableStateOf(false) }
-    var showThemes by remember { mutableStateOf(false) }
+    var showContents by rememberSaveable { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var showJump by remember { mutableStateOf(false) }
     var pendingExternalUri by remember { mutableStateOf<String?>(null) }
     var slider by remember { mutableStateOf<Float?>(null) }
+    var visiblePages by remember { mutableStateOf<List<Int>>(emptyList()) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
+
+    val effectiveMode = if (
+        isLandscape && preferences.pdfDoublePageLandscape &&
+        (mode == ReadingMode.BOOK || mode == ReadingMode.BOOK_RTL)
+    ) {
+        ReadingMode.DOUBLE_PAGE
+    } else {
+        mode
+    }
+    val effectiveRtl = when {
+        mode == ReadingMode.BOOK_RTL -> true
+        effectiveMode == ReadingMode.DOUBLE_PAGE -> preferences.pdfDoublePageRtl
+        else -> false
+    }
+
+    val bookmarkedPages = remember(bookmarks) { bookmarks.mapTo(HashSet()) { it.page } }
+    val activePages = visiblePages.ifEmpty { listOf(progress.page) }
+    val isCurrentBookmarked = activePages.any { it in bookmarkedPages }
 
     BackHandler(enabled = selection != null || searchOpen) {
         if (selection != null) vm.clearSelection()
@@ -116,10 +168,17 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             vm.jumpMatch.value = null
         }
     }
-    LaunchedEffect(mode) {
+    LaunchedEffect(effectiveMode, effectiveRtl) {
         if (android.animation.ValueAnimator.areAnimatorsEnabled()) { modeOpacity.snapTo(.5f); modeOpacity.animateTo(1f, tween(140)) }
         else modeOpacity.snapTo(1f)
     }
+    LaunchedEffect(activity.volumeKeyEvents) {
+        activity.volumeKeyEvents.collect { code ->
+            if (code == KeyEvent.KEYCODE_VOLUME_DOWN) reference.view?.stepForward()
+            else reference.view?.stepBackward()
+        }
+    }
+
     val nativeView = LocalView.current
     val bars = remember(activity, nativeView) { WindowCompat.getInsetsController(activity.window, nativeView) }
 
@@ -168,6 +227,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         reference.view = view
                         view.onTap = { controls = !controls }
                         view.onPosition = vm::position
+                        view.onVisiblePagesChanged = { pages -> visiblePages = pages }
                         view.onLongPressPage = { page, pt -> controls = false; vm.selectWord(page, pt) }
                         view.onDragSelection = vm::updateSelection
                         view.onSelectionCleared = vm::clearSelection
@@ -182,24 +242,46 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                 }
                             }
                         }
-                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins, preferences.pageTheme)
+                        view.bind(
+                            document = loaded.engine,
+                            initial = ReadingAnchor(progress.page, progress.offset),
+                            readingMode = effectiveMode,
+                            crop = preferences.cropMargins,
+                            theme = preferences.pageTheme,
+                            isRtl = effectiveRtl,
+                            tapZones = preferences.pdfTapZones,
+                        )
                     } },
                     update = { view ->
                         view.keepScreenOn = preferences.keepAwake
-                        view.bind(loaded.engine, ReadingAnchor(progress.page, progress.offset), mode, preferences.cropMargins, preferences.pageTheme)
-                        view.setReadingMode(mode)
+                        view.bind(
+                            document = loaded.engine,
+                            initial = ReadingAnchor(progress.page, progress.offset),
+                            readingMode = effectiveMode,
+                            crop = preferences.cropMargins,
+                            theme = preferences.pageTheme,
+                            isRtl = effectiveRtl,
+                            tapZones = preferences.pdfTapZones,
+                        )
+                        view.setReadingMode(effectiveMode, effectiveRtl)
+                        view.setTapZonesEnabled(preferences.pdfTapZones)
                         view.setSearchResults(searchMatches, activeMatchIndex)
                         view.setSelection(selection)
                     },
                     onRelease = { view ->
                         view.savePosition()
-                        view.onPosition = null; view.onTap = null
+                        view.onPosition = null; view.onTap = null; view.onVisiblePagesChanged = null
                         view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null; view.onLinkTapped = null
                         if (reference.view === view) reference.view = null
                     },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
                 )
             }
+        }
+
+        // Brightness dimming filter overlay (non-touch-intercepting, matching Manga reader).
+        if (preferences.pdfDimming > 0.01f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = preferences.pdfDimming.coerceIn(0f, 0.75f))))
         }
 
         // Top controls bar (normal or search mode)
@@ -219,11 +301,31 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 } else {
                     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ reference.view?.savePosition(); activity.finish() }) { Icon(Symbols.Back, "Back to library", tint = Ink.Text) }
-                        Text(document?.book?.title.orEmpty(), Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (toc.isNotEmpty()) {
-                            IconButton({ showToc = true }) { Icon(Symbols.Toc, "Table of contents", tint = Ink.Text, modifier = Modifier.size(21.dp)) }
+                        Text(document?.book?.title.orEmpty(), Modifier.weight(1f).padding(start = 8.dp), color = Ink.Text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(
+                            onClick = {
+                                reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                vm.toggleBookmark(activePages)
+                            },
+                            modifier = Modifier.semantics {
+                                contentDescription = "Bookmark page"
+                                selected = isCurrentBookmarked
+                                stateDescription = if (isCurrentBookmarked) "Bookmarked" else "Not bookmarked"
+                            },
+                        ) {
+                            Icon(
+                                Symbols.Bookmark,
+                                contentDescription = null,
+                                tint = if (isCurrentBookmarked) Ink.Warm else Ink.Muted,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
-                        IconButton({ searchOpen = true; controls = false }) { Icon(Symbols.Search, "Search in document", tint = Ink.Text, modifier = Modifier.size(21.dp)) }
+                        IconButton({ showContents = true }) {
+                            Icon(Symbols.Toc, "Contents and bookmarks", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                        }
+                        IconButton({ searchOpen = true; controls = false }) {
+                            Icon(Symbols.Search, "Search in document", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                        }
                     }
                 }
             }
@@ -262,7 +364,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
-        // Floating jump-back pill after following an internal PDF link or TOC jump
+        // Floating jump-back pill after following an internal PDF link, TOC entry, or bookmark
         AnimatedVisibility(
             visible = returnAnchor != null && !controls && !searchOpen && selection == null,
             enter = fadeIn(tween(120)),
@@ -294,64 +396,46 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
+        // Bottom translucent HUD (matching Manga reader layout)
         AnimatedVisibility(visible = controls && !searchOpen && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.BottomCenter)) {
+            val pageLabel = remember(slider, progress.page, progress.pageCount, activePages, effectiveMode) {
+                if (slider != null || effectiveMode != ReadingMode.DOUBLE_PAGE || activePages.size < 2) {
+                    "${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}"
+                } else {
+                    "${activePages.first() + 1}–${activePages.last() + 1} / ${progress.pageCount}"
+                }
+            }
             Surface(color = Ink.Background.copy(alpha = .95f), shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp)) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp).padding(top = 12.dp, bottom = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ showJump = true }) { Text("${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}", color = Ink.Text, style = MaterialTheme.typography.labelLarge) }
+                        TextButton({ showJump = true }) {
+                            Text(pageLabel, color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                        }
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = {
-                            reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            vm.toggleCropMargins()
-                        }) {
+                        TextButton({ showSettings = true }) {
                             Icon(
-                                Symbols.Crop,
-                                if (preferences.cropMargins) "Disable margin crop" else "Crop white margins",
-                                modifier = Modifier.size(19.dp),
-                                tint = if (preferences.cropMargins) Ink.Accent else Ink.Muted,
+                                when (effectiveMode) {
+                                    ReadingMode.CONTINUOUS -> Symbols.Continuous
+                                    ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                                    else -> Symbols.Book
+                                },
+                                null,
+                                Modifier.size(17.dp),
+                                tint = Ink.Accent,
                             )
+                            Spacer(Modifier.width(6.dp))
+                            Text(effectiveMode.label, color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                         }
-                        Box {
-                            IconButton({ showThemes = true }) {
-                                Icon(
-                                    Symbols.Contrast,
-                                    "Page appearance",
-                                    modifier = Modifier.size(19.dp),
-                                    tint = if (preferences.pageTheme == PageTheme.ORIGINAL) Ink.Muted else Ink.Accent,
-                                )
-                            }
-                            DropdownMenu(showThemes, { showThemes = false }, containerColor = Ink.Raised) {
-                                PageTheme.entries.forEach { choice ->
-                                    DropdownMenuItem(
-                                        text = { Text(choice.label) },
-                                        leadingIcon = { PageThemeSwatch(choice, choice == preferences.pageTheme) },
-                                        onClick = {
-                                            showThemes = false
-                                            reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            vm.changePageTheme(choice)
-                                        },
-                                        trailingIcon = { if (choice == preferences.pageTheme) Icon(Symbols.Check, "Selected") },
-                                    )
-                                }
-                            }
-                        }
-                        Box {
-                            TextButton({ showModes = true }) {
-                                Icon(if (mode == ReadingMode.CONTINUOUS) Symbols.Continuous else Symbols.Book, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(7.dp)); Text(if (mode == ReadingMode.CONTINUOUS) "Continuous" else "Book-style", style = MaterialTheme.typography.labelMedium)
-                            }
-                            DropdownMenu(showModes, { showModes = false }, containerColor = Ink.Raised) {
-                                ReadingMode.entries.forEach { choice ->
-                                    DropdownMenuItem(text = { Text(if (choice == ReadingMode.CONTINUOUS) "Continuous" else "Book-style") },
-                                        onClick = { showModes = false; reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); vm.changeMode(choice, reference.view?.position()) },
-                                        trailingIcon = { if (choice == mode) Icon(Symbols.Check, "Selected") })
-                                }
-                            }
+                        IconButton({ showSettings = true }) {
+                            Icon(Symbols.Settings, "Reader settings", tint = Ink.Text, modifier = Modifier.size(20.dp))
                         }
                     }
-                    Slider(value = slider ?: progress.page.toFloat(), onValueChange = { slider = it },
+                    Slider(
+                        value = slider ?: progress.page.toFloat(),
+                        onValueChange = { slider = it },
                         onValueChangeFinished = { slider?.let { reference.view?.jumpTo(it.roundToInt()) }; slider = null },
-                        valueRange = 0f..(progress.pageCount - 1).coerceAtLeast(1).toFloat(), enabled = progress.pageCount > 1,
+                        valueRange = 0f..(progress.pageCount - 1).coerceAtLeast(1).toFloat(),
+                        enabled = progress.pageCount > 1,
                         thumb = { Box(Modifier.size(12.dp).background(if (progress.pageCount > 1) Ink.Accent else Ink.Muted, CircleShape)) },
                         track = {
                             val fraction = ((slider ?: progress.page.toFloat()) / (progress.pageCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -359,7 +443,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                 Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Ink.Accent, CircleShape))
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = "Page" })
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = "Page" },
+                    )
                     if (pageError) Text("Some pages could not be rendered. Try reopening the PDF.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -368,12 +453,42 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
     }
 
-    if (showToc && toc.isNotEmpty()) {
-        TocSheet(entries = toc, currentPage = progress.page, onSelect = { page ->
-            showToc = false
-            reference.view?.position()?.let { if (it.page != page) vm.recordReturnPoint(it) }
-            reference.view?.jumpTo(page)
-        }, onDismiss = { showToc = false })
+    if (showContents) {
+        PdfContentsSheet(
+            entries = toc,
+            bookmarks = bookmarks,
+            bookmarkedPages = bookmarkedPages,
+            currentPage = progress.page,
+            onSelectPage = { page ->
+                showContents = false
+                reference.view?.position()?.let { if (it.page != page) vm.recordReturnPoint(it) }
+                reference.view?.jumpTo(page)
+            },
+            onRemoveBookmark = vm::removeBookmark,
+            onDismiss = { showContents = false },
+        )
+    }
+
+    if (showSettings) {
+        PdfReaderSettingsSheet(
+            mode = mode,
+            prefs = preferences,
+            onMode = { choice ->
+                reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                vm.changeMode(choice, reference.view?.position())
+            },
+            onPageTheme = { choice ->
+                reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                vm.changePageTheme(choice)
+            },
+            onDimming = vm::setDimming,
+            onTapZones = vm::setTapZones,
+            onCropMargins = vm::setCropMargins,
+            onDoublePageLandscape = vm::setDoublePageLandscape,
+            onDoublePageRtl = vm::setDoublePageRtl,
+            onKeepAwake = vm::setKeepAwake,
+            dismiss = { showSettings = false },
+        )
     }
 
     pendingExternalUri?.let { uri ->
@@ -402,7 +517,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 showJump = false
             }
         }
-        AlertDialog(onDismissRequest = { showJump = false }, title = { Text("Go to page") },
+        AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text("Go to page") },
             text = {
                 OutlinedTextField(
                     value = page,
@@ -414,7 +531,58 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 )
             },
             confirmButton = { TextButton({ jump() }, enabled = valid) { Text("Go") } },
-            dismissButton = { TextButton({ showJump = false }) { Text("Cancel") } }, containerColor = Ink.Surface)
+            dismissButton = { TextButton({ showJump = false }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
+}
+
+@Composable
+private fun PdfReaderSettingsSheet(
+    mode: ReadingMode,
+    prefs: AppPreferences,
+    onMode: (ReadingMode) -> Unit,
+    onPageTheme: (PageTheme) -> Unit,
+    onDimming: (Float) -> Unit,
+    onTapZones: (Boolean) -> Unit,
+    onCropMargins: (Boolean) -> Unit,
+    onDoublePageLandscape: (Boolean) -> Unit,
+    onDoublePageRtl: (Boolean) -> Unit,
+    onKeepAwake: (Boolean) -> Unit,
+    dismiss: () -> Unit,
+) {
+    ReaderSheet(dismiss) {
+        Text("Reader settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            Text("Reading mode (saved for this book)", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            ModePicker(mode, onMode)
+
+            Spacer(Modifier.height(18.dp))
+            Text("Page appearance", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            PageThemePicker(prefs.pageTheme, onPageTheme)
+
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                Text("${(prefs.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            Slider(
+                value = prefs.pdfDimming,
+                onValueChange = onDimming,
+                valueRange = 0f..0.75f,
+            )
+
+            Spacer(Modifier.height(8.dp))
+            ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.pdfTapZones, onTapZones)
+            ReaderSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", prefs.cropMargins, onCropMargins)
+            ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.pdfDoublePageLandscape, onDoublePageLandscape)
+            if (mode == ReadingMode.DOUBLE_PAGE) {
+                ReaderSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", prefs.pdfDoublePageRtl, onDoublePageRtl)
+            }
+            ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
+        }
     }
 }
 
@@ -471,35 +639,114 @@ private fun ReaderSearchBar(
 }
 
 @Composable
-private fun TocSheet(entries: List<TocEntry>, currentPage: Int, onSelect: (Int) -> Unit, onDismiss: () -> Unit) {
-    val activeIdx = remember(entries, currentPage) { entries.indexOfLast { it.page <= currentPage } }
+private fun PdfContentsSheet(
+    entries: List<TocEntry>,
+    bookmarks: List<PdfBookmarkEntity>,
+    bookmarkedPages: Set<Int>,
+    currentPage: Int,
+    onSelectPage: (Int) -> Unit,
+    onRemoveBookmark: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var tab by rememberSaveable(entries.isNotEmpty()) { mutableStateOf(if (entries.isNotEmpty()) "toc" else "bookmarks") }
+    val activeTocIdx = remember(entries, currentPage) { entries.indexOfLast { it.page <= currentPage } }
+
     ReaderSheet(onDismiss) {
         Column(Modifier.padding(horizontal = 24.dp)) {
-            Text("Table of contents", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(12.dp))
-            LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
-                itemsIndexed(entries, key = { idx, item -> "$idx:${item.page}:${item.title}" }, contentType = { _, _ -> "toc" }) { idx, entry ->
-                    val current = idx == activeIdx
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(entry.page) }
-                            .padding(start = (entry.depth.coerceIn(0, 4) * 16).dp, top = 14.dp, bottom = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            entry.title,
-                            Modifier.weight(1f).padding(end = 16.dp),
-                            color = if (current) Ink.Accent else Ink.Text,
-                            style = if (entry.depth == 0) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            (entry.page + 1).toString(),
-                            color = if (current) Ink.Accent else Ink.Muted,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
+            Text(
+                if (entries.isEmpty()) "Bookmarks" else "Contents",
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            if (entries.isNotEmpty()) {
+                Row(Modifier.padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = tab == "toc",
+                        onClick = { tab = "toc" },
+                        label = { Text("Contents") },
+                    )
+                    FilterChip(
+                        selected = tab == "bookmarks",
+                        onClick = { tab = "bookmarks" },
+                        label = { Text(if (bookmarks.isEmpty()) "Bookmarks" else "Bookmarks (${bookmarks.size})") },
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (tab == "toc" && entries.isNotEmpty()) {
+                LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
+                    itemsIndexed(entries, key = { idx, item -> "$idx:${item.page}:${item.title}" }, contentType = { _, _ -> "toc" }) { idx, entry ->
+                        val current = idx == activeTocIdx
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectPage(entry.page) }
+                                .padding(start = (entry.depth.coerceIn(0, 4) * 16).dp, top = 14.dp, bottom = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                entry.title,
+                                Modifier.weight(1f).padding(end = 12.dp),
+                                color = if (current) Ink.Accent else Ink.Text,
+                                style = if (entry.depth == 0) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (entry.page in bookmarkedPages) {
+                                Icon(Symbols.Bookmark, null, Modifier.size(15.dp).padding(end = 4.dp), tint = Ink.Warm)
+                            }
+                            Text(
+                                (entry.page + 1).toString(),
+                                color = if (current) Ink.Accent else Ink.Muted,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            } else {
+                if (bookmarks.isEmpty()) {
+                    Text(
+                        "No bookmarks yet. Tap the bookmark icon in the top bar to save a page.",
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 28.dp),
+                    )
+                } else {
+                    LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
+                        items(bookmarks, key = { "bm:${it.page}" }, contentType = { "bookmark" }) { bookmark ->
+                            val current = bookmark.page == currentPage
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPage(bookmark.page) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Symbols.Bookmark, null, Modifier.size(18.dp), tint = Ink.Warm)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        "Page ${bookmark.page + 1}",
+                                        color = if (current) Ink.Accent else Ink.Text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    if (bookmark.label.isNotBlank()) {
+                                        Text(
+                                            bookmark.label,
+                                            color = Ink.Muted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { onRemoveBookmark(bookmark.page) }) {
+                                    Icon(Symbols.Close, "Remove bookmark on page ${bookmark.page + 1}", Modifier.size(17.dp), tint = Ink.Muted)
+                                }
+                            }
+                            HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
+                        }
                     }
                 }
             }

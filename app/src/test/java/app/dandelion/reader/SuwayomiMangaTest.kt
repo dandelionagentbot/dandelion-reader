@@ -335,7 +335,12 @@ class SuwayomiMangaTest {
         }
 
         val db = Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4)
+            .addMigrations(
+                LibraryDatabase.MIGRATION_1_2,
+                LibraryDatabase.MIGRATION_2_3,
+                LibraryDatabase.MIGRATION_3_4,
+                LibraryDatabase.MIGRATION_4_5,
+            )
             .allowMainThreadQueries()
             .build()
         try {
@@ -347,6 +352,10 @@ class SuwayomiMangaTest {
             assertEquals(1, libDao.allSessions().size)
             assertEquals(200, libDao.pageCache("pdf-1")?.pageCount)
             assertNotNull(libDao.cropCache("pdf-1"))
+
+            // New v5 pdf_bookmarks table operates cleanly after migration
+            libDao.putBookmark(PdfBookmarkEntity("pdf-1", 15, "Section 1"))
+            assertEquals(listOf(15), libDao.bookmarks("pdf-1").map { it.page })
 
             // New v3 manga tables operate cleanly
             val mangaDao = db.manga()

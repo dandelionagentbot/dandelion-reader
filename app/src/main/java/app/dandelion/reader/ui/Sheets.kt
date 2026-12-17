@@ -292,6 +292,8 @@ fun SettingsSheet(
                 ActionRow("Remove all downloads", Symbols.Delete, "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}") { confirmRemoveAll = true }
             }
 
+            GlobalSettingsSection(preferences.appTheme, vm::appTheme)
+
             SectionLabel("About")
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
             Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -362,6 +364,96 @@ fun PageThemeSwatch(theme: PageTheme, active: Boolean) {
         else -> Ink.Line
     }
     Box(Modifier.size(14.dp).clip(CircleShape).background(fill).border(1.2.dp, ring, CircleShape))
+}
+
+@Composable
+fun GlobalSettingsSection(selectedTheme: AppTheme, onSelectTheme: (AppTheme) -> Unit) {
+    SectionLabel("Global settings")
+    Text("App theme", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(10.dp))
+    AppThemePicker(selectedTheme, onSelectTheme)
+}
+
+@Composable
+fun AppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
+    val rows = remember { AppTheme.entries.chunked(3) }
+    Column(
+        Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        rows.forEach { rowThemes ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                rowThemes.forEach { theme ->
+                    val active = theme == selected
+                    Surface(
+                        onClick = { onSelect(theme) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = active },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                    ) {
+                        Column(
+                            Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            AppThemeSwatch(theme, active)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                theme.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Ink.Accent else Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppThemeSwatch(theme: AppTheme, active: Boolean) {
+    val p = paletteFor(theme)
+    val ring = if (active) Ink.Accent else p.line
+    Box(
+        Modifier
+            .size(16.dp)
+            .clip(CircleShape)
+            .background(p.background)
+            .border(1.4.dp, ring, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(p.accent),
+        )
+    }
+}
+
+@Composable
+fun ReaderSettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
 }
 
 @Composable
@@ -547,13 +639,49 @@ private fun StatCell(value: String, label: String, modifier: Modifier = Modifier
 
 @Composable
 fun ModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        ReadingMode.entries.forEach { mode ->
-            Surface(onClick = { onSelect(mode) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = mode == selected }, shape = RoundedCornerShape(9.dp), color = if (mode == selected) Ink.Accent.copy(alpha = .15f) else Ink.Raised) {
-                Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (mode == ReadingMode.CONTINUOUS) Symbols.Continuous else Symbols.Book, null, Modifier.size(17.dp), tint = if (mode == selected) Ink.Accent else Ink.Muted)
-                    Spacer(Modifier.width(7.dp))
-                    Text(if (mode == ReadingMode.CONTINUOUS) "Continuous" else "Book-style", style = MaterialTheme.typography.labelMedium, color = if (mode == selected) Ink.Accent else Ink.Muted)
+    val rows = remember { ReadingMode.entries.chunked(2) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Ink.Raised, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        rows.forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                pair.forEach { mode ->
+                    val active = mode == selected
+                    val icon = when (mode) {
+                        ReadingMode.CONTINUOUS -> Symbols.Continuous
+                        ReadingMode.BOOK -> Symbols.Book
+                        ReadingMode.BOOK_RTL -> Symbols.Book
+                        ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                    }
+                    Surface(
+                        onClick = { onSelect(mode) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .semantics { this.selected = active },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(icon, null, Modifier.size(17.dp), tint = if (active) Ink.Accent else Ink.Muted)
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) Ink.Accent else Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }

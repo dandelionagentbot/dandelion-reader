@@ -478,6 +478,7 @@ class MangaViewModel(
     fun setSort(sort: MangaSort, ascending: Boolean) { viewModelScope.launch { app.preferences.mangaSort(sort, ascending) } }
     fun setShowAllShelf(show: Boolean) { viewModelScope.launch { app.preferences.mangaShowAllShelf(show) } }
     fun setCategoryHidden(categoryId: Int, hidden: Boolean) { viewModelScope.launch { repository.setCategoryHidden(categoryId, hidden) } }
+    fun setAppTheme(theme: AppTheme) { viewModelScope.launch { app.preferences.appTheme(theme) } }
     fun setIncognito(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaIncognito(enabled) } }
     fun setDefaultReaderMode(mode: MangaReaderMode) { viewModelScope.launch { app.preferences.mangaReaderMode(mode) } }
 
