@@ -454,6 +454,7 @@ class LibraryRepository(
         removeDownload(id)
         book.coverPath?.let { File(it).delete() }
         markUnread(id)
+        dao.deleteBookmarksForBook(id)
         dao.deleteBook(id)
     }
 

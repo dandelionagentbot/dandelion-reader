@@ -88,6 +88,13 @@ class MangaReaderActivity : ComponentActivity() {
         }
         return super.onKeyDown(keyCode, event)
     }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
 }
 
 private class MangaBarsState {
@@ -1431,33 +1438,11 @@ private fun MangaReaderSettingsSheet(
             }
 
             Spacer(Modifier.height(12.dp))
-            SettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.mangaTapZones, onTapZones)
-            SettingsSwitchRow("Crop borders", "Trim solid white or black edges", prefs.mangaCropBorders, onCropBorders)
-            SettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.mangaDoublePageLandscape, onDoublePageLandscape)
-            SettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
-            SettingsSwitchRow("Incognito mode", "Pause history & progress sync", prefs.mangaIncognito, onIncognito)
+            ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.mangaTapZones, onTapZones)
+            ReaderSettingsSwitchRow("Crop borders", "Trim solid white or black edges", prefs.mangaCropBorders, onCropBorders)
+            ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.mangaDoublePageLandscape, onDoublePageLandscape)
+            ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
+            ReaderSettingsSwitchRow("Incognito mode", "Pause history & progress sync", prefs.mangaIncognito, onIncognito)
         }
-    }
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-        }
-        Switch(checked = checked, onCheckedChange = null)
     }
 }
