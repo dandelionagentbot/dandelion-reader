@@ -151,11 +151,6 @@ fun LibraryScreen(
                         insets = insets,
                         onSettings = onSettings,
                         onConnectShelfmark = onConnectShelfmark,
-                        onRefreshLibrary = { vm.repository.refresh(forceFull = false) },
-                        onOpenLibraryTab = {
-                            vm.destination(Destination.LIBRARY)
-                            animateToTab(Destination.LIBRARY.ordinal)
-                        },
                         onSwitchMode = onSwitchMode,
                     )
                 } else {

@@ -282,8 +282,17 @@ class ShelfmarkClient(
     }
 
     suspend fun getStatus(): ShelfmarkStatusSnapshot {
-        val json = getJsonObject("/api/status", useProbe = true)
-        return parseStatus(json)
+        return try {
+            val json = getJsonObject("/api/activity/snapshot", useProbe = true)
+            parseActivitySnapshot(json)
+        } catch (e: CatalogException) {
+            if (e.message?.contains("HTTP 404") == true || e.message?.contains("not found", ignoreCase = true) == true) {
+                val json = getJsonObject("/api/status", useProbe = true)
+                parseStatus(json)
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun cancelDownload(downloadId: String) {
@@ -297,9 +306,10 @@ class ShelfmarkClient(
     }
 
     suspend fun dismissActivity(downloadId: String) {
+        val key = if (downloadId.startsWith("download:")) downloadId else "download:$downloadId"
         val payload = JSONObject()
             .put("item_type", "download")
-            .put("item_key", downloadId)
+            .put("item_key", key)
         postJson("/api/activity/dismiss", payload, useProbe = true)
     }
 
@@ -643,6 +653,31 @@ class ShelfmarkClient(
                 book.subtitle?.let { put("subtitle", it) }
                 release.language?.let { put("language", it) }
             }
+        }
+
+        internal fun parseActivitySnapshot(json: JSONObject): ShelfmarkStatusSnapshot {
+            val statusJson = json.optJSONObject("status") ?: json
+            val dismissedArr = json.optJSONArray("dismissed")
+            val dismissedKeys = HashSet<String>()
+            if (dismissedArr != null) {
+                for (i in 0 until dismissedArr.length()) {
+                    val obj = dismissedArr.optJSONObject(i) ?: continue
+                    val type = obj.optNullableString("item_type")
+                    if (type == null || type.equals("download", ignoreCase = true)) {
+                        obj.optNullableString("item_key")?.let { raw ->
+                            dismissedKeys += raw
+                            dismissedKeys += raw.removePrefix("download:")
+                        }
+                    }
+                }
+            }
+            val parsed = parseStatus(statusJson)
+            if (dismissedKeys.isEmpty()) return parsed
+            return ShelfmarkStatusSnapshot(
+                parsed.items.filterNot { item ->
+                    item.bucket.isTerminal && (item.id in dismissedKeys || "download:${item.id}" in dismissedKeys)
+                },
+            )
         }
 
         internal fun parseStatus(json: JSONObject): ShelfmarkStatusSnapshot {
