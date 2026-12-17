@@ -42,6 +42,7 @@ class ShelfmarkRepository(
     private val recentBooksByTitle = ConcurrentHashMap<String, ShelfmarkBook>()
 
     private var knownCompletedIds: Set<String>? = null
+    private var lastStatusFetchMs: Long = 0L
     private var delayedRefreshJob: Job? = null
 
     fun client(): ShelfmarkClient? = connection.value?.let(::ShelfmarkClient)
@@ -61,7 +62,8 @@ class ShelfmarkRepository(
         _config.value = cfg
         _sources.value = srcs.filter { it.enabled && it.supportsEbooks }
         knownCompletedIds = null
-        refreshStatus()
+        lastStatusFetchMs = 0L
+        refreshStatus(force = true, showIndicator = false)
         return candidate
     }
 
@@ -72,6 +74,7 @@ class ShelfmarkRepository(
         _status.value = ShelfmarkStatusSnapshot()
         _statusError.value = null
         knownCompletedIds = null
+        lastStatusFetchMs = 0L
         delayedRefreshJob?.cancel()
         recentBooksBySourceId.clear()
         recentBooksByTitle.clear()
@@ -115,14 +118,19 @@ class ShelfmarkRepository(
         recentBooksBySourceId[release.sourceId] = book
         recentBooksByTitle[normalizeSearch(book.title)] = book
         c.queueDownload(book, release)
-        refreshStatus()
+        refreshStatus(force = true, showIndicator = false)
     }
 
-    suspend fun refreshStatus(): ShelfmarkStatusSnapshot {
+    suspend fun refreshStatus(force: Boolean = true, showIndicator: Boolean = false): ShelfmarkStatusSnapshot {
         val c = client() ?: return ShelfmarkStatusSnapshot()
-        _statusRefreshing.value = true
+        val now = System.currentTimeMillis()
+        if (!force && lastStatusFetchMs > 0L && now - lastStatusFetchMs < STATUS_CACHE_TTL_MS) {
+            return _status.value
+        }
+        if (showIndicator) _statusRefreshing.value = true
         return try {
             val snapshot = c.getStatus()
+            lastStatusFetchMs = System.currentTimeMillis()
             _status.value = snapshot
             _statusError.value = null
             handleCompletionTransitions(snapshot)
@@ -133,26 +141,30 @@ class ShelfmarkRepository(
             _statusError.value = userMessage(e)
             _status.value
         } finally {
-            _statusRefreshing.value = false
+            if (showIndicator) _statusRefreshing.value = false
         }
     }
 
     suspend fun cancelDownload(downloadId: String) {
         val c = client() ?: return
         c.cancelDownload(downloadId)
-        refreshStatus()
+        refreshStatus(force = true, showIndicator = false)
     }
 
     suspend fun retryDownload(downloadId: String) {
         val c = client() ?: return
         c.retryDownload(downloadId)
-        refreshStatus()
+        refreshStatus(force = true, showIndicator = false)
     }
 
     suspend fun dismissActivity(downloadId: String) {
         val c = client() ?: return
         c.dismissActivity(downloadId)
-        refreshStatus()
+        // Optimistically drop the dismissed item immediately so UI reflects dismissal without flicker.
+        _status.update { current ->
+            ShelfmarkStatusSnapshot(current.items.filterNot { it.id == downloadId })
+        }
+        refreshStatus(force = true, showIndicator = false)
     }
 
     fun resolveBookForDownload(item: ShelfmarkDownloadItem): ShelfmarkBook? {
@@ -228,6 +240,8 @@ class ShelfmarkRepository(
     }
 
     companion object {
+        const val STATUS_CACHE_TTL_MS = 15L * 60L * 1000L
+
         fun userMessage(error: Throwable): String = when (error) {
             is AuthenticationException -> "Shelfmark rejected the API key. Check your SHELFMARK_API_KEY."
             is CatalogException -> error.message ?: "Shelfmark returned an unexpected error."

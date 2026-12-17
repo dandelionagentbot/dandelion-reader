@@ -141,16 +141,17 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         viewModelScope.launch {
-            combine(connection, status, browseVisible, activitySheetOpen, releasesUi) { conn, snap, visible, activityOpen, releases ->
-                conn != null && (snap.activeCount > 0 || visible || activityOpen || releases != null)
-            }.distinctUntilChanged().collect { shouldPoll ->
+            // Only poll silently while there is an active in-progress download.
+            // Never auto-reload the Browse tab when idle.
+            combine(connection, status) { conn, snap ->
+                conn != null && snap.activeCount > 0
+            }.distinctUntilChanged().collect { hasActiveDownloads ->
                 pollingJob?.cancel()
-                if (shouldPoll) {
+                if (hasActiveDownloads) {
                     pollingJob = viewModelScope.launch {
                         while (isActive) {
-                            val intervalMs = if (status.value.activeCount > 0 || activitySheetOpen.value) 3_000L else 12_000L
-                            delay(intervalMs)
-                            repository.refreshStatus()
+                            delay(4_000L)
+                            repository.refreshStatus(force = true, showIndicator = false)
                         }
                     }
                 }
@@ -165,7 +166,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
                 if (config.value == null || sources.value.isEmpty()) {
                     repository.refreshMetadataAndSources()
                 }
-                repository.refreshStatus()
+                repository.refreshStatus(force = false, showIndicator = false)
             }
         }
     }
@@ -176,7 +177,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
                 if (config.value == null || sources.value.isEmpty()) {
                     repository.refreshMetadataAndSources()
                 }
-                repository.refreshStatus()
+                repository.refreshStatus(force = false, showIndicator = false)
             }
         }
     }
@@ -257,7 +258,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshBrowse() {
         viewModelScope.launch {
             repository.refreshMetadataAndSources()
-            repository.refreshStatus()
+            repository.refreshStatus(force = true, showIndicator = true)
             val q = _searchUi.value.query
             if (q.isNotBlank()) {
                 runSearch(query = q, sort = _searchUi.value.sort, page = 1, append = false)
@@ -357,16 +358,18 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openActivitySheet() {
         _activitySheetOpen.value = true
-        refreshStatus()
+        viewModelScope.launch {
+            repository.refreshStatus(force = true, showIndicator = false)
+        }
     }
 
     fun closeActivitySheet() {
         _activitySheetOpen.value = false
     }
 
-    fun refreshStatus() {
+    fun refreshStatus(manual: Boolean = true) {
         viewModelScope.launch {
-            repository.refreshStatus()
+            repository.refreshStatus(force = true, showIndicator = manual)
         }
     }
 
@@ -440,7 +443,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     private fun refreshInitialState() {
         viewModelScope.launch {
             repository.refreshMetadataAndSources()
-            repository.refreshStatus()
+            repository.refreshStatus(force = false, showIndicator = false)
         }
     }
 

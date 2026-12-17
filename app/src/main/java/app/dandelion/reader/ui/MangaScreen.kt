@@ -26,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -1093,15 +1095,17 @@ private fun MangaBrowseTab(
                 top = insets.calculateTopPadding() + 14.dp,
                 bottom = insets.calculateBottomPadding() + 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.Top,
         ) {
             item(key = "header", contentType = "header") {
-                MangaTabHeader(
-                    title = "Browse",
-                    incognito = incognito,
-                    onSwitchMode = onSwitchMode,
-                    onSettings = onSettings,
-                )
+                Box(Modifier.padding(bottom = 12.dp)) {
+                    MangaTabHeader(
+                        title = "Browse",
+                        incognito = incognito,
+                        onSwitchMode = onSwitchMode,
+                        onSettings = onSettings,
+                    )
+                }
             }
 
         // Section switcher: Sources | Extensions | Migrate
@@ -1109,6 +1113,7 @@ private fun MangaBrowseTab(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .padding(bottom = 12.dp)
                     .background(Ink.Raised, RoundedCornerShape(12.dp))
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1153,104 +1158,120 @@ private fun MangaBrowseTab(
         when (section) {
             BrowseSection.SOURCES -> {
                 item(key = "search", contentType = "search") {
-                    SearchField(
-                        state = searchState,
-                        placeholder = "Search sources or titles…",
-                        onSearch = {
-                            val q = searchState.text.toString()
-                            if (q.isNotBlank()) vm.runGlobalSearch(q)
-                        },
-                        onClear = vm::clearGlobalSearch,
-                        trailing = {
-                            val currentQuery = searchState.text.toString()
-                            Surface(
-                                onClick = {
-                                    if (globalActive) {
-                                        focusManager.clearFocus()
-                                        vm.clearGlobalSearch()
-                                    } else if (currentQuery.isNotBlank()) {
-                                        focusManager.clearFocus()
-                                        vm.runGlobalSearch(currentQuery)
-                                    }
-                                },
-                                color = when {
-                                    globalActive -> Ink.Accent.copy(alpha = .20f)
-                                    currentQuery.isNotBlank() -> Ink.Raised
-                                    else -> Ink.Raised.copy(alpha = .65f)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.padding(end = 10.dp),
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Box(Modifier.padding(bottom = 12.dp)) {
+                        SearchField(
+                            state = searchState,
+                            placeholder = "Search sources or titles…",
+                            onSearch = {
+                                val q = searchState.text.toString()
+                                if (q.isNotBlank()) vm.runGlobalSearch(q)
+                            },
+                            onClear = vm::clearGlobalSearch,
+                            trailing = {
+                                val currentQuery = searchState.text.toString()
+                                Surface(
+                                    onClick = {
+                                        if (globalActive) {
+                                            focusManager.clearFocus()
+                                            vm.clearGlobalSearch()
+                                        } else if (currentQuery.isNotBlank()) {
+                                            focusManager.clearFocus()
+                                            vm.runGlobalSearch(currentQuery)
+                                        }
+                                    },
+                                    color = when {
+                                        globalActive -> Ink.Accent.copy(alpha = .20f)
+                                        currentQuery.isNotBlank() -> Ink.Raised
+                                        else -> Ink.Raised.copy(alpha = .65f)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.padding(end = 10.dp),
                                 ) {
-                                    val highlight = globalActive || currentQuery.isNotBlank()
-                                    Icon(
-                                        Symbols.Browse,
-                                        "Global search",
-                                        Modifier.size(15.dp),
-                                        tint = if (highlight) Ink.Accent else Ink.Muted,
-                                    )
-                                    Text(
-                                        if (globalActive) "Sources" else "Global",
-                                        color = if (highlight) Ink.Accent else Ink.Muted,
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        val highlight = globalActive || currentQuery.isNotBlank()
+                                        Icon(
+                                            Symbols.Browse,
+                                            "Global search",
+                                            Modifier.size(15.dp),
+                                            tint = if (highlight) Ink.Accent else Ink.Muted,
+                                        )
+                                        Text(
+                                            if (globalActive) "Sources" else "Global",
+                                            color = if (highlight) Ink.Accent else Ink.Muted,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
 
                 if (globalActive) {
-                    items(globalResults, key = { "gs:${it.source.id}" }, contentType = { "global-result" }) { result ->
+                    itemsIndexed(globalResults, key = { _, it -> "gs:${it.source.id}" }, contentType = { _, _ -> "global-result" }) { idx, result ->
+                        val shape = fusedBrowseShape(idx, globalResults.lastIndex)
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Ink.Surface.copy(alpha = .7f))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .clip(shape)
+                                .background(Ink.Surface),
                         ) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(result.source.displayName, color = Ink.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                Text(result.source.lang.uppercase(), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
-                            }
-                            when {
-                                result.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Ink.Accent, trackColor = Ink.Line)
-                                result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                                result.items.isEmpty() -> Text("No results", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                                else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(result.items.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
-                                        Column(
-                                            Modifier.width(96.dp).clickable { vm.openRemoteSeriesDetail(manga) },
-                                        ) {
-                                            Box {
-                                                BrowseRemoteCover(manga, vm, Modifier.width(96.dp).height(140.dp))
-                                                if (manga.inLibrary) {
-                                                    Surface(
-                                                        color = Ink.Background.copy(alpha = .9f),
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
-                                                    ) {
-                                                        Text("In library", color = Ink.Accent, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            Column(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(result.source.displayName, color = Ink.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                    Text(result.source.lang.uppercase(), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                                }
+                                when {
+                                    result.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Ink.Accent, trackColor = Ink.Line)
+                                    result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                    result.items.isEmpty() -> Text("No results", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                    else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(result.items.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
+                                            Column(
+                                                Modifier.width(96.dp).clickable { vm.openRemoteSeriesDetail(manga) },
+                                            ) {
+                                                Box {
+                                                    BrowseRemoteCover(manga, vm, Modifier.width(96.dp).height(140.dp))
+                                                    if (manga.inLibrary) {
+                                                        Surface(
+                                                            color = Ink.Background.copy(alpha = .9f),
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                                                        ) {
+                                                            Text("In library", color = Ink.Accent, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                        }
                                                     }
                                                 }
+                                                Spacer(Modifier.height(5.dp))
+                                                Text(manga.title, color = Ink.Text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             }
-                                            Spacer(Modifier.height(5.dp))
-                                            Text(manga.title, color = Ink.Text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
+                            }
+                            if (idx < globalResults.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    thickness = .5.dp,
+                                    color = Ink.Line.copy(alpha = .4f),
+                                )
                             }
                         }
                     }
                 } else {
                     if (languages.size > 2) {
                         item(key = "langs", contentType = "langs") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyRow(
+                                modifier = Modifier.padding(bottom = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 items(languages, key = { "lang:$it" }) { lang ->
                                     FilterChip(
                                         selected = selectedLang == lang,
@@ -1264,7 +1285,7 @@ private fun MangaBrowseTab(
 
                     if (error != null) {
                         item(key = "err", contentType = "err") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(error.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
                                 TextButton(vm::loadSources) { Text("Retry") }
                             }
@@ -1273,19 +1294,43 @@ private fun MangaBrowseTab(
 
                     if (pinnedSources.isNotEmpty()) {
                         item(key = "pinned-header", contentType = "section") {
-                            Text("Pinned sources", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "Pinned sources",
+                                color = Ink.Accent,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                            )
                         }
-                        items(pinnedSources, key = { "pin:${it.id}" }, contentType = { "source" }) { src ->
-                            SourceRow(src, pinned = true, onOpen = { vm.openSource(src) }, onPin = { vm.togglePinSource(src.id) })
+                        itemsIndexed(pinnedSources, key = { _, it -> "pin:${it.id}" }, contentType = { _, _ -> "source" }) { idx, src ->
+                            SourceRow(
+                                source = src,
+                                pinned = true,
+                                shape = fusedBrowseShape(idx, pinnedSources.lastIndex),
+                                showDivider = idx < pinnedSources.lastIndex,
+                                onOpen = { vm.openSource(src) },
+                                onPin = { vm.togglePinSource(src.id) },
+                            )
                         }
                     }
 
                     if (otherSources.isNotEmpty()) {
                         item(key = "all-header", contentType = "section") {
-                            Text(if (pinnedSources.isNotEmpty()) "All sources" else "Installed sources", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                if (pinnedSources.isNotEmpty()) "All sources" else "Installed sources",
+                                color = Ink.Muted,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(top = if (pinnedSources.isNotEmpty()) 18.dp else 4.dp, bottom = 8.dp),
+                            )
                         }
-                        items(otherSources, key = { "src:${it.id}" }, contentType = { "source" }) { src ->
-                            SourceRow(src, pinned = false, onOpen = { vm.openSource(src) }, onPin = { vm.togglePinSource(src.id) })
+                        itemsIndexed(otherSources, key = { _, it -> "src:${it.id}" }, contentType = { _, _ -> "source" }) { idx, src ->
+                            SourceRow(
+                                source = src,
+                                pinned = false,
+                                shape = fusedBrowseShape(idx, otherSources.lastIndex),
+                                showDivider = idx < otherSources.lastIndex,
+                                onOpen = { vm.openSource(src) },
+                                onPin = { vm.togglePinSource(src.id) },
+                            )
                         }
                     }
 
@@ -1307,15 +1352,20 @@ private fun MangaBrowseTab(
 
             BrowseSection.EXTENSIONS -> {
                 item(key = "ext-search", contentType = "search") {
-                    SearchField(
-                        state = extSearchState,
-                        placeholder = "Search providers from server repos…",
-                    )
+                    Box(Modifier.padding(bottom = 12.dp)) {
+                        SearchField(
+                            state = extSearchState,
+                            placeholder = "Search providers from server repos…",
+                        )
+                    }
                 }
 
                 if (extLanguages.size > 2) {
                     item(key = "ext-langs", contentType = "langs") {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyRow(
+                            modifier = Modifier.padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             items(extLanguages, key = { "extlang:$it" }) { lang ->
                                 FilterChip(
                                     selected = extSelectedLang == lang,
@@ -1329,7 +1379,7 @@ private fun MangaBrowseTab(
 
                 if (extensionsError != null) {
                     item(key = "ext-err", contentType = "err") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(extensionsError.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
                             TextButton({ vm.loadExtensions(refreshOnline = true) }) { Text("Retry") }
                         }
@@ -1338,7 +1388,10 @@ private fun MangaBrowseTab(
 
                 if (filteredOutdated.isNotEmpty()) {
                     item(key = "ext-updates-header", contentType = "section") {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
                                 "Updates available (${filteredOutdated.size})",
                                 color = Ink.Warm,
@@ -1353,11 +1406,13 @@ private fun MangaBrowseTab(
                             }
                         }
                     }
-                    items(filteredOutdated, key = { "ext-upd:${it.pkgName}" }, contentType = { "ext" }) { ext ->
+                    itemsIndexed(filteredOutdated, key = { _, it -> "ext-upd:${it.pkgName}" }, contentType = { _, _ -> "ext" }) { idx, ext ->
                         ExtensionRow(
                             ext = ext,
                             busy = ext.pkgName in busyPkgs,
                             action = ExtensionAction.UPDATE,
+                            shape = fusedBrowseShape(idx, filteredOutdated.lastIndex),
+                            showDivider = idx < filteredOutdated.lastIndex,
                             onAction = { vm.updateExtension(ext) },
                         )
                     }
@@ -1365,13 +1420,20 @@ private fun MangaBrowseTab(
 
                 if (filteredInstalled.isNotEmpty()) {
                     item(key = "ext-installed-header", contentType = "section") {
-                        Text("Installed (${filteredInstalled.size})", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "Installed (${filteredInstalled.size})",
+                            color = Ink.Accent,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(top = if (filteredOutdated.isNotEmpty()) 18.dp else 4.dp, bottom = 8.dp),
+                        )
                     }
-                    items(filteredInstalled, key = { "ext-inst:${it.pkgName}" }, contentType = { "ext" }) { ext ->
+                    itemsIndexed(filteredInstalled, key = { _, it -> "ext-inst:${it.pkgName}" }, contentType = { _, _ -> "ext" }) { idx, ext ->
                         ExtensionRow(
                             ext = ext,
                             busy = ext.pkgName in busyPkgs,
                             action = ExtensionAction.UNINSTALL,
+                            shape = fusedBrowseShape(idx, filteredInstalled.lastIndex),
+                            showDivider = idx < filteredInstalled.lastIndex,
                             onAction = { vm.uninstallExtension(ext) },
                         )
                     }
@@ -1379,13 +1441,23 @@ private fun MangaBrowseTab(
 
                 if (filteredAvailable.isNotEmpty()) {
                     item(key = "ext-avail-header", contentType = "section") {
-                        Text("Available in server repo (${filteredAvailable.size})", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "Available in server repo (${filteredAvailable.size})",
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(
+                                top = if (filteredOutdated.isNotEmpty() || filteredInstalled.isNotEmpty()) 18.dp else 4.dp,
+                                bottom = 8.dp,
+                            ),
+                        )
                     }
-                    items(filteredAvailable, key = { "ext-avail:${it.pkgName}" }, contentType = { "ext" }) { ext ->
+                    itemsIndexed(filteredAvailable, key = { _, it -> "ext-avail:${it.pkgName}" }, contentType = { _, _ -> "ext" }) { idx, ext ->
                         ExtensionRow(
                             ext = ext,
                             busy = ext.pkgName in busyPkgs,
                             action = ExtensionAction.INSTALL,
+                            shape = fusedBrowseShape(idx, filteredAvailable.lastIndex),
+                            showDivider = idx < filteredAvailable.lastIndex,
                             onAction = { vm.installExtension(ext) },
                         )
                     }
@@ -1412,6 +1484,7 @@ private fun MangaBrowseTab(
                         "Pick a provider to move series to a working source while keeping your reading progress and shelves.",
                         color = Ink.Muted,
                         style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
 
@@ -1424,15 +1497,15 @@ private fun MangaBrowseTab(
                         }
                     }
                 } else {
-                    items(migrateGroups, key = { "mig-src:${it.first}" }, contentType = { "mig-src" }) { (sourceKey, meta, list) ->
+                    itemsIndexed(migrateGroups, key = { _, it -> "mig-src:${it.first}" }, contentType = { _, _ -> "mig-src" }) { groupIdx, (sourceKey, meta, list) ->
                         val (sourceName, isMissing) = meta
                         val expanded = expandedMigrateSource == sourceKey
+                        val shape = fusedBrowseShape(groupIdx, migrateGroups.lastIndex)
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Ink.Surface.copy(alpha = .75f))
-                                .border(.5.dp, if (isMissing) Ink.Error.copy(alpha = .4f) else Ink.Line.copy(alpha = .45f), RoundedCornerShape(14.dp)),
+                                .clip(shape)
+                                .background(Ink.Surface),
                         ) {
                             Row(
                                 Modifier
@@ -1446,9 +1519,7 @@ private fun MangaBrowseTab(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(sourceName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         if (isMissing) {
-                                            Surface(color = Ink.Error.copy(alpha = .16f), shape = RoundedCornerShape(6.dp)) {
-                                                Text("Unavailable", color = Ink.Error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
-                                            }
+                                            Text("Unavailable", color = Ink.Error, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                     Text("${list.size} series in library", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -1456,7 +1527,11 @@ private fun MangaBrowseTab(
                                 Icon(if (expanded) Symbols.Up else Symbols.Down, null, Modifier.size(18.dp), tint = Ink.Muted)
                             }
                             if (expanded) {
-                                HorizontalDivider(color = Ink.Line.copy(alpha = .5f))
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    thickness = .5.dp,
+                                    color = Ink.Line.copy(alpha = .4f),
+                                )
                                 list.forEachIndexed { idx, series ->
                                     Row(
                                         Modifier
@@ -1481,6 +1556,13 @@ private fun MangaBrowseTab(
                                     }
                                 }
                             }
+                            if (groupIdx < migrateGroups.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    thickness = .5.dp,
+                                    color = Ink.Line.copy(alpha = .4f),
+                                )
+                            }
                         }
                     }
                 }
@@ -1490,6 +1572,13 @@ private fun MangaBrowseTab(
     }
 }
 
+private fun fusedBrowseShape(index: Int, lastIndex: Int): Shape = when {
+    index == 0 && index == lastIndex -> RoundedCornerShape(14.dp)
+    index == 0 -> RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+    index == lastIndex -> RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp)
+    else -> RectangleShape
+}
+
 private enum class ExtensionAction { INSTALL, UNINSTALL, UPDATE }
 
 @Composable
@@ -1497,56 +1586,68 @@ private fun ExtensionRow(
     ext: RemoteMangaExtension,
     busy: Boolean,
     action: ExtensionAction,
+    shape: Shape,
+    showDivider: Boolean,
     onAction: () -> Unit,
 ) {
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Ink.Surface.copy(alpha = .75f))
-            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clip(shape)
+            .background(Ink.Surface),
     ) {
-        Icon(Symbols.Extensions, null, Modifier.size(19.dp), tint = if (ext.hasUpdate) Ink.Warm else Ink.Accent)
-        Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    ext.name,
-                    color = Ink.Text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (ext.isObsolete) {
-                    Surface(color = Ink.Error.copy(alpha = .16f), shape = RoundedCornerShape(6.dp)) {
-                        Text("Obsolete", color = Ink.Error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Symbols.Extensions, null, Modifier.size(19.dp), tint = if (ext.hasUpdate) Ink.Warm else Ink.Accent)
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        ext.name,
+                        color = Ink.Text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (ext.isObsolete) {
+                        Text("Obsolete", color = Ink.Error, style = MaterialTheme.typography.labelSmall)
                     }
                 }
+                val meta = buildList {
+                    if (ext.lang.isNotBlank()) add(ext.lang.uppercase())
+                    if (ext.versionName.isNotBlank()) add("v${ext.versionName}")
+                    if (ext.isNsfw) add("18+")
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            val meta = buildList {
-                if (ext.lang.isNotBlank()) add(ext.lang.uppercase())
-                if (ext.versionName.isNotBlank()) add("v${ext.versionName}")
-                if (ext.isNsfw) add("18+")
-            }.joinToString(" · ")
-            if (meta.isNotBlank()) {
-                Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (busy) {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
+                }
+            } else {
+                val (icon, description, tint) = when (action) {
+                    ExtensionAction.INSTALL -> Triple(Symbols.Download, "Install ${ext.name}", Ink.Accent)
+                    ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, "Uninstall ${ext.name}", Ink.Muted)
+                    ExtensionAction.UPDATE -> Triple(Symbols.Refresh, "Update ${ext.name}", Ink.Warm)
+                }
+                IconButton(onClick = onAction) {
+                    Icon(icon, description, Modifier.size(20.dp), tint = tint)
+                }
             }
         }
-        if (busy) {
-            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
-            }
-        } else {
-            val (icon, description, tint) = when (action) {
-                ExtensionAction.INSTALL -> Triple(Symbols.Download, "Install ${ext.name}", Ink.Accent)
-                ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, "Uninstall ${ext.name}", Ink.Muted)
-                ExtensionAction.UPDATE -> Triple(Symbols.Refresh, "Update ${ext.name}", Ink.Warm)
-            }
-            IconButton(onClick = onAction) {
-                Icon(icon, description, Modifier.size(20.dp), tint = tint)
-            }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                thickness = .5.dp,
+                color = Ink.Line.copy(alpha = .4f),
+            )
         }
     }
 }
@@ -1555,32 +1656,46 @@ private fun ExtensionRow(
 private fun SourceRow(
     source: RemoteMangaSource,
     pinned: Boolean,
+    shape: Shape,
+    showDivider: Boolean,
     onOpen: () -> Unit,
     onPin: () -> Unit,
 ) {
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Ink.Surface.copy(alpha = .7f))
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clip(shape)
+            .background(Ink.Surface),
     ) {
-        Icon(Symbols.Browse, null, Modifier.size(20.dp), tint = Ink.Accent)
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(source.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                buildList {
-                    add(source.lang.uppercase())
-                    if (source.supportsLatest) add("Popular & Latest") else add("Popular")
-                }.joinToString(" · "),
-                color = Ink.Muted,
-                style = MaterialTheme.typography.bodySmall,
-            )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpen)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Symbols.Browse, null, Modifier.size(20.dp), tint = Ink.Accent)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(source.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    buildList {
+                        add(source.lang.uppercase())
+                        if (source.supportsLatest) add("Popular & Latest") else add("Popular")
+                    }.joinToString(" · "),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            IconButton(onPin) {
+                Icon(Symbols.Pin, if (pinned) "Unpin source" else "Pin source", Modifier.size(18.dp), tint = if (pinned) Ink.Warm else Ink.Muted)
+            }
         }
-        IconButton(onPin) {
-            Icon(Symbols.Pin, if (pinned) "Unpin source" else "Pin source", Modifier.size(18.dp), tint = if (pinned) Ink.Warm else Ink.Muted)
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                thickness = .5.dp,
+                color = Ink.Line.copy(alpha = .4f),
+            )
         }
     }
 }

@@ -195,7 +195,6 @@ fun SettingsSheet(
     val servers by vm.servers.collectAsStateWithLifecycle()
     val shelfmarkConnection by shelfmarkVm.connection.collectAsStateWithLifecycle()
     val shelfmarkSources by shelfmarkVm.sources.collectAsStateWithLifecycle()
-    val shelfmarkStatus by shelfmarkVm.status.collectAsStateWithLifecycle()
     var confirmRemoveAll by remember { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
@@ -313,13 +312,6 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                val activitySubtitle = when {
-                    shelfmarkStatus.errorCount > 0 -> "${shelfmarkStatus.errorCount} failed · tap to retry or switch source"
-                    shelfmarkStatus.activeCount > 0 -> "${shelfmarkStatus.activeCount} downloading"
-                    shelfmarkStatus.completed.isNotEmpty() -> "${shelfmarkStatus.completed.size} completed"
-                    else -> "View queue and download errors"
-                }
-                ActionRow("Shelfmark activity", Symbols.Download, activitySubtitle) { dismiss(); shelfmarkVm.openActivitySheet() }
                 ActionRow("Edit Shelfmark", Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
             }
 

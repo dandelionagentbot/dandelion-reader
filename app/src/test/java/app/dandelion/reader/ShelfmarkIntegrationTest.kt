@@ -195,34 +195,54 @@ class ShelfmarkIntegrationTest {
             assertEquals("ebook", sent.getString("content_type"))
             assertTrue(sent.getJSONObject("extra").getBoolean("freeleech"))
 
-            // 5. Status parsing prioritizes errors with detailed status_message and retry_available
+            // 5. Activity snapshot parsing filters dismissed terminal entries and prioritizes errors
             server.enqueue(
                 MockResponse().setResponseCode(200).setBody(
                     """{
-                        "downloading":{
-                            "slskd:active":{"id":"slskd:active","title":"Dune Messiah","author":"Frank Herbert","progress":45,"status_message":"Downloading 45%","source":"slskd","source_display_name":"Soulseek (slskd)","extra":{"username":"peer1"}}
+                        "status":{
+                            "downloading":{
+                                "slskd:active":{"id":"slskd:active","title":"Dune Messiah","author":"Frank Herbert","progress":45,"status_message":"Downloading 45%","source":"slskd","source_display_name":"Soulseek (slskd)","extra":{"username":"peer1"}}
+                            },
+                            "error":{
+                                "7:magnet:pdf":{"id":"7:magnet:pdf","title":"Dune","author":"Frank Herbert","status_message":"Tracker returned 503 timeout","source":"prowlarr","source_display_name":"Prowlarr","indexer":"Tracker A","retry_available":true}
+                            },
+                            "complete":{
+                                "slskd:dismissed":{"id":"slskd:dismissed","title":"Already Dismissed","author":"Author","source":"slskd"},
+                                "slskd:visible":{"id":"slskd:visible","title":"Visible Complete","author":"Author","source":"slskd"}
+                            },
+                            "queued":{},
+                            "resolving":{},
+                            "locating":{},
+                            "cancelled":{}
                         },
-                        "error":{
-                            "7:magnet:pdf":{"id":"7:magnet:pdf","title":"Dune","author":"Frank Herbert","status_message":"Tracker returned 503 timeout","source":"prowlarr","source_display_name":"Prowlarr","indexer":"Tracker A","retry_available":true}
-                        },
-                        "complete":{},
-                        "queued":{},
-                        "resolving":{},
-                        "locating":{},
-                        "cancelled":{}
+                        "dismissed":[
+                            {"item_type":"download","item_key":"download:slskd:dismissed"}
+                        ]
                     }""",
                 ),
             )
             val snap = client.getStatus()
             assertEquals(1, snap.errorCount)
             assertEquals(1, snap.activeCount)
+            assertEquals(listOf("slskd:visible"), snap.completed.map { it.id })
             val err = snap.errors.single()
             assertEquals("Tracker returned 503 timeout", err.statusMessage)
             assertEquals("Prowlarr · Tracker A", err.sourceLabel)
             assertTrue(err.retryAvailable)
             assertEquals(0.45f, snap.active.single().progress!!, 0.001f)
             assertEquals("Soulseek (slskd) · peer1", snap.active.single().sourceLabel)
-            server.takeRequest()
+            val snapReq = server.takeRequest()
+            assertEquals("/api/activity/snapshot", snapReq.path)
+
+            // 5b. dismissActivity prefixes download: on item_key
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+            client.dismissActivity("slskd:visible")
+            val dismissReq = server.takeRequest()
+            assertEquals("POST", dismissReq.method)
+            assertEquals("/api/activity/dismiss", dismissReq.path)
+            val dismissBody = JSONObject(dismissReq.body.readUtf8())
+            assertEquals("download", dismissBody.getString("item_type"))
+            assertEquals("download:slskd:visible", dismissBody.getString("item_key"))
 
             // 6. Unauthorized returns AuthenticationException
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"Unauthorized"}"""))

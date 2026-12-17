@@ -354,11 +354,6 @@ fun DandelionApp(
                 if (shelfmarkReleases == null && shelfmarkActivityOpen) {
                     ShelfmarkActivitySheet(
                         vm = shelfmarkVm,
-                        onRefreshLibrary = {
-                            vm.repository.refresh(forceFull = false)
-                            shelfmarkVm.closeActivitySheet()
-                            vm.destination(Destination.LIBRARY)
-                        },
                         onFallbackToSearch = {
                             vm.destination(Destination.BROWSE)
                         },

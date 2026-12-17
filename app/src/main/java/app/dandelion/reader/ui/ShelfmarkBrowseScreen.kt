@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -17,13 +18,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -51,13 +50,10 @@ fun ShelfmarkBrowseTab(
     insets: PaddingValues,
     onSettings: () -> Unit,
     onConnectShelfmark: () -> Unit,
-    onRefreshLibrary: () -> Unit,
-    onOpenLibraryTab: () -> Unit,
     onSwitchMode: ((AppMode) -> Unit)? = null,
 ) {
     val connection by vm.connection.collectAsStateWithLifecycle()
     val config by vm.config.collectAsStateWithLifecycle()
-    val sources by vm.sources.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
     val statusError by vm.statusError.collectAsStateWithLifecycle()
     val statusRefreshing by vm.statusRefreshing.collectAsStateWithLifecycle()
@@ -102,16 +98,17 @@ fun ShelfmarkBrowseTab(
 
     val sortOptions = config?.sortOptions ?: ShelfmarkConfig.defaultSortOptions
     val gridState = rememberLazyGridState()
+    val isSearchingOrShowingResults = searchUi.hasSearched || vm.searchState.text.isNotBlank()
 
     PullToRefreshBox(
-        isRefreshing = statusRefreshing || (searchUi.loading && searchUi.books.isNotEmpty()),
+        isRefreshing = statusRefreshing,
         onRefresh = vm::refreshBrowse,
         state = pullState,
         modifier = Modifier.fillMaxSize(),
         indicator = {
             PullToRefreshDefaults.Indicator(
                 state = pullState,
-                isRefreshing = statusRefreshing || (searchUi.loading && searchUi.books.isNotEmpty()),
+                isRefreshing = statusRefreshing,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
                 containerColor = Ink.Raised,
                 color = Ink.Accent,
@@ -204,28 +201,25 @@ fun ShelfmarkBrowseTab(
                 }
             }
 
-            if (status.errorCount > 0 || status.activeCount > 0 || status.completed.isNotEmpty() || statusError != null) {
+            val showCompletedSummary = !isSearchingOrShowingResults && status.errorCount == 0 && status.activeCount == 0 && status.completed.isNotEmpty()
+            if (status.errorCount > 0 || status.activeCount > 0 || showCompletedSummary || statusError != null) {
                 item(key = "activity_banner", span = { GridItemSpan(maxLineSpan) }, contentType = "activity_banner") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (status.errorCount > 0) {
-                            ShelfmarkErrorSummaryCard(
+                            ShelfmarkErrorSummaryStrip(
                                 errors = status.errors,
                                 onTryAnother = { item -> vm.tryAnotherRelease(item) },
                                 onOpenActivity = vm::openActivitySheet,
                             )
                         }
                         if (status.activeCount > 0) {
-                            ShelfmarkActiveSummaryCard(
+                            ShelfmarkActiveSummaryStrip(
                                 active = status.active,
                                 onOpenActivity = vm::openActivitySheet,
                             )
-                        } else if (status.errorCount == 0 && status.completed.isNotEmpty()) {
-                            ShelfmarkCompletedSummaryCard(
-                                completed = status.completed,
-                                onRefreshLibrary = {
-                                    onRefreshLibrary()
-                                    onOpenLibraryTab()
-                                },
+                        } else if (showCompletedSummary) {
+                            ShelfmarkCompletedSummaryLine(
+                                completedCount = status.completed.size,
                                 onOpenActivity = vm::openActivitySheet,
                             )
                         }
@@ -242,7 +236,7 @@ fun ShelfmarkBrowseTab(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Ink.Muted,
                                 )
-                                TextButton(onClick = vm::refreshStatus) { Text("Retry") }
+                                TextButton(onClick = { vm.refreshStatus(manual = true) }) { Text("Retry") }
                             }
                         }
                     }
@@ -258,6 +252,7 @@ fun ShelfmarkBrowseTab(
                                 ShelfmarkPillChip(
                                     label = option.label,
                                     selected = selected,
+                                    onSheet = false,
                                     onClick = { vm.setSort(option.value) },
                                 )
                             }
@@ -283,15 +278,13 @@ fun ShelfmarkBrowseTab(
 
             when {
                 !searchUi.hasSearched -> {
-                    item(key = "discover_prompt", span = { GridItemSpan(maxLineSpan) }, contentType = "discover_prompt") {
-                        ShelfmarkDiscoverPrompt(
-                            serverName = connection?.displayName.orEmpty(),
-                            sources = sources,
-                            recentQueries = recentQueries,
-                            onSelectQuery = { q -> vm.submitSearch(q) },
-                            onOpenActivity = vm::openActivitySheet,
-                            hasActivity = !status.isEmpty,
-                        )
+                    if (recentQueries.isNotEmpty()) {
+                        item(key = "recent_queries", span = { GridItemSpan(maxLineSpan) }, contentType = "recent_queries") {
+                            ShelfmarkRecentSearches(
+                                recentQueries = recentQueries,
+                                onSelectQuery = { q -> vm.submitSearch(q) },
+                            )
+                        }
                     }
                 }
 
@@ -407,11 +400,12 @@ private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
             color = Ink.Muted,
         )
         Spacer(Modifier.height(22.dp))
+        val palette = LocalAppPalette.current
         Button(
             onClick = onConnect,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = palette.onAccent),
         ) {
             Text("Connect Shelfmark")
             Spacer(Modifier.width(10.dp))
@@ -421,171 +415,115 @@ private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
 }
 
 @Composable
-private fun ShelfmarkDiscoverPrompt(
-    serverName: String,
-    sources: List<ShelfmarkReleaseSource>,
+private fun ShelfmarkRecentSearches(
     recentQueries: List<String>,
     onSelectQuery: (String) -> Unit,
-    onOpenActivity: () -> Unit,
-    hasActivity: Boolean,
 ) {
-    Column(
-        Modifier.fillMaxWidth().padding(top = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Ink.Surface)
-                .border(.5.dp, Ink.Line.copy(alpha = .6f), RoundedCornerShape(18.dp))
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                "Ready to search",
-                style = MaterialTheme.typography.headlineMedium,
-                color = Ink.Text,
-            )
-            Text(
-                "Search by title, author, or series. Native PDF releases and EPUBs (auto-converted by CWA) will appear under each book.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Ink.Muted,
-            )
-            if (sources.isNotEmpty()) {
-                Spacer(Modifier.height(2.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    sources.forEach { src ->
-                        Surface(
-                            color = Ink.Raised,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
-                        ) {
-                            Text(
-                                src.displayName,
-                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                color = Ink.Accent,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                    }
-                }
-            }
-            if (serverName.isNotBlank()) {
-                Text(
-                    "Connected to $serverName",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Ink.Muted.copy(alpha = .85f),
-                )
-            }
-        }
-
-        if (recentQueries.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Recent searches", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    recentQueries.forEach { q ->
-                        ShelfmarkPillChip(label = q, selected = false, onClick = { onSelectQuery(q) })
-                    }
-                }
-            }
-        }
-
-        if (hasActivity) {
-            OutlinedButton(
-                onClick = onOpenActivity,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(.5.dp, Ink.Line),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Accent),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "Recent searches",
+            style = MaterialTheme.typography.labelMedium,
+            color = Ink.Muted,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        recentQueries.forEachIndexed { idx, q ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectQuery(q) }
+                    .padding(vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Symbols.Download, null, Modifier.size(17.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(8.dp))
-                Text("View Shelfmark activity")
+                Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Muted)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    q,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Ink.Text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(Symbols.Forward, null, Modifier.size(15.dp), tint = Ink.Muted.copy(alpha = .7f))
+            }
+            if (idx < recentQueries.lastIndex) {
+                HorizontalDivider(thickness = .5.dp, color = Ink.Line.copy(alpha = .35f))
             }
         }
     }
 }
 
 @Composable
-private fun ShelfmarkErrorSummaryCard(
+private fun ShelfmarkErrorSummaryStrip(
     errors: List<ShelfmarkDownloadItem>,
     onTryAnother: (ShelfmarkDownloadItem) -> Unit,
     onOpenActivity: () -> Unit,
 ) {
-    val palette = LocalAppPalette.current
     val primary = errors.first()
-    Column(
+    Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(palette.errorContainer)
-            .border(.75.dp, Ink.Error.copy(alpha = .55f), RoundedCornerShape(16.dp))
             .clickable(onClick = onOpenActivity)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (errors.size == 1) "DOWNLOAD FAILED" else "${errors.size} DOWNLOADS FAILED",
-                style = MaterialTheme.typography.labelSmall,
-                letterSpacing = 1.4.sp,
-                color = Ink.Error,
-                modifier = Modifier.weight(1f),
-            )
-            Text("Activity", style = MaterialTheme.typography.labelMedium, color = Ink.Error)
-            Spacer(Modifier.width(4.dp))
-            Icon(Symbols.Forward, null, Modifier.size(14.dp), tint = Ink.Error)
-        }
-        Text(
-            primary.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = Ink.Text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Box(
+            Modifier
+                .padding(top = 3.dp)
+                .width(2.5.dp)
+                .height(48.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Ink.Error),
         )
-        if (primary.sourceLabel.isNotBlank()) {
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (errors.size == 1) "Download failed" else "${errors.size} downloads failed",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Ink.Error,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "Activity",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Muted,
+                )
+            }
             Text(
-                primary.sourceLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Muted,
+                buildString {
+                    append(primary.title)
+                    if (primary.sourceLabel.isNotBlank()) append(" · ${primary.sourceLabel}")
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ink.Text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Text(
-            primary.statusMessage ?: "Download failed. Try another source or provider.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Ink.Error,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                onClick = { onTryAnother(primary) },
-                shape = RoundedCornerShape(11.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Ink.Error, contentColor = palette.onError),
+            Text(
+                primary.statusMessage ?: "Download failed. Try another source or provider.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Error.copy(alpha = .9f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                Modifier.padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text("Try another release", style = MaterialTheme.typography.labelMedium)
-            }
-            if (errors.size > 1) {
-                OutlinedButton(
-                    onClick = onOpenActivity,
-                    shape = RoundedCornerShape(11.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    border = BorderStroke(.5.dp, Ink.Error.copy(alpha = .5f)),
-                ) {
-                    Text("See all (${errors.size})", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+                Text(
+                    "Try another release",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Ink.Accent,
+                    modifier = Modifier.clickable { onTryAnother(primary) }.padding(vertical = 4.dp),
+                )
+                if (errors.size > 1) {
+                    Text(
+                        "See all (${errors.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Ink.Muted,
+                        modifier = Modifier.clickable(onClick = onOpenActivity).padding(vertical = 4.dp),
+                    )
                 }
             }
         }
@@ -593,7 +531,7 @@ private fun ShelfmarkErrorSummaryCard(
 }
 
 @Composable
-private fun ShelfmarkActiveSummaryCard(
+private fun ShelfmarkActiveSummaryStrip(
     active: List<ShelfmarkDownloadItem>,
     onOpenActivity: () -> Unit,
 ) {
@@ -601,93 +539,62 @@ private fun ShelfmarkActiveSummaryCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Ink.Surface)
-            .border(.5.dp, Ink.Warm.copy(alpha = .45f), RoundedCornerShape(16.dp))
             .clickable(onClick = onOpenActivity)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (active.size == 1) current.bucket.label.uppercase() else "${active.size} IN PROGRESS",
-                style = MaterialTheme.typography.labelSmall,
-                letterSpacing = 1.4.sp,
-                color = Ink.Warm,
+                if (active.size == 1) "${current.bucket.label} · ${current.title}" else "${active.size} downloading · ${current.title}",
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             current.progress?.let { p ->
+                Spacer(Modifier.width(8.dp))
                 Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
             }
-        }
-        Text(
-            current.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = Ink.Text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val detail = listOfNotNull(
-            current.sourceLabel.takeIf { it.isNotBlank() },
-            current.statusMessage?.takeIf { it.isNotBlank() },
-        ).joinToString(" · ")
-        if (detail.isNotBlank()) {
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (current.progress != null && current.progress > 0f) {
             LinearProgressIndicator(
                 progress = { current.progress },
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
                 color = Ink.Warm,
-                trackColor = Ink.Line,
+                trackColor = Ink.Line.copy(alpha = .5f),
                 drawStopIndicator = {},
             )
         } else {
             LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
                 color = Ink.Warm,
-                trackColor = Ink.Line,
+                trackColor = Ink.Line.copy(alpha = .5f),
             )
         }
     }
 }
 
 @Composable
-private fun ShelfmarkCompletedSummaryCard(
-    completed: List<ShelfmarkDownloadItem>,
-    onRefreshLibrary: () -> Unit,
+private fun ShelfmarkCompletedSummaryLine(
+    completedCount: Int,
     onOpenActivity: () -> Unit,
 ) {
-    val latest = completed.first()
+    val label = if (completedCount == 1) "1 book downloaded" else "$completedCount books downloaded"
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Ink.Surface)
-            .border(.5.dp, Ink.Accent.copy(alpha = .4f), RoundedCornerShape(16.dp))
             .clickable(onClick = onOpenActivity)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Symbols.Check, null, Modifier.size(18.dp), tint = Ink.Accent)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                if (completed.size == 1) latest.title else "${completed.size} books downloaded",
-                style = MaterialTheme.typography.titleMedium,
-                color = Ink.Text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "Sent to Calibre-Web-Automated",
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Muted,
-            )
-        }
-        TextButton(onClick = onRefreshLibrary) {
-            Text("Library", color = Ink.Accent)
-        }
+        Icon(Symbols.Check, null, Modifier.size(14.dp), tint = Ink.Accent)
+        Spacer(Modifier.width(7.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = Ink.Muted,
+        )
     }
 }
 
@@ -859,10 +766,10 @@ fun ShelfmarkReleasesSheet(
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.Top,
         ) {
             item(key = "book_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
                         ShelfmarkCover(
                             coverUrl = ui.book.coverUrl,
@@ -910,10 +817,8 @@ fun ShelfmarkReleasesSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Ink.Raised.copy(alpha = .45f))
                                 .clickable { showSynopsis = !showSynopsis }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(vertical = 4.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -944,41 +849,55 @@ fun ShelfmarkReleasesSheet(
 
             ui.recovery?.let { rec ->
                 item(key = "recovery_banner") {
-                    Column(
+                    Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.errorContainer)
-                            .border(.75.dp, Ink.Error.copy(alpha = .55f), RoundedCornerShape(14.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .padding(bottom = 14.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        val where = listOfNotNull(
-                            rec.failedSource?.takeIf { it.isNotBlank() },
-                            rec.failedIndexer?.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ")
-                        Text(
-                            if (where.isNotBlank()) "Previous attempt failed on $where" else "Previous download failed",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Ink.Error,
+                        Box(
+                            Modifier
+                                .padding(top = 2.dp)
+                                .width(2.5.dp)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Ink.Error),
                         )
-                        if (!rec.failedMessage.isNullOrBlank()) {
-                            Text(rec.failedMessage, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                        Spacer(Modifier.width(12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            val where = listOfNotNull(
+                                rec.failedSource?.takeIf { it.isNotBlank() },
+                                rec.failedIndexer?.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            Text(
+                                if (where.isNotBlank()) "Previous attempt failed on $where" else "Previous download failed",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Ink.Error,
+                            )
+                            if (!rec.failedMessage.isNullOrBlank()) {
+                                Text(rec.failedMessage, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                            }
+                            Text(
+                                "Pick another provider below or switch to a different source tab.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                            )
                         }
-                        Text(
-                            "Pick another provider below or switch to a different source tab.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Ink.Muted,
-                        )
                     }
                 }
             }
 
             // Source switcher tabs
             item(key = "source_switcher") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("RELEASE SOURCES", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.6.sp, color = Ink.Muted, modifier = Modifier.weight(1f))
+                        Text(
+                            "RELEASE SOURCES",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 1.6.sp,
+                            color = Ink.Muted,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (status.activeCount > 0 || status.errorCount > 0) {
                             TextButton(
                                 onClick = { dismiss(); onOpenActivity() },
@@ -1007,6 +926,7 @@ fun ShelfmarkReleasesSheet(
                                 ShelfmarkPillChip(
                                     label = source.displayName,
                                     selected = ui.selectedSource == source.name,
+                                    onSheet = true,
                                     onClick = { vm.selectReleaseSource(source.name) },
                                 )
                             }
@@ -1016,9 +936,9 @@ fun ShelfmarkReleasesSheet(
             }
 
             // Format & provider filter chips once releases load
-            if (!ui.loading && ui.releases.isNotEmpty()) {
+            if (!ui.loading && ui.releases.isNotEmpty() && (formats.size > 1 || indexers.size > 1)) {
                 item(key = "filters") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (formats.size > 1) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 item(key = "fmt_all") {
@@ -1090,12 +1010,7 @@ fun ShelfmarkReleasesSheet(
                 ui.error != null -> {
                     item(key = "releases_error") {
                         Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.errorContainer)
-                                .border(.5.dp, Ink.Error.copy(alpha = .5f), RoundedCornerShape(14.dp))
-                                .padding(16.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text("Couldn't load releases from $activeSourceDisplay", style = MaterialTheme.typography.titleMedium, color = Ink.Error)
@@ -1104,7 +1019,7 @@ fun ShelfmarkReleasesSheet(
                                 OutlinedButton(
                                     onClick = vm::reloadReleases,
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(.5.dp, Ink.Error.copy(alpha = .6f)),
+                                    border = BorderStroke(.5.dp, Ink.Line),
                                 ) {
                                     Text("Retry", color = Ink.Text)
                                 }
@@ -1172,7 +1087,14 @@ fun ShelfmarkReleasesSheet(
                 }
 
                 else -> {
-                    items(filtered, key = { it.sourceId }) { release ->
+                    item(key = "releases_top_divider") {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(top = 4.dp),
+                            thickness = .5.dp,
+                            color = Ink.Line.copy(alpha = .35f),
+                        )
+                    }
+                    itemsIndexed(filtered, key = { _, rel -> rel.sourceId }) { idx, release ->
                         val live = status.byId[release.sourceId]
                         val isQueueing = ui.queueingReleaseId == release.sourceId
                         ShelfmarkReleaseRow(
@@ -1180,13 +1102,14 @@ fun ShelfmarkReleasesSheet(
                             liveStatus = live,
                             queueing = isQueueing,
                             busyAny = ui.queueingReleaseId != null,
+                            showDivider = idx < filtered.lastIndex,
                             onDownload = { vm.downloadRelease(release) },
                             onRetry = { live?.let { vm.retryDownload(it.id) } ?: vm.downloadRelease(release) },
                         )
                     }
                     if (!ui.expandedSearch) {
                         item(key = "expand_footer") {
-                            Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                                 TextButton(onClick = vm::expandReleaseSearch) {
                                     Text("Not the right match? Expand search", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
                                 }
@@ -1205,78 +1128,62 @@ private fun ShelfmarkReleaseRow(
     liveStatus: ShelfmarkDownloadItem?,
     queueing: Boolean,
     busyAny: Boolean,
+    showDivider: Boolean,
     onDownload: () -> Unit,
     onRetry: () -> Unit,
 ) {
-    val palette = LocalAppPalette.current
     val isFailed = liveStatus?.bucket == ShelfmarkQueueBucket.ERROR
     val isComplete = liveStatus?.bucket == ShelfmarkQueueBucket.COMPLETE
     val isActive = liveStatus?.bucket?.isActive == true
 
-    val containerColor = when {
-        isFailed -> palette.errorContainer.copy(alpha = .75f)
-        isComplete -> Ink.Raised.copy(alpha = .65f)
-        else -> Ink.Raised.copy(alpha = .45f)
-    }
-    val borderColor = when {
-        isFailed -> Ink.Error.copy(alpha = .65f)
-        isActive -> Ink.Warm.copy(alpha = .55f)
-        isComplete -> Ink.Accent.copy(alpha = .5f)
-        else -> Ink.Line.copy(alpha = .55f)
-    }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(containerColor)
-            .border(.6.dp, borderColor, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                // Badges row: Format + Provider/Indexer + Freeleech
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isFailed) {
+                Box(
+                    Modifier
+                        .width(2.5.dp)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Ink.Error),
+                )
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (release.displayFormat.isNotBlank()) {
-                        val fmtBg = if (release.isPdf) Ink.Accent.copy(alpha = .2f) else Ink.Warm.copy(alpha = .16f)
-                        val fmtFg = if (release.isPdf) Ink.Accent else Ink.Warm
-                        Surface(color = fmtBg, shape = RoundedCornerShape(6.dp)) {
-                            Text(
-                                if (release.isPdf) "PDF · Native" else release.displayFormat,
-                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                color = fmtFg,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        Text(
+                            if (release.isPdf) "PDF · Native" else release.displayFormat,
+                            color = if (release.isPdf) Ink.Accent else Ink.Warm,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     if (!release.indexer.isNullOrBlank()) {
+                        if (release.displayFormat.isNotBlank()) {
+                            Text("·", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                        }
                         Text(
                             release.indexer,
-                            color = Ink.Text,
-                            style = MaterialTheme.typography.labelMedium,
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     if (release.freeleech) {
-                        Surface(color = Ink.Accent.copy(alpha = .14f), shape = RoundedCornerShape(6.dp)) {
-                            Text(
-                                "FL",
-                                Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                color = Ink.Accent,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
+                        Text("· FL", color = Ink.Accent.copy(alpha = .85f), style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
-                // Release title
                 Text(
                     release.title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1285,7 +1192,6 @@ private fun ShelfmarkReleaseRow(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                // Stats row: size, seeders / slot availability, file count, language
                 val statsParts = buildList {
                     release.size?.takeIf { it.isNotBlank() }?.let(::add)
                     if (release.seeders != null) {
@@ -1309,82 +1215,65 @@ private fun ShelfmarkReleaseRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+
+                if (isFailed) {
+                    Text(
+                        liveStatus?.statusMessage ?: "Failed — try another provider or switch sources.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Error,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                } else if (isActive && !liveStatus?.statusMessage.isNullOrBlank()) {
+                    Text(
+                        liveStatus?.statusMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Warm,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
 
             when {
                 queueing -> Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 2.dp)
                 }
 
-                isActive -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                isActive -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(min = 40.dp)) {
                     val p = liveStatus?.progress
                     if (p != null && p > 0f) {
                         CircularProgressIndicator(
                             progress = { p },
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                             color = Ink.Warm,
                             trackColor = Ink.Line,
-                            strokeWidth = 2.dp,
+                            strokeWidth = 1.8.dp,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
                     } else {
-                        CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Warm, strokeWidth = 2.dp)
-                        Spacer(Modifier.height(2.dp))
-                        Text(liveStatus?.bucket?.label.orEmpty(), style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                        CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Warm, strokeWidth = 1.8.dp)
                     }
                 }
 
-                isComplete -> Surface(
-                    Modifier.size(38.dp),
-                    color = Ink.Accent.copy(alpha = .16f),
-                    shape = CircleShape,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Symbols.Check, "Downloaded", Modifier.size(18.dp), tint = Ink.Accent)
-                    }
+                isComplete -> Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    Icon(Symbols.Check, "Downloaded", Modifier.size(19.dp), tint = Ink.Accent)
                 }
 
-                isFailed -> FilledTonalIconButton(
-                    onClick = onRetry,
-                    enabled = !busyAny,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = Ink.Error.copy(alpha = .2f),
-                        contentColor = Ink.Error,
-                    ),
-                ) {
-                    Icon(Symbols.Refresh, "Retry failed release", Modifier.size(18.dp))
+                isFailed -> IconButton(onClick = onRetry, enabled = !busyAny, modifier = Modifier.size(40.dp)) {
+                    Icon(Symbols.Refresh, "Retry failed release", Modifier.size(19.dp), tint = Ink.Error)
                 }
 
-                else -> FilledTonalIconButton(
-                    onClick = onDownload,
-                    enabled = !busyAny,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = Ink.Accent.copy(alpha = .16f),
-                        contentColor = Ink.Accent,
-                    ),
-                ) {
-                    Icon(Symbols.Download, "Download release", Modifier.size(18.dp))
+                else -> IconButton(onClick = onDownload, enabled = !busyAny, modifier = Modifier.size(40.dp)) {
+                    Icon(Symbols.Download, "Download release", Modifier.size(19.dp), tint = Ink.Accent)
                 }
             }
         }
-
-        if (isFailed) {
-            Text(
-                liveStatus?.statusMessage ?: "Failed — try another provider or switch sources.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Error,
-            )
-        } else if (isActive && !liveStatus?.statusMessage.isNullOrBlank()) {
-            Text(
-                liveStatus?.statusMessage.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Warm,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        if (showDivider) {
+            HorizontalDivider(thickness = .5.dp, color = Ink.Line.copy(alpha = .35f))
         }
     }
 }
@@ -1392,7 +1281,6 @@ private fun ShelfmarkReleaseRow(
 @Composable
 fun ShelfmarkActivitySheet(
     vm: ShelfmarkViewModel,
-    onRefreshLibrary: () -> Unit,
     onFallbackToSearch: () -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -1412,7 +1300,7 @@ fun ShelfmarkActivitySheet(
                 color = Ink.Text,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = vm::refreshStatus, enabled = !refreshing) {
+            IconButton(onClick = { vm.refreshStatus(manual = true) }, enabled = !refreshing) {
                 if (refreshing) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                 } else {
@@ -1424,11 +1312,16 @@ fun ShelfmarkActivitySheet(
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.Top,
         ) {
             if (statusError != null) {
                 item(key = "status_error") {
-                    Text(statusError.orEmpty(), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        statusError.orEmpty(),
+                        color = Ink.Error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
                 }
             }
 
@@ -1439,7 +1332,12 @@ fun ShelfmarkActivitySheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("No active downloads", style = MaterialTheme.typography.headlineMedium, color = Ink.Text, textAlign = TextAlign.Center)
+                        Text(
+                            "No active downloads",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Ink.Text,
+                            textAlign = TextAlign.Center,
+                        )
                         Text(
                             "Books you queue from Browse will appear here with live progress and any download errors.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1456,18 +1354,19 @@ fun ShelfmarkActivitySheet(
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
                             color = Ink.Error,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
                         )
                     }
-                    items(status.errors, key = { "err_${it.id}" }) { item ->
+                    itemsIndexed(status.errors, key = { _, it -> "err_${it.id}" }) { idx, item ->
                         ShelfmarkActivityRow(
                             item = item,
                             vm = vm,
                             busy = item.id in busyIds,
+                            showDivider = idx < status.errors.lastIndex,
                             onTryAnother = { vm.tryAnotherRelease(item, onFallbackToSearch) },
                             onRetry = { vm.retryDownload(item.id) },
                             onCancel = { vm.cancelDownload(item.id) },
                             onDismiss = { vm.dismissActivity(item.id) },
-                            onRefreshLibrary = onRefreshLibrary,
                         )
                     }
                 }
@@ -1476,22 +1375,22 @@ fun ShelfmarkActivitySheet(
                     item(key = "hdr_active") {
                         Text(
                             "IN PROGRESS · ${status.active.size}",
-                            Modifier.padding(top = if (status.errors.isNotEmpty()) 6.dp else 0.dp),
+                            Modifier.padding(top = if (status.errors.isNotEmpty()) 18.dp else 4.dp, bottom = 6.dp),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
                             color = Ink.Warm,
                         )
                     }
-                    items(status.active, key = { "act_${it.id}" }) { item ->
+                    itemsIndexed(status.active, key = { _, it -> "act_${it.id}" }) { idx, item ->
                         ShelfmarkActivityRow(
                             item = item,
                             vm = vm,
                             busy = item.id in busyIds,
+                            showDivider = idx < status.active.lastIndex,
                             onTryAnother = { vm.tryAnotherRelease(item, onFallbackToSearch) },
                             onRetry = { vm.retryDownload(item.id) },
                             onCancel = { vm.cancelDownload(item.id) },
                             onDismiss = { vm.dismissActivity(item.id) },
-                            onRefreshLibrary = onRefreshLibrary,
                         )
                     }
                 }
@@ -1500,22 +1399,25 @@ fun ShelfmarkActivitySheet(
                     item(key = "hdr_complete") {
                         Text(
                             "COMPLETED · ${status.completed.size}",
-                            Modifier.padding(top = 6.dp),
+                            Modifier.padding(
+                                top = if (status.errors.isNotEmpty() || status.active.isNotEmpty()) 18.dp else 4.dp,
+                                bottom = 6.dp,
+                            ),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
                             color = Ink.Accent,
                         )
                     }
-                    items(status.completed, key = { "cmp_${it.id}" }) { item ->
+                    itemsIndexed(status.completed, key = { _, it -> "cmp_${it.id}" }) { idx, item ->
                         ShelfmarkActivityRow(
                             item = item,
                             vm = vm,
                             busy = item.id in busyIds,
+                            showDivider = idx < status.completed.lastIndex,
                             onTryAnother = { vm.tryAnotherRelease(item, onFallbackToSearch) },
                             onRetry = { vm.retryDownload(item.id) },
                             onCancel = { vm.cancelDownload(item.id) },
                             onDismiss = { vm.dismissActivity(item.id) },
-                            onRefreshLibrary = onRefreshLibrary,
                         )
                     }
                 }
@@ -1524,22 +1426,22 @@ fun ShelfmarkActivitySheet(
                     item(key = "hdr_cancelled") {
                         Text(
                             "CANCELLED · ${status.cancelled.size}",
-                            Modifier.padding(top = 6.dp),
+                            Modifier.padding(top = 18.dp, bottom = 6.dp),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
                             color = Ink.Muted,
                         )
                     }
-                    items(status.cancelled, key = { "cnc_${it.id}" }) { item ->
+                    itemsIndexed(status.cancelled, key = { _, it -> "cnc_${it.id}" }) { idx, item ->
                         ShelfmarkActivityRow(
                             item = item,
                             vm = vm,
                             busy = item.id in busyIds,
+                            showDivider = idx < status.cancelled.lastIndex,
                             onTryAnother = { vm.tryAnotherRelease(item, onFallbackToSearch) },
                             onRetry = { vm.retryDownload(item.id) },
                             onCancel = { vm.cancelDownload(item.id) },
                             onDismiss = { vm.dismissActivity(item.id) },
-                            onRefreshLibrary = onRefreshLibrary,
                         )
                     }
                 }
@@ -1553,207 +1455,196 @@ private fun ShelfmarkActivityRow(
     item: ShelfmarkDownloadItem,
     vm: ShelfmarkViewModel,
     busy: Boolean,
+    showDivider: Boolean,
     onTryAnother: () -> Unit,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
-    onRefreshLibrary: () -> Unit,
 ) {
-    val palette = LocalAppPalette.current
     val isError = item.bucket == ShelfmarkQueueBucket.ERROR
     val isActive = item.bucket.isActive
     val isComplete = item.bucket == ShelfmarkQueueBucket.COMPLETE
 
-    val bg = when {
-        isError -> palette.errorContainer
-        else -> Ink.Raised.copy(alpha = .55f)
-    }
-    val border = when {
-        isError -> Ink.Error.copy(alpha = .6f)
-        isActive -> Ink.Warm.copy(alpha = .45f)
-        isComplete -> Ink.Accent.copy(alpha = .4f)
-        else -> Ink.Line.copy(alpha = .5f)
-    }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(bg)
-            .border(.6.dp, border, RoundedCornerShape(16.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.Top) {
-            ShelfmarkCover(
-                coverUrl = item.previewUrl,
-                title = item.title,
-                vm = vm,
-                modifier = Modifier.width(46.dp).height(68.dp),
-            )
-            Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Ink.Text,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (item.author.isNotBlank()) {
-                    Text(
-                        item.author,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Ink.Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                val meta = listOfNotNull(
-                    item.sourceLabel.takeIf { it.isNotBlank() },
-                    item.format?.uppercase(),
-                    item.size,
-                ).joinToString(" · ")
-                if (meta.isNotBlank()) {
-                    Text(meta, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (busy) {
-                CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-            }
-        }
-
-        if (isActive) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.label,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Ink.Warm,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                item.progress?.let { p ->
-                    Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
-                }
-            }
-            if (item.progress != null && item.progress > 0f) {
-                LinearProgressIndicator(
-                    progress = { item.progress },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                    color = Ink.Warm,
-                    trackColor = Ink.Line,
-                    drawStopIndicator = {},
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                    color = Ink.Warm,
-                    trackColor = Ink.Line,
-                )
-            }
-        }
-
-        if (isError) {
-            Text(
-                item.statusMessage ?: "Download failed without a detailed error message.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Error,
-            )
-        }
-
-        if (isComplete) {
-            Text(
-                "Delivered to ingest · Calibre-Web-Automated will convert and add it to your library.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Muted,
-            )
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            when {
-                isError -> {
-                    Button(
-                        onClick = onTryAnother,
-                        enabled = !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Error, contentColor = palette.onError),
-                    ) {
-                        Text("Try another release", style = MaterialTheme.typography.labelMedium)
-                    }
-                    if (item.retryAvailable) {
-                        OutlinedButton(
-                            onClick = onRetry,
-                            enabled = !busy,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            border = BorderStroke(.5.dp, Ink.Error.copy(alpha = .5f)),
-                        ) {
-                            Text("Retry", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+            if (isError) {
+                Box(
+                    Modifier
+                        .padding(top = 2.dp)
+                        .width(2.5.dp)
+                        .height(64.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Ink.Error),
+                )
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    ShelfmarkCover(
+                        coverUrl = item.previewUrl,
+                        title = item.title,
+                        vm = vm,
+                        modifier = Modifier.width(44.dp).height(64.dp),
+                    )
+                    Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Ink.Text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (item.author.isNotBlank()) {
+                            Text(
+                                item.author,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val meta = listOfNotNull(
+                            item.sourceLabel.takeIf { it.isNotBlank() },
+                            item.format?.uppercase(),
+                            item.size,
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                    if (busy) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                     }
                 }
 
-                isActive -> {
-                    OutlinedButton(
-                        onClick = onCancel,
-                        enabled = !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        border = BorderStroke(.5.dp, Ink.Line),
-                    ) {
-                        Text("Cancel", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+                if (isActive) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.label,
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Warm,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        item.progress?.let { p ->
+                            Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                        }
+                    }
+                    if (item.progress != null && item.progress > 0f) {
+                        LinearProgressIndicator(
+                            progress = { item.progress },
+                            modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
+                            color = Ink.Warm,
+                            trackColor = Ink.Line.copy(alpha = .5f),
+                            drawStopIndicator = {},
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
+                            color = Ink.Warm,
+                            trackColor = Ink.Line.copy(alpha = .5f),
+                        )
                     }
                 }
 
-                isComplete -> {
-                    OutlinedButton(
-                        onClick = onRefreshLibrary,
-                        enabled = !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .5f)),
-                    ) {
-                        Text("Refresh library", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                    }
+                if (isError) {
+                    Text(
+                        item.statusMessage ?: "Download failed without a detailed error message.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Error,
+                    )
                 }
 
-                else -> {
-                    OutlinedButton(
-                        onClick = onTryAnother,
-                        enabled = !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        border = BorderStroke(.5.dp, Ink.Line),
-                    ) {
-                        Text("Try another release", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !busy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                if (isComplete) {
+                    Text(
+                        "Delivered to ingest · Calibre-Web-Automated will convert and add it to your library.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                    )
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when {
+                        isError -> {
+                            TextButton(
+                                onClick = onTryAnother,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Try another release", style = MaterialTheme.typography.labelMedium, color = Ink.Error)
+                            }
+                            if (item.retryAvailable) {
+                                TextButton(
+                                    onClick = onRetry,
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                ) {
+                                    Text("Retry", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = onDismiss,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                            }
+                        }
+
+                        isActive -> {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = onCancel,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Cancel", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                            }
+                        }
+
+                        isComplete -> {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = onDismiss,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                            }
+                        }
+
+                        else -> {
+                            TextButton(
+                                onClick = onTryAnother,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Try another release", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = onDismiss,
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            ) {
+                                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                            }
+                        }
                     }
                 }
             }
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = .5.dp, color = Ink.Line.copy(alpha = .35f))
         }
     }
 }
@@ -1762,22 +1653,26 @@ private fun ShelfmarkActivityRow(
 private fun ShelfmarkPillChip(
     label: String,
     selected: Boolean,
+    onSheet: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val palette = LocalAppPalette.current
+    val container = when {
+        selected -> Ink.Accent.copy(alpha = .18f)
+        onSheet -> Ink.Raised.copy(alpha = .55f)
+        else -> Ink.Surface
+    }
+    val border = if (selected) Ink.Accent.copy(alpha = .5f) else Ink.Line.copy(alpha = .6f)
     Surface(
-        color = if (selected) Ink.Accent else Ink.Raised,
+        onClick = onClick,
+        color = container,
         shape = RoundedCornerShape(12.dp),
-        border = if (selected) null else BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .semantics { this.selected = selected },
+        border = BorderStroke(.5.dp, border),
+        modifier = Modifier.semantics { this.selected = selected },
     ) {
         Text(
             label,
-            Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-            color = if (selected) palette.onAccent else Ink.Text,
+            Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+            color = if (selected) Ink.Accent else Ink.Text,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1792,24 +1687,26 @@ private fun ShelfmarkFilterTag(
     highlight: Boolean,
     onClick: () -> Unit,
 ) {
-    val palette = LocalAppPalette.current
     val bg = when {
-        selected -> Ink.Accent
-        highlight -> Ink.Accent.copy(alpha = .14f)
-        else -> Ink.Surface
+        selected -> Ink.Accent.copy(alpha = .18f)
+        else -> Ink.Raised.copy(alpha = .35f)
+    }
+    val border = when {
+        selected -> Ink.Accent.copy(alpha = .5f)
+        highlight -> Ink.Accent.copy(alpha = .4f)
+        else -> Ink.Line.copy(alpha = .55f)
     }
     val fg = when {
-        selected -> palette.onAccent
+        selected -> Ink.Accent
         highlight -> Ink.Accent
         else -> Ink.Muted
     }
     Surface(
+        onClick = onClick,
         color = bg,
-        shape = RoundedCornerShape(9.dp),
-        border = if (selected) null else BorderStroke(.5.dp, if (highlight) Ink.Accent.copy(alpha = .45f) else Ink.Line.copy(alpha = .7f)),
-        modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(.5.dp, border),
+        modifier = Modifier.semantics { this.selected = selected },
     ) {
         Text(
             label,
