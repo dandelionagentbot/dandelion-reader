@@ -24,6 +24,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.dandelion.reader.data.AppMode
+import app.dandelion.reader.reader.MangaReaderActivity
 import app.dandelion.reader.reader.ReaderActivity
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,9 +69,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun DandelionApp(
     vm: LibraryViewModel = viewModel(),
+    mangaVm: MangaViewModel = viewModel(),
     incomingPdfUri: MutableStateFlow<Uri?> = remember { MutableStateFlow(null) },
 ) {
     val ready by vm.initialized.collectAsStateWithLifecycle()
+    val preferences by vm.preferences.collectAsStateWithLifecycle()
+    val appMode = preferences.appMode
+
+    // Books state
     val connection by vm.connection.collectAsStateWithLifecycle()
     val hasLocalBooks by vm.hasLocalBooks.collectAsStateWithLifecycle()
     val editing by vm.editingConnection.collectAsStateWithLifecycle()
@@ -80,19 +87,39 @@ fun DandelionApp(
     val download by vm.downloadFocus.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val history by vm.readingHistory.collectAsStateWithLifecycle()
+    val allSessions by vm.allSessions.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+
+    // Manga state
+    val mangaConnection by mangaVm.connection.collectAsStateWithLifecycle()
+    val mangaEditing by mangaVm.editingConnection.collectAsStateWithLifecycle()
+    val mangaAdding by mangaVm.addingServer.collectAsStateWithLifecycle()
+    val mangaConnecting by mangaVm.connectionBusy.collectAsStateWithLifecycle()
+    val mangaError by mangaVm.connectionError.collectAsStateWithLifecycle()
+    val mangaOpenChapter by mangaVm.openChapter.collectAsStateWithLifecycle()
+    val mangaUi by mangaVm.libraryUi.collectAsStateWithLifecycle()
+    val mangaMessage by mangaVm.message.collectAsStateWithLifecycle()
+
     val pendingExternalUri by incomingPdfUri.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val openLocalPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importLocalPdf(uri)
+        if (uri != null) {
+            vm.appMode(AppMode.BOOKS)
+            vm.importLocalPdf(uri)
+        }
     }
     val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf")) }
 
-    DisposableEffect(lifecycle, vm) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) vm.onResume() }
+    DisposableEffect(lifecycle, vm, mangaVm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.onResume()
+                mangaVm.onResume()
+            }
+        }
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
@@ -100,31 +127,129 @@ fun DandelionApp(
         if (ready && pendingExternalUri != null) {
             val uri = pendingExternalUri!!
             incomingPdfUri.value = null
+            vm.appMode(AppMode.BOOKS)
             vm.importLocalPdf(uri)
         }
     }
     LaunchedEffect(open) {
-        open?.let { id -> context.startActivity(Intent(context, ReaderActivity::class.java).putExtra("bookId", id)); vm.openReader.value = null }
+        open?.let { id ->
+            context.startActivity(Intent(context, ReaderActivity::class.java).putExtra("bookId", id))
+            vm.openReader.value = null
+        }
+    }
+    LaunchedEffect(mangaOpenChapter) {
+        mangaOpenChapter?.let { (seriesId, chapterId) ->
+            context.startActivity(
+                Intent(context, MangaReaderActivity::class.java)
+                    .putExtra("seriesId", seriesId)
+                    .putExtra("chapterId", chapterId),
+            )
+            mangaVm.openChapter.value = null
+        }
     }
     LaunchedEffect(message) { message?.let { snackbar.showSnackbar(it); vm.message.value = null } }
+    LaunchedEffect(mangaMessage) { mangaMessage?.let { snackbar.showSnackbar(it); mangaVm.message.value = null } }
+
     when {
-        !ready -> Box(Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Ink.Accent) }
+        !ready -> Box(Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = Ink.Accent)
+        }
+
+        appMode == AppMode.MANGA -> {
+            if (mangaConnection == null || mangaEditing || mangaAdding) {
+                val target = if (mangaAdding) null else mangaConnection
+                Box(Modifier.fillMaxSize()) {
+                    SuwayomiConnectionScreen(
+                        existing = target,
+                        canGoBack = mangaConnection != null || connection != null || hasLocalBooks,
+                        busy = mangaConnecting,
+                        error = mangaError,
+                        onBack = {
+                            if (mangaConnection != null) {
+                                mangaVm.editConnection(false)
+                                mangaVm.addServer(false)
+                            } else {
+                                vm.appMode(AppMode.BOOKS)
+                            }
+                        },
+                        onSwitchToBooks = { vm.appMode(AppMode.BOOKS) },
+                        onConnect = { routes, authMode, user, pass, token, name ->
+                            mangaVm.connect(routes, authMode, user, pass, token, target?.id, name)
+                        },
+                        onRemove = target?.let { server -> { mangaVm.removeServer(server.id) } },
+                    )
+                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
+                }
+            } else {
+                Box(Modifier.fillMaxSize()) {
+                    MangaMainScreen(
+                        vm = mangaVm,
+                        onSwitchMode = { chosen -> sheet = null; vm.appMode(chosen) },
+                        onSettings = { sheet = "manga-settings" },
+                        onDisplayFilter = { sheet = "manga-display" },
+                        onManageShelves = { sheet = "manga-shelves" },
+                    )
+                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
+                    when (sheet) {
+                        "manga-settings" -> MangaSettingsSheet(
+                            vm = mangaVm,
+                            ui = mangaUi,
+                            history = history,
+                            onSwitchToBooks = { vm.appMode(AppMode.BOOKS) },
+                            onOpenStats = { sheet = "stats" },
+                            onManageShelves = { sheet = "manga-shelves" },
+                            dismiss = { sheet = null },
+                        )
+                        "manga-display" -> MangaDisplayFilterSheet(
+                            vm = mangaVm,
+                            ui = mangaUi,
+                            onManageShelves = { sheet = "manga-shelves" },
+                            dismiss = { sheet = null },
+                        )
+                        "manga-shelves" -> ManageShelvesSheet(
+                            vm = mangaVm,
+                            ui = mangaUi,
+                            dismiss = { sheet = null },
+                        )
+                        "stats" -> ReadingStatsSheet(
+                            history = history,
+                            books = ui.allBooks,
+                            allSessions = allSessions,
+                            onOpenBook = { book -> sheet = null; vm.appMode(AppMode.BOOKS); vm.open(book) },
+                            onOpenMangaSeries = { sid -> sheet = null; mangaVm.openSeriesDetail(sid) },
+                            onClearHistory = vm::clearReadingHistory,
+                            dismiss = { sheet = null },
+                        )
+                    }
+                }
+            }
+        }
+
         (connection == null && !hasLocalBooks) || editing || adding -> {
             val target = if (adding) null else connection
             Box(Modifier.fillMaxSize()) {
                 ConnectionScreen(
                     existing = target,
-                    canGoBack = connection != null || hasLocalBooks,
+                    canGoBack = connection != null || hasLocalBooks || mangaConnection != null,
                     busy = connecting,
                     error = error,
-                    onBack = { vm.editConnection(false); vm.addServer(false) },
+                    onBack = {
+                        if (connection != null || hasLocalBooks) {
+                            vm.editConnection(false)
+                            vm.addServer(false)
+                        } else if (mangaConnection != null) {
+                            vm.appMode(AppMode.MANGA)
+                        }
+                    },
                     onConnect = { routes, user, pass, name -> vm.connect(routes, user, pass, target?.id, name) },
                     onRemove = target?.let { server -> { vm.removeServer(server.id) } },
                     onOpenLocalPdf = openLocalPdf,
+                    onSwitchToManga = { vm.appMode(AppMode.MANGA) },
                 )
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
             }
         }
+
         else -> Box(Modifier.fillMaxSize()) {
             LibraryScreen(
                 vm = vm,
@@ -132,6 +257,7 @@ fun DandelionApp(
                 onDetails = { sheet = "book:$it" },
                 onFilters = { sheet = "filters" },
                 onOpenLocalPdf = openLocalPdf,
+                onSwitchMode = { chosen -> sheet = null; vm.appMode(chosen) },
             )
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
             when {
@@ -141,12 +267,15 @@ fun DandelionApp(
                     history = history,
                     onOpenStats = { sheet = "stats" },
                     onOpenLocalPdf = { sheet = null; openLocalPdf() },
+                    onSwitchToManga = { vm.appMode(AppMode.MANGA) },
                     dismiss = { sheet = null },
                 )
                 sheet == "stats" -> ReadingStatsSheet(
                     history = history,
                     books = ui.allBooks,
+                    allSessions = allSessions,
                     onOpenBook = { book -> sheet = null; vm.open(book) },
+                    onOpenMangaSeries = { sid -> sheet = null; vm.appMode(AppMode.MANGA); mangaVm.openSeriesDetail(sid) },
                     onClearHistory = vm::clearReadingHistory,
                     dismiss = { sheet = null },
                 )

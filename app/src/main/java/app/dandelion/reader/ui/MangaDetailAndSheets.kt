@@ -1,0 +1,771 @@
+package app.dandelion.reader.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.dandelion.reader.BuildConfig
+import app.dandelion.reader.data.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun MangaSeriesDetailScreen(
+    vm: MangaViewModel,
+    allCategories: List<MangaCategoryEntity>,
+    onBack: () -> Unit,
+) {
+    val detail by vm.detailUi.collectAsStateWithLifecycle()
+    val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val series = detail.series
+    val pullState = rememberPullToRefreshState()
+
+    var synopsisExpanded by remember(series?.id) { mutableStateOf(false) }
+    var showCategoriesSheet by remember { mutableStateOf(false) }
+    var showChapterFilterSheet by remember { mutableStateOf(false) }
+    var showBulkDownloadMenu by remember { mutableStateOf(false) }
+    var selectedChapterIds by remember(series?.id) { mutableStateOf<Set<String>>(emptySet()) }
+    val multiSelect = selectedChapterIds.isNotEmpty()
+
+    BackHandler {
+        if (multiSelect) selectedChapterIds = emptySet()
+        else onBack()
+    }
+
+    val resumeTarget = remember(detail.chapters) {
+        val asc = detail.chapters.sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+        asc.firstOrNull { !it.isRead } ?: asc.lastOrNull()
+    }
+
+    Surface(Modifier.fillMaxSize(), color = Ink.Background) {
+        Scaffold(
+            containerColor = Ink.Background,
+            bottomBar = {
+                if (multiSelect && series != null) {
+                    val chosen = detail.chapters.filter { it.id in selectedChapterIds }
+                    Surface(color = Ink.Surface, tonalElevation = 4.dp) {
+                        Column {
+                            HorizontalDivider(color = Ink.Line, thickness = .5.dp)
+                            Row(
+                                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton({
+                                    vm.markChaptersRead(series.id, chosen.map { it.id }, isRead = true)
+                                    selectedChapterIds = emptySet()
+                                }) { Text("Read", color = Ink.Accent) }
+                                TextButton({
+                                    vm.markChaptersRead(series.id, chosen.map { it.id }, isRead = false)
+                                    selectedChapterIds = emptySet()
+                                }) { Text("Unread", color = Ink.Text) }
+                                if (chosen.size == 1) {
+                                    TextButton({
+                                        vm.markPreviousChaptersRead(series.id, chosen.first())
+                                        selectedChapterIds = emptySet()
+                                    }) { Text("Prev read", color = Ink.Text) }
+                                }
+                                IconButton({
+                                    val anyUnbookmarked = chosen.any { !it.isBookmarked }
+                                    vm.toggleChaptersBookmarked(series.id, chosen.map { it.id }, bookmarked = anyUnbookmarked)
+                                    selectedChapterIds = emptySet()
+                                }) { Icon(Symbols.Bookmark, "Bookmark selected", Modifier.size(19.dp), tint = Ink.Warm) }
+                                IconButton({
+                                    vm.downloadChapters(chosen.filter { !it.isDownloaded }.map { it.id })
+                                    selectedChapterIds = emptySet()
+                                }) { Icon(Symbols.Download, "Download selected", Modifier.size(19.dp), tint = Ink.Accent) }
+                                if (chosen.any { it.isDownloaded }) {
+                                    IconButton({
+                                        vm.deleteChaptersDownloads(chosen.filter { it.isDownloaded }.map { it.id })
+                                        selectedChapterIds = emptySet()
+                                    }) { Icon(Symbols.Delete, "Delete downloads", Modifier.size(19.dp), tint = Ink.Error) }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { insets ->
+            PullToRefreshBox(
+                isRefreshing = detail.loading,
+                onRefresh = { vm.refreshActiveSeriesDetail(refreshOnline = true) },
+                state = pullState,
+                modifier = Modifier.fillMaxSize(),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = detail.loading,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
+                        containerColor = Ink.Raised,
+                        color = Ink.Accent,
+                    )
+                },
+            ) {
+                if (series == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Ink.Accent)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = insets.calculateTopPadding() + 8.dp,
+                            bottom = insets.calculateBottomPadding() + 28.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // Top bar
+                        item(key = "topbar", contentType = "topbar") {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                IconButton({ if (multiSelect) selectedChapterIds = emptySet() else onBack() }) {
+                                    Icon(if (multiSelect) Symbols.Close else Symbols.Back, "Back", tint = Ink.Text)
+                                }
+                                if (multiSelect) {
+                                    Text("${selectedChapterIds.size} selected", style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                                    TextButton({
+                                        selectedChapterIds = if (selectedChapterIds.size == detail.chapters.size) emptySet()
+                                        else detail.chapters.map { it.id }.toSet()
+                                    }) { Text(if (selectedChapterIds.size == detail.chapters.size) "None" else "All") }
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                    Box {
+                                        IconButton({ showBulkDownloadMenu = true }) {
+                                            Icon(Symbols.Download, "Bulk download", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                                        }
+                                        DropdownMenu(showBulkDownloadMenu, { showBulkDownloadMenu = false }, containerColor = Ink.Raised) {
+                                            DropdownMenuItem(
+                                                text = { Text("Download next 5 unread") },
+                                                onClick = { showBulkDownloadMenu = false; vm.downloadNextUnread(series.id, 5) },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Download next 10 unread") },
+                                                onClick = { showBulkDownloadMenu = false; vm.downloadNextUnread(series.id, 10) },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Download all unread") },
+                                                onClick = { showBulkDownloadMenu = false; vm.downloadNextUnread(series.id, null) },
+                                            )
+                                            if (series.downloadedCount > 0) {
+                                                HorizontalDivider(color = Ink.Line)
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete all local chapters", color = Ink.Error) },
+                                                    onClick = { showBulkDownloadMenu = false; vm.deleteSeriesDownloads(series.id) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton({ vm.refreshActiveSeriesDetail(refreshOnline = true) }, enabled = !detail.loading) {
+                                        Icon(Symbols.Refresh, "Refresh series", tint = Ink.Muted, modifier = Modifier.size(21.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hero header
+                        item(key = "hero", contentType = "hero") {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(104.dp).height(152.dp))
+                                Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(series.title, style = MaterialTheme.typography.headlineMedium, color = Ink.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    val creator = listOf(series.author, series.artist).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                                    if (creator.isNotBlank()) {
+                                        Text(creator, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(color = Ink.Raised, shape = RoundedCornerShape(6.dp)) {
+                                            Text(series.statusLabel, color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                                        }
+                                        if (series.sourceName.isNotBlank()) {
+                                            Text(series.sourceName, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Library / Shelves action buttons
+                        item(key = "actions", contentType = "actions") {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!series.inLibrary && allCategories.size > 1) {
+                                            showCategoriesSheet = true
+                                        } else {
+                                            val defaultIds = allCategories.filter { it.isDefault }.map { it.id }.toSet()
+                                            vm.toggleSeriesInLibrary(series.id, series.inLibrary, defaultIds)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(.5.dp, if (series.inLibrary) Ink.Accent.copy(alpha = .5f) else Ink.Line),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(if (series.inLibrary) Symbols.Check else Symbols.Add, null, Modifier.size(16.dp), tint = if (series.inLibrary) Ink.Accent else Ink.Text)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (series.inLibrary) "In library" else "Add to library", color = if (series.inLibrary) Ink.Accent else Ink.Text)
+                                }
+                                if (allCategories.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = { showCategoriesSheet = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(.5.dp, Ink.Line),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(Symbols.Shelf, null, Modifier.size(16.dp), tint = Ink.Text)
+                                        Spacer(Modifier.width(6.dp))
+                                        val shelfNames = allCategories.filter { it.id in detail.categoryIds }.map { it.name }
+                                        Text(
+                                            if (shelfNames.isEmpty()) "Shelves" else shelfNames.joinToString(", "),
+                                            color = Ink.Text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Primary Resume / Start Reading CTA
+                        if (resumeTarget != null) {
+                            item(key = "cta", contentType = "cta") {
+                                val hasProgress = detail.chapters.any { it.isRead || it.lastPageRead > 0 }
+                                val chLabel = formatChapterNumber(resumeTarget.chapterNumber).ifBlank { resumeTarget.name }
+                                Button(
+                                    onClick = { vm.openChapterInReader(series.id, resumeTarget.id) },
+                                    shape = RoundedCornerShape(15.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                ) {
+                                    Text(
+                                        if (hasProgress) "Resume $chLabel" else "Start reading",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Symbols.Forward, null, Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // Expandable Synopsis & Genres
+                        if (series.description.isNotBlank() || series.genres.isNotEmpty()) {
+                            item(key = "synopsis", contentType = "synopsis") {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (series.description.isNotBlank()) {
+                                        Text(
+                                            series.description,
+                                            color = Ink.Muted,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = if (synopsisExpanded) 40 else 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.clickable { synopsisExpanded = !synopsisExpanded },
+                                        )
+                                    }
+                                    if (series.genres.isNotEmpty()) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            series.genres.forEach { genre ->
+                                                Surface(color = Ink.Surface, shape = RoundedCornerShape(8.dp), border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .5f))) {
+                                                    Text(genre, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (detail.error != null) {
+                            item(key = "err", contentType = "err") {
+                                Text(detail.error.orEmpty(), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+
+                        // Chapter list header & controls
+                        item(key = "ch-header", contentType = "ch-header") {
+                            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${detail.chapters.size} chapters",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Ink.Text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(vm::toggleDetailReverseSort) {
+                                    Icon(Symbols.Sort, "Reverse chapter sort", Modifier.size(20.dp), tint = if (detail.reverseSort) Ink.Accent else Ink.Muted)
+                                }
+                                IconButton({ showChapterFilterSheet = true }) {
+                                    Icon(
+                                        Symbols.Filter,
+                                        "Filter chapters",
+                                        Modifier.size(20.dp),
+                                        tint = if (detail.chapterFilter != ChapterFilterMode.ALL) Ink.Accent else Ink.Muted,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Virtualized chapter list
+                        items(detail.chapters, key = { it.id }, contentType = { "chapter" }) { chapter ->
+                            val isSelected = chapter.id in selectedChapterIds
+                            ChapterRowItem(
+                                chapter = chapter,
+                                selected = isSelected,
+                                progress = downloadProgress[chapter.id],
+                                onClick = {
+                                    if (multiSelect) {
+                                        selectedChapterIds = if (isSelected) selectedChapterIds - chapter.id else selectedChapterIds + chapter.id
+                                    } else {
+                                        vm.openChapterInReader(series.id, chapter.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedChapterIds = if (isSelected) selectedChapterIds - chapter.id else selectedChapterIds + chapter.id
+                                },
+                                onMarkRead = { vm.markChaptersRead(series.id, listOf(chapter.id), !chapter.isRead) },
+                                onMarkPreviousRead = { vm.markPreviousChaptersRead(series.id, chapter) },
+                                onBookmark = { vm.toggleChaptersBookmarked(series.id, listOf(chapter.id), !chapter.isBookmarked) },
+                                onDownload = { vm.downloadChapter(chapter.id) },
+                                onCancelDownload = { vm.cancelChapterDownload(chapter.id) },
+                                onDeleteDownload = { vm.deleteChapterDownload(chapter.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCategoriesSheet && series != null) {
+        MangaCategoryPickerSheet(
+            categories = allCategories,
+            initialSelected = detail.categoryIds,
+            onSave = { selected ->
+                showCategoriesSheet = false
+                vm.updateSeriesCategories(series.id, selected)
+            },
+            dismiss = { showCategoriesSheet = false },
+        )
+    }
+
+    if (showChapterFilterSheet) {
+        ReaderSheet(dismiss = { showChapterFilterSheet = false }) {
+            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+                Text("Filter chapters", style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(14.dp))
+                ChapterFilterMode.entries.forEach { mode ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                vm.setDetailChapterFilter(mode)
+                                showChapterFilterSheet = false
+                            }
+                            .padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(mode.label, Modifier.weight(1f), color = if (detail.chapterFilter == mode) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                        if (detail.chapterFilter == mode) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChapterRowItem(
+    chapter: MangaChapterEntity,
+    selected: Boolean,
+    progress: MangaDownloadProgress?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMarkRead: () -> Unit,
+    onMarkPreviousRead: () -> Unit,
+    onBookmark: () -> Unit,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteDownload: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()) }
+    val dateLabel = remember(chapter.uploadDate) {
+        if (chapter.uploadDate > 0L) {
+            Instant.ofEpochMilli(chapter.uploadDate).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFormatter)
+        } else ""
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Ink.Accent.copy(alpha = .16f) else Ink.Surface.copy(alpha = .6f))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select chapter")
+            .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (chapter.isBookmarked) {
+                    Icon(Symbols.Bookmark, "Bookmarked", Modifier.size(14.dp), tint = Ink.Warm)
+                }
+                Text(
+                    chapter.name,
+                    color = if (chapter.isRead) Ink.Muted else Ink.Text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (chapter.isRead) FontWeight.Normal else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val meta = buildList {
+                if (dateLabel.isNotBlank()) add(dateLabel)
+                if (chapter.scanlator.isNotBlank()) add(chapter.scanlator)
+                if (!chapter.isRead && chapter.lastPageRead > 0) add("Page ${chapter.lastPageRead + 1}")
+                if (chapter.isDownloaded && chapter.localBytes > 0L) add(formatBytes(chapter.localBytes))
+            }.joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        ChapterDownloadButton(
+            chapter = chapter,
+            progress = progress,
+            onDownload = onDownload,
+            onCancel = onCancelDownload,
+            onDelete = onDeleteDownload,
+        )
+        Box {
+            IconButton({ menuOpen = true }) {
+                Icon(Symbols.More, "Chapter actions", Modifier.size(18.dp), tint = Ink.Muted)
+            }
+            DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Ink.Raised) {
+                DropdownMenuItem(
+                    text = { Text(if (chapter.isRead) "Mark as unread" else "Mark as read") },
+                    onClick = { menuOpen = false; onMarkRead() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Mark all previous as read") },
+                    onClick = { menuOpen = false; onMarkPreviousRead() },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (chapter.isBookmarked) "Remove bookmark" else "Bookmark") },
+                    onClick = { menuOpen = false; onBookmark() },
+                )
+                if (chapter.isDownloaded) {
+                    DropdownMenuItem(
+                        text = { Text("Delete local download", color = Ink.Error) },
+                        onClick = { menuOpen = false; onDeleteDownload() },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Download chapter") },
+                        onClick = { menuOpen = false; onDownload() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MangaCategoryPickerSheet(
+    categories: List<MangaCategoryEntity>,
+    initialSelected: Set<Int>,
+    onSave: (Set<Int>) -> Unit,
+    dismiss: () -> Unit,
+) {
+    var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
+    ReaderSheet(dismiss) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("Assign shelves", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(6.dp))
+            Text("Synced with your Suwayomi categories", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(14.dp))
+            LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                items(categories, key = { it.id }) { cat ->
+                    val checked = cat.id in selected
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(checked, role = Role.Checkbox) { next ->
+                                selected = if (next) selected + cat.id else selected - cat.id
+                            }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(cat.name, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { onSave(selected) },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Save shelves") }
+        }
+    }
+}
+
+@Composable
+fun MangaDisplayFilterSheet(
+    vm: MangaViewModel,
+    ui: MangaLibraryUi,
+    onManageShelves: () -> Unit,
+    dismiss: () -> Unit,
+) {
+    ReaderSheet(dismiss) {
+        Text("Display, sort & filter", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            Text("Layout", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
+                    FilterChip(
+                        selected = ui.gridColumns == cols,
+                        onClick = { vm.setGridColumns(cols) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+
+            Text("Sort by", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+            MangaSort.entries.forEach { sort ->
+                val active = ui.filter.sort == sort
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (active) vm.setSort(sort, !ui.filter.ascending)
+                            else vm.setSort(sort, sort == MangaSort.ALPHABETICAL)
+                        }
+                        .padding(vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(sort.label, Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    if (active) {
+                        Text(if (ui.filter.ascending) "Asc" else "Desc", color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 6.dp))
+                        Icon(if (ui.filter.ascending) Symbols.Up else Symbols.Down, null, Modifier.size(16.dp), tint = Ink.Accent)
+                    }
+                }
+            }
+
+            Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = ui.filter.unreadOnly, onClick = { vm.setUnreadOnly(!ui.filter.unreadOnly) }, label = { Text("Unread only") })
+                FilterChip(selected = ui.filter.downloadedOnly, onClick = { vm.setDownloadedOnly(!ui.filter.downloadedOnly) }, label = { Text("Downloaded only") })
+                FilterChip(selected = ui.filter.bookmarkedOnly, onClick = { vm.setBookmarkedOnly(!ui.filter.bookmarkedOnly) }, label = { Text("Bookmarked") })
+                MangaStatusFilter.entries.filter { it != MangaStatusFilter.ALL }.forEach { status ->
+                    FilterChip(
+                        selected = ui.filter.status == status,
+                        onClick = { vm.setStatusFilter(if (ui.filter.status == status) MangaStatusFilter.ALL else status) },
+                        label = { Text(status.label) },
+                    )
+                }
+            }
+
+            if (ui.availableSources.isNotEmpty()) {
+                Text("By source", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ui.availableSources.forEach { src ->
+                        FilterChip(
+                            selected = ui.filter.sourceName == src,
+                            onClick = { vm.setSourceFilter(if (ui.filter.sourceName == src) "" else src) },
+                            label = { Text(src) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = Ink.Line)
+            ActionRow("Manage shelves & categories", Symbols.Shelf) {
+                dismiss()
+                onManageShelves()
+            }
+            if (ui.filter.hasActiveFilters) {
+                TextButton(vm::clearFilters) { Text("Reset all filters", color = Ink.Error) }
+            }
+        }
+    }
+}
+
+@Composable
+fun ManageShelvesSheet(
+    vm: MangaViewModel,
+    ui: MangaLibraryUi,
+    dismiss: () -> Unit,
+) {
+    ReaderSheet(dismiss) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("Shelves", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(ui.showAllShelf, role = Role.Switch, onValueChange = vm::setShowAllShelf)
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Show \"All\" shelf", style = MaterialTheme.typography.bodyMedium)
+                    Text("Display a combined shelf across all categories", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(ui.showAllShelf, onCheckedChange = null)
+            }
+            if (ui.allCategories.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line)
+                Text("Visible Suwayomi categories", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(ui.allCategories, key = { it.id }) { cat ->
+                        val visible = !cat.hidden
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .toggleable(visible, role = Role.Checkbox) { next -> vm.setCategoryHidden(cat.id, hidden = !next) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = visible, onCheckedChange = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(cat.name, Modifier.weight(1f), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                            Text("${ui.countByCategory[cat.id] ?: 0}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MangaSettingsSheet(
+    vm: MangaViewModel,
+    ui: MangaLibraryUi,
+    history: ReadingHistorySummary,
+    onSwitchToBooks: () -> Unit,
+    onOpenStats: () -> Unit,
+    onManageShelves: () -> Unit,
+    dismiss: () -> Unit,
+) {
+    val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val connection by vm.connection.collectAsStateWithLifecycle()
+    val servers by vm.servers.collectAsStateWithLifecycle()
+
+    ReaderSheet(dismiss) {
+        Text("Manga settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(prefs.mangaIncognito, role = Role.Switch, onValueChange = vm::setIncognito)
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Symbols.Incognito, null, Modifier.size(20.dp), tint = if (prefs.mangaIncognito) Ink.Warm else Ink.Muted)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text("Incognito mode", style = MaterialTheme.typography.bodyMedium)
+                    Text("Pauses reading history and Suwayomi progress sync", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(prefs.mangaIncognito, onCheckedChange = null)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text("Fallback reader mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text("Manhwa/Manhua shelves default to Webtoon; Manga defaults to Paged (RTL).", color = Ink.Muted.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MangaReaderMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = prefs.mangaReaderMode == mode,
+                        onClick = { vm.setDefaultReaderMode(mode) },
+                        label = { Text(mode.label) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                color = Ink.Raised.copy(alpha = .55f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().clickable { dismiss(); onOpenStats() },
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Symbols.History, null, Modifier.size(18.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Reading statistics & history", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                        val hint = if (history.totalDurationMs > 0L) {
+                            "${formatReadingDuration(history.totalDurationMs)} total · ${history.streakDays}d streak"
+                        } else "Books & manga sessions unified"
+                        Text(hint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Accent)
+                }
+            }
+
+            Text("Suwayomi-Server", Modifier.padding(top = 24.dp, bottom = 10.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+            if (servers.size > 1) {
+                servers.forEach { server ->
+                    val active = server.id == connection?.id
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(server.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (active) Icon(Symbols.Check, "Active server", Modifier.size(18.dp), tint = Ink.Accent)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
+            } else if (connection != null) {
+                Text(connection!!.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                val routeHint = if (connection!!.allRoutes.size > 1) "${connection!!.endpoint} · ${connection!!.allRoutes.size} routes" else connection!!.endpoint
+                Text("$routeHint · ${connection!!.authMode.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+
+            ActionRow("Edit Suwayomi server", Symbols.Server) { dismiss(); vm.editConnection(true) }
+            ActionRow("Add Suwayomi server", Symbols.Add) { dismiss(); vm.addServer(true) }
+            ActionRow("Manage shelves", Symbols.Shelf) { dismiss(); onManageShelves() }
+            ActionRow("Sync library now", Symbols.Refresh) { vm.repository.refreshLibrary(); dismiss() }
+            ActionRow("Trigger server library update", Symbols.Updates, "Ask Suwayomi to check sources for new chapters") {
+                vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
+                dismiss()
+            }
+            ActionRow("Switch to Books mode", Symbols.Book, "Calibre-Web & local PDFs") { dismiss(); onSwitchToBooks() }
+
+            Text("About", Modifier.padding(top = 22.dp, bottom = 8.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+            Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
+            Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

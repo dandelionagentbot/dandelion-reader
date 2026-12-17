@@ -50,6 +50,7 @@ fun LibraryScreen(
     onDetails: (String) -> Unit,
     onFilters: () -> Unit,
     onOpenLocalPdf: () -> Unit = {},
+    onSwitchMode: ((AppMode) -> Unit)? = null,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val status by vm.sync.collectAsStateWithLifecycle()
@@ -160,23 +161,36 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     item(key = "heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("DANDELION READER", color = Ink.Muted, fontSize = 10.sp, letterSpacing = 1.8.sp, fontWeight = FontWeight.Medium)
-                                Text(destination.label, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
-                            }
-                            if (connection != null) {
-                                IconButton(vm.repository::refresh, enabled = !status.active) {
-                                    if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                    else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
-                                }
-                            } else {
-                                IconButton(onOpenLocalPdf, enabled = !importingLocal) {
-                                    if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                    else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "DANDELION READER",
+                                    color = Ink.Muted,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.8.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (onSwitchMode != null) {
+                                    AppModePill(active = AppMode.BOOKS, onSelect = onSwitchMode)
                                 }
                             }
-                            IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(destination.label, color = Ink.Text, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
+                                if (connection != null) {
+                                    IconButton(vm.repository::refresh, enabled = !status.active) {
+                                        if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                        else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                                    }
+                                } else {
+                                    IconButton(onOpenLocalPdf, enabled = !importingLocal) {
+                                        if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                        else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                                IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
+                            }
                         }
                     }
                     item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {

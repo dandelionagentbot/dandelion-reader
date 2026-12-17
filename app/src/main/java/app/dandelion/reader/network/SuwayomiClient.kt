@@ -1,0 +1,963 @@
+package app.dandelion.reader.network
+
+import app.dandelion.reader.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class SuwayomiServerInfo(
+    val name: String,
+    val version: String,
+    val revision: String = "",
+    val buildType: String = "",
+)
+
+data class SuwayomiTokens(
+    val accessToken: String,
+    val refreshToken: String,
+)
+
+data class RemoteMangaCategory(
+    val id: Int,
+    val name: String,
+    val order: Int,
+    val isDefault: Boolean,
+    val totalCount: Int = 0,
+)
+
+data class RemoteMangaSeries(
+    val remoteId: Int,
+    val title: String,
+    val author: String = "",
+    val artist: String = "",
+    val description: String = "",
+    val status: String = "UNKNOWN",
+    val genres: List<String> = emptyList(),
+    val sourceId: String = "",
+    val sourceName: String = "",
+    val thumbnailUrl: String? = null,
+    val inLibrary: Boolean = false,
+    val unreadCount: Int = 0,
+    val downloadCount: Int = 0,
+    val totalChapters: Int = 0,
+    val lastReadAt: Long = 0L,
+    val latestChapterAt: Long = 0L,
+    val categoryIds: List<Int> = emptyList(),
+)
+
+data class RemoteMangaChapter(
+    val remoteId: Int,
+    val mangaRemoteId: Int,
+    val name: String,
+    val chapterNumber: Float = -1f,
+    val scanlator: String = "",
+    val uploadDate: Long = 0L,
+    val fetchedAt: Long = 0L,
+    val pageCount: Int = 0,
+    val isRead: Boolean = false,
+    val isBookmarked: Boolean = false,
+    val lastPageRead: Int = 0,
+    val lastReadAt: Long = 0L,
+)
+
+data class RemoteMangaUpdate(
+    val chapter: RemoteMangaChapter,
+    val mangaTitle: String,
+    val thumbnailUrl: String?,
+    val sourceName: String,
+)
+
+data class RemoteMangaSource(
+    val id: String,
+    val name: String,
+    val displayName: String,
+    val lang: String,
+    val iconUrl: String?,
+    val supportsLatest: Boolean,
+)
+
+enum class SourceFetchType { POPULAR, LATEST, SEARCH }
+
+data class RemoteSourcePage(
+    val hasNextPage: Boolean,
+    val mangas: List<RemoteMangaSeries>,
+)
+
+/**
+ * Lightweight, origin-checked GraphQL & media client for self-hosted Suwayomi-Server.
+ * Uses OkHttp + org.json directly (no Apollo codegen bloat) and enforces the same
+ * single-origin credential boundary as [TrustedHttp].
+ */
+class SuwayomiClient(
+    connection: SuwayomiConnection,
+    private val client: OkHttpClient = TrustedHttp.baseClient,
+    private val onTokensRefreshed: ((accessToken: String, refreshToken: String) -> Unit)? = null,
+) {
+    @Volatile
+    var connection: SuwayomiConnection = connection
+        private set
+
+    fun checkedUrl(value: String): HttpUrl {
+        val resolved = connection.resolveMediaUrl(value)
+        val url = resolved.toHttpUrlOrNull() ?: throw CatalogException("Suwayomi returned an invalid URL.")
+        if (url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            !ServerAddress.sameOrigin(connection.url, url) || (!url.isHttps && !connection.allowHttp)
+        ) {
+            throw CatalogException("Suwayomi linked to an untrusted address. Check your reverse-proxy settings.")
+        }
+        return url
+    }
+
+    suspend fun authenticateIfNeeded(): SuwayomiConnection {
+        if (connection.authMode == SuwayomiAuthMode.SIMPLE_LOGIN && connection.bearerToken.isBlank()) {
+            val tokens = login(connection.username, connection.password)
+            updateTokens(tokens.accessToken, tokens.refreshToken)
+        }
+        return connection
+    }
+
+    suspend fun aboutServer(): SuwayomiServerInfo {
+        authenticateIfNeeded()
+        val data = executeGraphQL(ABOUT_SERVER_QUERY)
+        val about = data.optJSONObject("aboutServer")
+            ?: throw CatalogException("Unexpected response from Suwayomi server.")
+        return SuwayomiServerInfo(
+            name = about.optString("name", "Suwayomi-Server"),
+            version = about.optString("version", ""),
+            revision = about.optString("revision", ""),
+            buildType = about.optString("buildType", ""),
+        )
+    }
+
+    suspend fun login(username: String, password: String): SuwayomiTokens {
+        val vars = JSONObject().put(
+            "input",
+            JSONObject()
+                .put("username", username)
+                .put("password", password),
+        )
+        val data = executeGraphQL(LOGIN_MUTATION, vars, skipAuthHeader = true, allowRelogin = false)
+        val loginObj = data.optJSONObject("login") ?: throw AuthenticationException()
+        val access = loginObj.optString("accessToken").takeIf { it.isNotBlank() } ?: throw AuthenticationException()
+        val refresh = loginObj.optString("refreshToken")
+        return SuwayomiTokens(access, refresh)
+    }
+
+    suspend fun refreshAccessToken(refreshToken: String): String {
+        val vars = JSONObject().put("input", JSONObject().put("refreshToken", refreshToken))
+        val data = executeGraphQL(REFRESH_TOKEN_MUTATION, vars, skipAuthHeader = true, allowRelogin = false)
+        val obj = data.optJSONObject("refreshToken") ?: throw AuthenticationException()
+        return obj.optString("accessToken").takeIf { it.isNotBlank() } ?: throw AuthenticationException()
+    }
+
+    suspend fun fetchCategories(): List<RemoteMangaCategory> {
+        val data = executeGraphQL(CATEGORIES_QUERY)
+        val nodes = data.optJSONObject("categories")?.optJSONArray("nodes") ?: JSONArray()
+        return parseCategories(nodes)
+    }
+
+    /**
+     * Fetches the full in-library manga catalog using paginated GraphQL queries
+     * (handles 100+ to 1,000+ entries cleanly without N+1 requests).
+     */
+    suspend fun fetchLibraryMangas(pageSize: Int = 200): List<RemoteMangaSeries> {
+        val all = ArrayList<RemoteMangaSeries>()
+        var offset = 0
+        var pages = 0
+        while (pages < 50) {
+            currentCoroutineContext().ensureActive()
+            val vars = JSONObject().put("first", pageSize).put("offset", offset)
+            val data = executeGraphQL(LIBRARY_MANGAS_QUERY, vars)
+            val mangas = data.optJSONObject("mangas") ?: break
+            val nodes = mangas.optJSONArray("nodes") ?: break
+            val batch = parseMangaList(nodes)
+            all += batch
+            val hasNext = mangas.optJSONObject("pageInfo")?.optBoolean("hasNextPage", false) == true
+            if (!hasNext || batch.isEmpty()) break
+            offset += batch.size
+            pages++
+        }
+        return all
+    }
+
+    suspend fun fetchMangaDetail(mangaId: Int, refreshOnline: Boolean = true): RemoteMangaSeries {
+        val vars = JSONObject().put("id", mangaId)
+        val node = if (refreshOnline) {
+            try {
+                executeGraphQL(FETCH_MANGA_MUTATION, vars)
+                    .optJSONObject("fetchManga")
+                    ?.optJSONObject("manga")
+            } catch (e: CatalogException) {
+                executeGraphQL(MANGA_DETAIL_QUERY, vars).optJSONObject("manga")
+            }
+        } else {
+            executeGraphQL(MANGA_DETAIL_QUERY, vars).optJSONObject("manga")
+        } ?: throw CatalogException("Manga details not found on server.")
+        return parseMangaNode(node)
+    }
+
+    suspend fun fetchChapters(mangaId: Int, refreshOnline: Boolean = false): List<RemoteMangaChapter> {
+        val vars = JSONObject().put("mangaId", mangaId)
+        val nodes = if (refreshOnline) {
+            executeGraphQL(FETCH_CHAPTERS_MUTATION, vars)
+                .optJSONObject("fetchChapters")
+                ?.optJSONArray("chapters")
+                ?: JSONArray()
+        } else {
+            executeGraphQL(CHAPTERS_QUERY, vars)
+                .optJSONObject("chapters")
+                ?.optJSONArray("nodes")
+                ?: JSONArray()
+        }
+        return parseChapterList(nodes)
+    }
+
+    suspend fun fetchChapterPages(chapterId: Int): List<String> {
+        val vars = JSONObject().put("chapterId", chapterId)
+        val data = executeGraphQL(FETCH_CHAPTER_PAGES_MUTATION, vars)
+        val pages = data.optJSONObject("fetchChapterPages")?.optJSONArray("pages") ?: JSONArray()
+        return List(pages.length()) { idx -> pages.optString(idx) }.filter { it.isNotBlank() }
+    }
+
+    suspend fun fetchRecentUpdates(limit: Int = 100): List<RemoteMangaUpdate> {
+        val vars = JSONObject().put("first", limit)
+        val data = try {
+            executeGraphQL(RECENT_UPDATES_QUERY, vars)
+        } catch (e: CatalogException) {
+            // Compatibility fallback for Suwayomi schemas without `inLibrary` on ChapterFilterInput.
+            executeGraphQL(RECENT_UPDATES_FALLBACK_QUERY, vars)
+        }
+        val nodes = data.optJSONObject("chapters")?.optJSONArray("nodes") ?: JSONArray()
+        return parseRecentUpdates(nodes)
+    }
+
+    suspend fun fetchSources(): List<RemoteMangaSource> {
+        val data = executeGraphQL(SOURCES_QUERY)
+        val nodes = data.optJSONObject("sources")?.optJSONArray("nodes") ?: JSONArray()
+        return parseSources(nodes)
+    }
+
+    suspend fun fetchSourceManga(
+        sourceId: String,
+        type: SourceFetchType,
+        page: Int = 1,
+        query: String? = null,
+    ): RemoteSourcePage {
+        val input = JSONObject()
+            .put("source", sourceId)
+            .put("type", type.name)
+            .put("page", page.coerceAtLeast(1))
+        if (!query.isNullOrBlank()) input.put("query", query)
+        val data = executeGraphQL(FETCH_SOURCE_MANGA_MUTATION, JSONObject().put("input", input))
+        val container = data.optJSONObject("fetchSourceManga") ?: return RemoteSourcePage(false, emptyList())
+        val hasNext = container.optBoolean("hasNextPage", false)
+        val mangas = parseMangaList(container.optJSONArray("mangas") ?: JSONArray())
+        return RemoteSourcePage(hasNext, mangas)
+    }
+
+    suspend fun updateMangaInLibrary(mangaId: Int, inLibrary: Boolean) {
+        val vars = JSONObject()
+            .put("id", mangaId)
+            .put("inLibrary", inLibrary)
+        executeGraphQL(UPDATE_MANGA_LIBRARY_MUTATION, vars)
+    }
+
+    suspend fun updateMangaCategories(
+        mangaId: Int,
+        addCategoryIds: List<Int>,
+        removeCategoryIds: List<Int>,
+    ) {
+        val patch = JSONObject()
+        if (addCategoryIds.isNotEmpty()) patch.put("addToCategories", JSONArray(addCategoryIds))
+        if (removeCategoryIds.isNotEmpty()) patch.put("removeFromCategories", JSONArray(removeCategoryIds))
+        val input = JSONObject().put("id", mangaId).put("patch", patch)
+        executeGraphQL(UPDATE_MANGA_CATEGORIES_MUTATION, JSONObject().put("input", input))
+    }
+
+    suspend fun updateChapter(
+        chapterId: Int,
+        isRead: Boolean? = null,
+        lastPageRead: Int? = null,
+        isBookmarked: Boolean? = null,
+    ) {
+        val patch = JSONObject()
+        if (isRead != null) patch.put("isRead", isRead)
+        if (lastPageRead != null) patch.put("lastPageRead", lastPageRead)
+        if (isBookmarked != null) patch.put("isBookmarked", isBookmarked)
+        if (patch.length() == 0) return
+        val input = JSONObject().put("id", chapterId).put("patch", patch)
+        executeGraphQL(UPDATE_CHAPTER_MUTATION, JSONObject().put("input", input))
+    }
+
+    suspend fun updateChapters(
+        chapterIds: List<Int>,
+        isRead: Boolean? = null,
+        isBookmarked: Boolean? = null,
+    ) {
+        if (chapterIds.isEmpty()) return
+        val patch = JSONObject()
+        if (isRead != null) patch.put("isRead", isRead)
+        if (isBookmarked != null) patch.put("isBookmarked", isBookmarked)
+        if (patch.length() == 0) return
+        val input = JSONObject().put("ids", JSONArray(chapterIds)).put("patch", patch)
+        executeGraphQL(UPDATE_CHAPTERS_MUTATION, JSONObject().put("input", input))
+    }
+
+    suspend fun triggerLibraryUpdate(categoryIds: List<Int>? = null) {
+        val input = JSONObject()
+        if (!categoryIds.isNullOrEmpty()) {
+            input.put("categories", JSONArray(categoryIds))
+        }
+        try {
+            executeGraphQL(UPDATE_LIBRARY_MUTATION, JSONObject().put("input", input))
+        } catch (e: CatalogException) {
+            if (!categoryIds.isNullOrEmpty()) {
+                executeGraphQL(UPDATE_CATEGORY_MANGA_MUTATION, JSONObject().put("input", JSONObject().put("categories", JSONArray(categoryIds))))
+            } else {
+                executeGraphQL(UPDATE_LIBRARY_MANGA_MUTATION, JSONObject().put("input", JSONObject()))
+            }
+        }
+    }
+
+    /**
+     * Downloads an image (cover thumbnail or chapter page) from the approved Suwayomi origin
+     * with auth headers and redirect origin checking, saving atomically into [destination].
+     */
+    suspend fun downloadMediaToFile(
+        urlOrPath: String,
+        destination: File,
+        maxBytes: Long = 32L * 1024 * 1024,
+    ): Long = withContext(Dispatchers.IO) {
+        authenticateIfNeeded()
+        downloadMediaAttempt(urlOrPath, destination, maxBytes, allowRelogin = true)
+    }
+
+    private suspend fun downloadMediaAttempt(
+        urlOrPath: String,
+        destination: File,
+        maxBytes: Long,
+        allowRelogin: Boolean,
+    ): Long {
+        var url = checkedUrl(urlOrPath)
+        repeat(6) {
+            val request = applyAuthHeaders(
+                Request.Builder()
+                    .url(url)
+                    .header("Accept", "image/*")
+                    .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}"),
+                skipAuthHeader = false,
+            ).build()
+            val call = client.newCall(request)
+            val response = call.awaitResponse()
+            if (response.code in listOf(301, 302, 303, 307, 308)) {
+                val next = response.header("Location")?.let(url::resolve)
+                response.close()
+                url = checkedUrl(next?.toString() ?: throw CatalogException("Suwayomi returned an invalid redirect."))
+            } else {
+                return response.use { resp ->
+                    if (resp.code == 401 || resp.code == 403) {
+                        if (allowRelogin && tryRefreshOrRelogin()) {
+                            return@use downloadMediaAttempt(urlOrPath, destination, maxBytes, allowRelogin = false)
+                        }
+                        throw AuthenticationException()
+                    }
+                    if (!resp.isSuccessful) {
+                        throw CatalogException("Image request failed with HTTP ${resp.code}.")
+                    }
+                    val body = resp.body ?: throw IOException("Empty image response.")
+                    if (body.contentLength() > maxBytes) throw IOException("Image exceeds maximum allowed size.")
+                    destination.parentFile?.mkdirs()
+                    val temp = File(destination.parentFile, "${destination.name}.${System.nanoTime()}.part")
+                    try {
+                        var total = 0L
+                        body.byteStream().use { input ->
+                            temp.outputStream().use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    total += n
+                                    if (total > maxBytes) throw IOException("Image exceeds maximum allowed size.")
+                                    output.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        if (total <= 0L) throw IOException("Empty image file.")
+                        if (destination.exists()) destination.delete()
+                        if (!temp.renameTo(destination)) throw IOException("Could not save downloaded image.")
+                        total
+                    } catch (e: Exception) {
+                        temp.delete()
+                        throw e
+                    }
+                }
+            }
+        }
+        throw CatalogException("Too many redirects while loading image.")
+    }
+
+    internal suspend fun executeGraphQL(
+        query: String,
+        variables: JSONObject? = null,
+        skipAuthHeader: Boolean = false,
+        allowRelogin: Boolean = true,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("query", query)
+        if (variables != null) payload.put("variables", variables)
+        val bodyBytes = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
+        var url = checkedUrl(connection.graphqlUrl)
+        repeat(6) {
+            val request = applyAuthHeaders(
+                Request.Builder()
+                    .url(url)
+                    .post(bodyBytes)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}"),
+                skipAuthHeader = skipAuthHeader,
+            ).build()
+            val call = client.newCall(request)
+            val response = call.awaitResponse()
+            if (response.code in listOf(301, 302, 303, 307, 308)) {
+                val next = response.header("Location")?.let(url::resolve)
+                response.close()
+                url = checkedUrl(next?.toString() ?: throw CatalogException("Suwayomi returned an invalid redirect."))
+            } else {
+                val code = response.code
+                val rawBody = response.use { it.body?.string().orEmpty() }
+                if (code == 401 || code == 403) {
+                    if (allowRelogin && tryRefreshOrRelogin()) {
+                        return@withContext executeGraphQL(query, variables, skipAuthHeader = false, allowRelogin = false)
+                    }
+                    throw AuthenticationException()
+                }
+                if (code !in 200..299) {
+                    if (code == 404) throw CatalogException("Suwayomi GraphQL endpoint (/api/graphql) not found.")
+                    throw CatalogException("Suwayomi returned HTTP $code.")
+                }
+                val root = try {
+                    JSONObject(rawBody)
+                } catch (e: Exception) {
+                    throw CatalogException("Suwayomi returned invalid JSON.", e)
+                }
+                val errors = root.optJSONArray("errors")
+                if (errors != null && errors.length() > 0) {
+                    val firstMsg = errors.optJSONObject(0)?.optString("message").orEmpty()
+                    if (isAuthErrorMessage(firstMsg)) {
+                        if (allowRelogin && tryRefreshOrRelogin()) {
+                            return@withContext executeGraphQL(query, variables, skipAuthHeader = false, allowRelogin = false)
+                        }
+                        throw AuthenticationException()
+                    }
+                    val dataObj = root.optJSONObject("data")
+                    if (dataObj == null || dataObj.length() == 0) {
+                        throw CatalogException(firstMsg.ifBlank { "Suwayomi GraphQL query failed." })
+                    }
+                }
+                return@withContext root.optJSONObject("data")
+                    ?: throw CatalogException("Suwayomi returned an empty GraphQL response.")
+            }
+        }
+        throw CatalogException("Suwayomi redirected too many times.")
+    }
+
+    private suspend fun tryRefreshOrRelogin(): Boolean {
+        if (connection.authMode != SuwayomiAuthMode.SIMPLE_LOGIN) return false
+        if (connection.refreshToken.isNotBlank()) {
+            val refreshed = runCatching { refreshAccessToken(connection.refreshToken) }.getOrNull()
+            if (!refreshed.isNullOrBlank()) {
+                updateTokens(refreshed, connection.refreshToken)
+                return true
+            }
+        }
+        if (connection.username.isNotBlank() || connection.password.isNotBlank()) {
+            val tokens = runCatching { login(connection.username, connection.password) }.getOrNull()
+            if (tokens != null) {
+                updateTokens(tokens.accessToken, tokens.refreshToken)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun updateTokens(accessToken: String, refreshToken: String) {
+        connection = connection.withTokens(accessToken, refreshToken)
+        onTokensRefreshed?.invoke(accessToken, refreshToken)
+    }
+
+    private fun applyAuthHeaders(builder: Request.Builder, skipAuthHeader: Boolean): Request.Builder {
+        if (skipAuthHeader) return builder
+        when (connection.authMode) {
+            SuwayomiAuthMode.NONE -> Unit
+            SuwayomiAuthMode.BASIC -> {
+                builder.header("Authorization", Credentials.basic(connection.username, connection.password, Charsets.UTF_8))
+            }
+            SuwayomiAuthMode.SIMPLE_LOGIN, SuwayomiAuthMode.BEARER -> {
+                if (connection.bearerToken.isNotBlank()) {
+                    builder.header("Authorization", "Bearer ${connection.bearerToken}")
+                }
+            }
+        }
+        return builder
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        internal fun isAuthErrorMessage(message: String): Boolean {
+            val lower = message.lowercase()
+            return lower.contains("unauthorized") || lower.contains("unauthenticated") ||
+                lower.contains("invalid token") || lower.contains("token expired") ||
+                lower.contains("authentication")
+        }
+
+        internal fun parseTimestamp(raw: Any?): Long {
+            val value = when (raw) {
+                null, JSONObject.NULL -> return 0L
+                is Number -> raw.toLong()
+                is String -> raw.trim().toLongOrNull() ?: return 0L
+                else -> return 0L
+            }
+            if (value <= 0L) return 0L
+            // Suwayomi returns some timestamps in epoch seconds (e.g. fetchedAt/lastReadAt) and others in millis (uploadDate).
+            return if (value < 10_000_000_000L) value * 1000L else value
+        }
+
+        internal fun parseCategories(nodes: JSONArray): List<RemoteMangaCategory> {
+            val out = ArrayList<RemoteMangaCategory>(nodes.length())
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                out += RemoteMangaCategory(
+                    id = n.optInt("id", i),
+                    name = n.optString("name", "Category"),
+                    order = n.optInt("order", i),
+                    isDefault = n.optBoolean("default", false),
+                    totalCount = n.optJSONObject("mangas")?.optInt("totalCount", 0) ?: 0,
+                )
+            }
+            return out.sortedWith(compareBy<RemoteMangaCategory> { it.order }.thenBy { it.id })
+        }
+
+        internal fun parseMangaList(nodes: JSONArray): List<RemoteMangaSeries> {
+            val out = ArrayList<RemoteMangaSeries>(nodes.length())
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                out += parseMangaNode(n)
+            }
+            return out
+        }
+
+        internal fun parseMangaNode(n: JSONObject): RemoteMangaSeries {
+            val genreArr = n.optJSONArray("genre") ?: JSONArray()
+            val genres = List(genreArr.length()) { genreArr.optString(it) }.filter { it.isNotBlank() }
+            val catNodes = n.optJSONObject("categories")?.optJSONArray("nodes") ?: JSONArray()
+            val categoryIds = List(catNodes.length()) { catNodes.optJSONObject(it)?.optInt("id", -1) ?: -1 }
+                .filter { it >= 0 }
+            val sourceObj = n.optJSONObject("source")
+            val sourceId = n.optString("sourceId").ifBlank { sourceObj?.optString("id").orEmpty() }
+            val sourceName = sourceObj?.optString("displayName")?.takeIf { it.isNotBlank() }
+                ?: sourceObj?.optString("name").orEmpty()
+            val latestUpload = parseTimestamp(n.optJSONObject("latestUploadedChapter")?.opt("uploadDate"))
+            return RemoteMangaSeries(
+                remoteId = n.getInt("id"),
+                title = n.optString("title", "Untitled"),
+                author = n.optString("author").takeUnless { it == "null" }.orEmpty(),
+                artist = n.optString("artist").takeUnless { it == "null" }.orEmpty(),
+                description = n.optString("description").takeUnless { it == "null" }.orEmpty(),
+                status = n.optString("status", "UNKNOWN").takeUnless { it == "null" } ?: "UNKNOWN",
+                genres = genres,
+                sourceId = sourceId,
+                sourceName = sourceName,
+                thumbnailUrl = n.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+                inLibrary = n.optBoolean("inLibrary", false),
+                unreadCount = n.optInt("unreadCount", 0),
+                downloadCount = n.optInt("downloadCount", 0),
+                totalChapters = n.optJSONObject("chapters")?.optInt("totalCount", 0) ?: 0,
+                lastReadAt = parseTimestamp(n.opt("lastReadAt")),
+                latestChapterAt = latestUpload,
+                categoryIds = categoryIds,
+            )
+        }
+
+        internal fun parseChapterList(nodes: JSONArray): List<RemoteMangaChapter> {
+            val out = ArrayList<RemoteMangaChapter>(nodes.length())
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                out += parseChapterNode(n)
+            }
+            return out
+        }
+
+        internal fun parseChapterNode(n: JSONObject): RemoteMangaChapter = RemoteMangaChapter(
+            remoteId = n.getInt("id"),
+            mangaRemoteId = n.optInt("mangaId", n.optJSONObject("manga")?.optInt("id", 0) ?: 0),
+            name = n.optString("name", "Chapter"),
+            chapterNumber = n.optDouble("chapterNumber", -1.0).toFloat(),
+            scanlator = n.optString("scanlator").takeUnless { it == "null" }.orEmpty(),
+            uploadDate = parseTimestamp(n.opt("uploadDate")),
+            fetchedAt = parseTimestamp(n.opt("fetchedAt")),
+            pageCount = n.optInt("pageCount", 0),
+            isRead = n.optBoolean("isRead", false),
+            isBookmarked = n.optBoolean("isBookmarked", false),
+            lastPageRead = n.optInt("lastPageRead", 0),
+            lastReadAt = parseTimestamp(n.opt("lastReadAt")),
+        )
+
+        internal fun parseRecentUpdates(nodes: JSONArray): List<RemoteMangaUpdate> {
+            val out = ArrayList<RemoteMangaUpdate>(nodes.length())
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                val chapter = parseChapterNode(n)
+                val manga = n.optJSONObject("manga")
+                out += RemoteMangaUpdate(
+                    chapter = chapter,
+                    mangaTitle = manga?.optString("title", "Manga").orEmpty(),
+                    thumbnailUrl = manga?.optString("thumbnailUrl")?.takeIf { it.isNotBlank() && it != "null" },
+                    sourceName = manga?.optJSONObject("source")?.optString("displayName").orEmpty(),
+                )
+            }
+            return out
+        }
+
+        internal fun parseSources(nodes: JSONArray): List<RemoteMangaSource> {
+            val out = ArrayList<RemoteMangaSource>(nodes.length())
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                out += RemoteMangaSource(
+                    id = n.optString("id"),
+                    name = n.optString("name"),
+                    displayName = n.optString("displayName").ifBlank { n.optString("name") },
+                    lang = n.optString("lang", "en"),
+                    iconUrl = n.optString("iconUrl").takeIf { it.isNotBlank() && it != "null" },
+                    supportsLatest = n.optBoolean("supportsLatest", false),
+                )
+            }
+            return out.filter { it.id.isNotBlank() }
+        }
+
+        private const val ABOUT_SERVER_QUERY = """
+            query AboutServer {
+              aboutServer {
+                name
+                version
+                revision
+                buildType
+              }
+            }
+        """
+
+        private const val LOGIN_MUTATION = """
+            mutation Login(${'$'}input: LoginInput!) {
+              login(input: ${'$'}input) {
+                accessToken
+                refreshToken
+              }
+            }
+        """
+
+        private const val REFRESH_TOKEN_MUTATION = """
+            mutation RefreshToken(${'$'}input: RefreshTokenInput!) {
+              refreshToken(input: ${'$'}input) {
+                accessToken
+              }
+            }
+        """
+
+        private const val CATEGORIES_QUERY = """
+            query GetCategories {
+              categories {
+                nodes {
+                  id
+                  name
+                  order
+                  default
+                  mangas {
+                    totalCount
+                  }
+                }
+              }
+            }
+        """
+
+        private const val MANGA_FIELDS = """
+            id
+            title
+            author
+            artist
+            description
+            status
+            genre
+            sourceId
+            source {
+              id
+              displayName
+              lang
+            }
+            thumbnailUrl
+            inLibrary
+            unreadCount
+            downloadCount
+            lastReadAt
+            latestUploadedChapter {
+              uploadDate
+            }
+            chapters {
+              totalCount
+            }
+            categories {
+              nodes {
+                id
+              }
+            }
+        """
+
+        private const val LIBRARY_MANGAS_QUERY = """
+            query GetLibraryMangas(${'$'}first: Int!, ${'$'}offset: Int!) {
+              mangas(condition: { inLibrary: true }, first: ${'$'}first, offset: ${'$'}offset) {
+                pageInfo {
+                  hasNextPage
+                }
+                nodes {
+                  $MANGA_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val FETCH_MANGA_MUTATION = """
+            mutation FetchManga(${'$'}id: Int!) {
+              fetchManga(input: { id: ${'$'}id }) {
+                manga {
+                  $MANGA_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val MANGA_DETAIL_QUERY = """
+            query GetManga(${'$'}id: Int!) {
+              manga(id: ${'$'}id) {
+                $MANGA_FIELDS
+              }
+            }
+        """
+
+        private const val CHAPTER_FIELDS = """
+            id
+            mangaId
+            name
+            chapterNumber
+            scanlator
+            uploadDate
+            fetchedAt
+            pageCount
+            isRead
+            isBookmarked
+            lastPageRead
+            lastReadAt
+        """
+
+        private const val CHAPTERS_QUERY = """
+            query GetChapters(${'$'}mangaId: Int!) {
+              chapters(condition: { mangaId: ${'$'}mangaId }, orderBy: SOURCE_ORDER, orderByType: DESC) {
+                nodes {
+                  $CHAPTER_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val FETCH_CHAPTERS_MUTATION = """
+            mutation FetchChapters(${'$'}mangaId: Int!) {
+              fetchChapters(input: { mangaId: ${'$'}mangaId }) {
+                chapters {
+                  $CHAPTER_FIELDS
+                }
+              }
+            }
+        """
+
+        private const val FETCH_CHAPTER_PAGES_MUTATION = """
+            mutation FetchChapterPages(${'$'}chapterId: Int!) {
+              fetchChapterPages(input: { chapterId: ${'$'}chapterId }) {
+                pages
+              }
+            }
+        """
+
+        private const val RECENT_UPDATES_QUERY = """
+            query GetRecentUpdates(${'$'}first: Int!) {
+              chapters(filter: { inLibrary: { equalTo: true } }, orderBy: FETCHED_AT, orderByType: DESC, first: ${'$'}first) {
+                nodes {
+                  $CHAPTER_FIELDS
+                  manga {
+                    id
+                    title
+                    thumbnailUrl
+                    source {
+                      displayName
+                    }
+                  }
+                }
+              }
+            }
+        """
+
+        private const val RECENT_UPDATES_FALLBACK_QUERY = """
+            query GetRecentUpdatesFallback(${'$'}first: Int!) {
+              chapters(orderBy: FETCHED_AT, orderByType: DESC, first: ${'$'}first) {
+                nodes {
+                  $CHAPTER_FIELDS
+                  manga {
+                    id
+                    title
+                    thumbnailUrl
+                    source {
+                      displayName
+                    }
+                  }
+                }
+              }
+            }
+        """
+
+        private const val SOURCES_QUERY = """
+            query GetSources {
+              sources {
+                nodes {
+                  id
+                  name
+                  displayName
+                  lang
+                  iconUrl
+                  supportsLatest
+                }
+              }
+            }
+        """
+
+        private const val FETCH_SOURCE_MANGA_MUTATION = """
+            mutation FetchSourceManga(${'$'}input: FetchSourceMangaInput!) {
+              fetchSourceManga(input: ${'$'}input) {
+                hasNextPage
+                mangas {
+                  id
+                  title
+                  thumbnailUrl
+                  inLibrary
+                  sourceId
+                  author
+                  artist
+                  status
+                  source {
+                    id
+                    displayName
+                    lang
+                  }
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_MANGA_LIBRARY_MUTATION = """
+            mutation UpdateMangaLibrary(${'$'}id: Int!, ${'$'}inLibrary: Boolean!) {
+              updateManga(input: { id: ${'$'}id, patch: { inLibrary: ${'$'}inLibrary } }) {
+                manga {
+                  id
+                  inLibrary
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_MANGA_CATEGORIES_MUTATION = """
+            mutation UpdateMangaCategories(${'$'}input: UpdateMangaCategoriesInput!) {
+              updateMangaCategories(input: ${'$'}input) {
+                manga {
+                  id
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_CHAPTER_MUTATION = """
+            mutation UpdateChapter(${'$'}input: UpdateChapterInput!) {
+              updateChapter(input: ${'$'}input) {
+                chapter {
+                  id
+                  isRead
+                  lastPageRead
+                  isBookmarked
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_CHAPTERS_MUTATION = """
+            mutation UpdateChapters(${'$'}input: UpdateChaptersInput!) {
+              updateChapters(input: ${'$'}input) {
+                chapters {
+                  id
+                  isRead
+                  isBookmarked
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_LIBRARY_MUTATION = """
+            mutation UpdateLibrary(${'$'}input: UpdateLibraryInput!) {
+              updateLibrary(input: ${'$'}input) {
+                updateStatus {
+                  isRunning
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_CATEGORY_MANGA_MUTATION = """
+            mutation UpdateCategoryManga(${'$'}input: UpdateCategoryMangaInput!) {
+              updateCategoryManga(input: ${'$'}input) {
+                updateStatus {
+                  isRunning
+                }
+              }
+            }
+        """
+
+        private const val UPDATE_LIBRARY_MANGA_MUTATION = """
+            mutation UpdateLibraryManga(${'$'}input: UpdateLibraryMangaInput!) {
+              updateLibraryManga(input: ${'$'}input) {
+                updateStatus {
+                  isRunning
+                }
+              }
+            }
+        """
+    }
+}
+
+private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (!continuation.isCancelled) continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            continuation.resume(response) { _, value, _ -> value.close() }
+        }
+    })
+}

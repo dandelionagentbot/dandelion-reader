@@ -1,0 +1,290 @@
+package app.dandelion.reader.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.dandelion.reader.R
+import app.dandelion.reader.network.RouteDraft
+import app.dandelion.reader.network.SuwayomiAuthMode
+import app.dandelion.reader.network.SuwayomiConnection
+
+@Composable
+fun SuwayomiConnectionScreen(
+    existing: SuwayomiConnection?,
+    canGoBack: Boolean,
+    busy: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onSwitchToBooks: (() -> Unit)? = null,
+    onConnect: (
+        routes: List<RouteDraft>,
+        authMode: SuwayomiAuthMode,
+        username: String,
+        password: String,
+        bearerToken: String,
+        name: String,
+    ) -> Unit,
+    onRemove: (() -> Unit)? = null,
+) {
+    val initialRoutes = remember(existing?.id) {
+        existing?.allRoutes?.map { RouteDraft(it.endpoint, it.allowHttp) } ?: listOf(RouteDraft("", false))
+    }
+    var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var routes by remember(existing?.id) { mutableStateOf(initialRoutes) }
+    var authMode by rememberSaveable(existing?.id) { mutableStateOf(existing?.authMode ?: SuwayomiAuthMode.NONE) }
+    var username by remember(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
+    // Secrets deliberately never enter SavedStateHandle or saved Bundles.
+    var password by remember(existing?.id) { mutableStateOf(existing?.password.orEmpty()) }
+    var bearerToken by remember(existing?.id) {
+        mutableStateOf(if (existing?.authMode == SuwayomiAuthMode.BEARER) existing.bearerToken else "")
+    }
+    var confirmRemove by remember { mutableStateOf(false) }
+
+    val focus = LocalFocusManager.current
+    val hasValidRoute = routes.any { it.address.isNotBlank() }
+    val submit = {
+        if (!busy && hasValidRoute) {
+            focus.clearFocus()
+            val sanitized = routes.filter { it.address.isNotBlank() }.map { draft ->
+                RouteDraft(draft.address, draft.allowHttp && draft.address.trim().startsWith("http://", true))
+            }
+            onConnect(sanitized, authMode, username, password, bearerToken, name)
+        }
+    }
+
+    if (canGoBack) BackHandler(onBack = onBack)
+
+    Box(
+        Modifier.fillMaxSize().background(Ink.Background).safeDrawingPadding().imePadding(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            Modifier
+                .fillMaxHeight()
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (canGoBack) {
+                    IconButton(onBack, Modifier.offset(x = (-12).dp)) {
+                        Icon(Symbols.Back, "Back", tint = Ink.Text)
+                    }
+                } else {
+                    Spacer(Modifier.height(38.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                if (onSwitchToBooks != null && existing == null) {
+                    TextButton(onSwitchToBooks) {
+                        Icon(Symbols.Book, null, Modifier.size(16.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Books mode", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(96.dp).offset(x = (-14).dp))
+            Text("Manga & Manhwa", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (existing != null) "Update your Suwayomi-Server routes and login."
+                else "Connect your self-hosted Suwayomi-Server.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = Ink.Muted,
+            )
+            Spacer(Modifier.height(34.dp))
+            Text("SUWAYOMI-SERVER", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
+            Spacer(Modifier.height(14.dp))
+
+            routes.forEachIndexed { index, draft ->
+                if (index > 0) Spacer(Modifier.height(12.dp))
+                SuwayomiField(
+                    value = draft.address,
+                    change = { updated ->
+                        routes = routes.toMutableList().also { list -> list[index] = list[index].copy(address = updated) }
+                    },
+                    label = if (index == 0) "Server URL (e.g. https://manga.example.com)" else "Backup route ${index + 1} URL",
+                    type = KeyboardType.Uri,
+                    action = ImeAction.Next,
+                    enabled = !busy,
+                    trailing = if (index > 0) {
+                        {
+                            IconButton(
+                                onClick = { routes = routes.filterIndexed { i, _ -> i != index } },
+                                enabled = !busy,
+                            ) { Icon(Symbols.Close, "Remove route", Modifier.size(18.dp), tint = Ink.Muted) }
+                        }
+                    } else null,
+                )
+                if (draft.address.trim().startsWith("http://", true)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(
+                            value = draft.allowHttp,
+                            enabled = !busy,
+                            role = Role.Checkbox,
+                            onValueChange = { checked ->
+                                routes = routes.toMutableList().also { list -> list[index] = list[index].copy(allowHttp = checked) }
+                            },
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(draft.allowHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
+                        Column {
+                            Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                            Text("Traffic on this route is not TLS-encrypted.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        }
+                    }
+                }
+            }
+
+            if (routes.size < 5) {
+                TextButton(
+                    onClick = { routes = routes + RouteDraft("", false) },
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    Icon(Symbols.Add, null, Modifier.size(16.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add backup route (LAN, Tailscale…)", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            SuwayomiField(name, { name = it }, "Server name (optional)", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+
+            Spacer(Modifier.height(18.dp))
+            Text("Authentication", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SuwayomiAuthMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = authMode == mode,
+                        onClick = { if (!busy) authMode = mode },
+                        label = { Text(mode.label) },
+                    )
+                }
+            }
+
+            if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN) {
+                Spacer(Modifier.height(12.dp))
+                SuwayomiField(username, { username = it }, "Username", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+                Spacer(Modifier.height(12.dp))
+                SuwayomiField(password, { password = it }, "Password", KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
+            } else if (authMode == SuwayomiAuthMode.BEARER) {
+                Spacer(Modifier.height(12.dp))
+                SuwayomiField(bearerToken, { bearerToken = it }, "Bearer access token", KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
+            }
+
+            if (error != null) {
+                Text(error, Modifier.padding(top = 16.dp), color = Ink.Error, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Button(
+                onClick = submit,
+                enabled = !busy && hasValidRoute,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.Background)
+                } else {
+                    Text(
+                        when {
+                            existing != null -> "Save Suwayomi server"
+                            canGoBack -> "Add Suwayomi server"
+                            else -> "Connect Suwayomi"
+                        },
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Icon(Symbols.Forward, null, Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
+                Spacer(Modifier.width(7.dp))
+                Text("Credentials and tokens stay encrypted in Android Keystore.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+            }
+
+            if (onRemove != null) {
+                Spacer(Modifier.height(16.dp))
+                TextButton(
+                    onClick = { confirmRemove = true },
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                ) {
+                    Text("Remove Suwayomi server", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Spacer(Modifier.height(36.dp))
+        }
+    }
+
+    if (confirmRemove && onRemove != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove Suwayomi server?") },
+            text = { Text("Cached covers, offline chapter downloads, and queued updates for this server will be removed from this device.") },
+            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text("Remove", color = Ink.Error) } },
+            dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
+}
+
+@Composable
+private fun SuwayomiField(
+    value: String,
+    change: (String) -> Unit,
+    label: String,
+    type: KeyboardType,
+    action: ImeAction,
+    password: Boolean = false,
+    enabled: Boolean = true,
+    submit: () -> Unit = {},
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = change,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        label = { Text(label) },
+        shape = RoundedCornerShape(14.dp),
+        trailingIcon = trailing,
+        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = action, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onDone = { submit() }),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = Ink.Surface,
+            focusedContainerColor = Ink.Surface,
+            unfocusedBorderColor = Ink.Line,
+            focusedBorderColor = Ink.Accent,
+            unfocusedLabelColor = Ink.Muted,
+        ),
+    )
+}

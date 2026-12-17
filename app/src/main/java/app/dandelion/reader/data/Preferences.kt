@@ -23,6 +23,23 @@ data class AppPreferences(
     val syncKey: String = "",
     val lastSync: Long = 0,
     val syncValidators: Map<String, SyncValidator> = emptyMap(),
+    val appMode: AppMode = AppMode.BOOKS,
+    val mangaIncognito: Boolean = false,
+    val mangaShowAllShelf: Boolean = true,
+    val mangaGridColumns: Int = 3,
+    val mangaSort: MangaSort = MangaSort.LAST_READ,
+    val mangaSortAscending: Boolean = false,
+    val mangaReaderMode: MangaReaderMode = MangaReaderMode.PAGED_RTL,
+    val mangaReaderBackground: MangaBackground = MangaBackground.INK,
+    val mangaTapZones: Boolean = true,
+    val mangaWebtoonSidePadding: Int = 0,
+    val mangaCropBorders: Boolean = false,
+    val mangaDimming: Float = 0f,
+    val mangaPreloadPages: Int = 3,
+    val mangaDoublePageLandscape: Boolean = false,
+    val mangaPinnedSources: Set<String> = emptySet(),
+    val mangaLastSync: Long = 0L,
+    val mangaSyncKey: String = "",
 )
 
 class Preferences(context: Context) {
@@ -36,6 +53,23 @@ class Preferences(context: Context) {
             syncKey = it[SYNC_KEY].orEmpty(),
             lastSync = it[SYNC_TIME] ?: 0,
             syncValidators = decodeValidators(it[SYNC_VALIDATORS].orEmpty()),
+            appMode = runCatching { AppMode.valueOf(it[APP_MODE].orEmpty()) }.getOrDefault(AppMode.BOOKS),
+            mangaIncognito = it[MANGA_INCOGNITO] ?: false,
+            mangaShowAllShelf = it[MANGA_SHOW_ALL_SHELF] ?: true,
+            mangaGridColumns = (it[MANGA_GRID_COLUMNS] ?: 3).coerceIn(0, 4),
+            mangaSort = runCatching { MangaSort.valueOf(it[MANGA_SORT].orEmpty()) }.getOrDefault(MangaSort.LAST_READ),
+            mangaSortAscending = it[MANGA_SORT_ASC] ?: false,
+            mangaReaderMode = runCatching { MangaReaderMode.valueOf(it[MANGA_READER_MODE].orEmpty()) }.getOrDefault(MangaReaderMode.PAGED_RTL),
+            mangaReaderBackground = runCatching { MangaBackground.valueOf(it[MANGA_READER_BG].orEmpty()) }.getOrDefault(MangaBackground.INK),
+            mangaTapZones = it[MANGA_TAP_ZONES] ?: true,
+            mangaWebtoonSidePadding = (it[MANGA_WEBTOON_PADDING] ?: 0).coerceIn(0, 48),
+            mangaCropBorders = it[MANGA_CROP_BORDERS] ?: false,
+            mangaDimming = (it[MANGA_DIMMING] ?: 0f).coerceIn(0f, 0.75f),
+            mangaPreloadPages = (it[MANGA_PRELOAD_PAGES] ?: 3).coerceIn(1, 8),
+            mangaDoublePageLandscape = it[MANGA_DOUBLE_PAGE_LANDSCAPE] ?: false,
+            mangaPinnedSources = it[MANGA_PINNED_SOURCES] ?: emptySet(),
+            mangaLastSync = it[MANGA_SYNC_TIME] ?: 0L,
+            mangaSyncKey = it[MANGA_SYNC_KEY].orEmpty(),
         )
     }
 
@@ -43,6 +77,37 @@ class Preferences(context: Context) {
     suspend fun pageTheme(theme: PageTheme) { store.edit { it[PAGE_THEME] = theme.name } }
     suspend fun keepAwake(value: Boolean) { store.edit { it[AWAKE] = value } }
     suspend fun cropMargins(value: Boolean) { store.edit { it[CROP_MARGINS] = value } }
+    suspend fun appMode(value: AppMode) { store.edit { it[APP_MODE] = value.name } }
+    suspend fun mangaIncognito(value: Boolean) { store.edit { it[MANGA_INCOGNITO] = value } }
+    suspend fun mangaShowAllShelf(value: Boolean) { store.edit { it[MANGA_SHOW_ALL_SHELF] = value } }
+    suspend fun mangaGridColumns(columns: Int) { store.edit { it[MANGA_GRID_COLUMNS] = columns.coerceIn(0, 4) } }
+    suspend fun mangaSort(sort: MangaSort, ascending: Boolean) {
+        store.edit {
+            it[MANGA_SORT] = sort.name
+            it[MANGA_SORT_ASC] = ascending
+        }
+    }
+    suspend fun mangaReaderMode(value: MangaReaderMode) { store.edit { it[MANGA_READER_MODE] = value.name } }
+    suspend fun mangaReaderBackground(value: MangaBackground) { store.edit { it[MANGA_READER_BG] = value.name } }
+    suspend fun mangaTapZones(value: Boolean) { store.edit { it[MANGA_TAP_ZONES] = value } }
+    suspend fun mangaWebtoonSidePadding(dp: Int) { store.edit { it[MANGA_WEBTOON_PADDING] = dp.coerceIn(0, 48) } }
+    suspend fun mangaCropBorders(value: Boolean) { store.edit { it[MANGA_CROP_BORDERS] = value } }
+    suspend fun mangaDimming(value: Float) { store.edit { it[MANGA_DIMMING] = value.coerceIn(0f, 0.75f) } }
+    suspend fun mangaPreloadPages(count: Int) { store.edit { it[MANGA_PRELOAD_PAGES] = count.coerceIn(1, 8) } }
+    suspend fun mangaDoublePageLandscape(value: Boolean) { store.edit { it[MANGA_DOUBLE_PAGE_LANDSCAPE] = value } }
+    suspend fun togglePinnedSource(sourceId: String) {
+        store.edit { prefs ->
+            val current = (prefs[MANGA_PINNED_SOURCES] ?: emptySet()).toMutableSet()
+            if (!current.add(sourceId)) current.remove(sourceId)
+            prefs[MANGA_PINNED_SOURCES] = current
+        }
+    }
+    suspend fun mangaSynced(key: String) {
+        store.edit { prefs ->
+            prefs[MANGA_SYNC_KEY] = key
+            prefs[MANGA_SYNC_TIME] = System.currentTimeMillis()
+        }
+    }
     suspend fun synced(key: String, validator: SyncValidator? = null) {
         store.edit { prefs ->
             prefs[SYNC_KEY] = key
@@ -70,6 +135,23 @@ class Preferences(context: Context) {
         private val SYNC_KEY = stringPreferencesKey("sync_key")
         private val SYNC_TIME = longPreferencesKey("sync_time")
         private val SYNC_VALIDATORS = stringPreferencesKey("sync_validators")
+        private val APP_MODE = stringPreferencesKey("app_mode")
+        private val MANGA_INCOGNITO = booleanPreferencesKey("manga_incognito")
+        private val MANGA_SHOW_ALL_SHELF = booleanPreferencesKey("manga_show_all_shelf")
+        private val MANGA_GRID_COLUMNS = intPreferencesKey("manga_grid_columns")
+        private val MANGA_SORT = stringPreferencesKey("manga_sort")
+        private val MANGA_SORT_ASC = booleanPreferencesKey("manga_sort_asc")
+        private val MANGA_READER_MODE = stringPreferencesKey("manga_reader_mode")
+        private val MANGA_READER_BG = stringPreferencesKey("manga_reader_bg")
+        private val MANGA_TAP_ZONES = booleanPreferencesKey("manga_tap_zones")
+        private val MANGA_WEBTOON_PADDING = intPreferencesKey("manga_webtoon_padding")
+        private val MANGA_CROP_BORDERS = booleanPreferencesKey("manga_crop_borders")
+        private val MANGA_DIMMING = floatPreferencesKey("manga_dimming")
+        private val MANGA_PRELOAD_PAGES = intPreferencesKey("manga_preload_pages")
+        private val MANGA_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("manga_double_page_landscape")
+        private val MANGA_PINNED_SOURCES = stringSetPreferencesKey("manga_pinned_sources")
+        private val MANGA_SYNC_KEY = stringPreferencesKey("manga_sync_key")
+        private val MANGA_SYNC_TIME = longPreferencesKey("manga_sync_time")
 
         internal fun encodeValidators(map: Map<String, SyncValidator>): String {
             val root = JSONObject()
