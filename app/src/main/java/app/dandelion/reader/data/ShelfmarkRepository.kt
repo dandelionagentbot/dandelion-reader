@@ -1,0 +1,238 @@
+package app.dandelion.reader.data
+
+import android.content.Context
+import app.dandelion.reader.network.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+class ShelfmarkRepository(
+    private val context: Context,
+    val store: SecureShelfmarkStore,
+    private val scope: CoroutineScope,
+    private val onDownloadCompleted: () -> Unit = {},
+) {
+    val connection: StateFlow<ShelfmarkConnection?> = store.connection
+
+    private val _config = MutableStateFlow<ShelfmarkConfig?>(null)
+    val config: StateFlow<ShelfmarkConfig?> = _config.asStateFlow()
+
+    private val _sources = MutableStateFlow<List<ShelfmarkReleaseSource>>(emptyList())
+    val sources: StateFlow<List<ShelfmarkReleaseSource>> = _sources.asStateFlow()
+
+    private val _status = MutableStateFlow(ShelfmarkStatusSnapshot())
+    val status: StateFlow<ShelfmarkStatusSnapshot> = _status.asStateFlow()
+
+    private val _statusError = MutableStateFlow<String?>(null)
+    val statusError: StateFlow<String?> = _statusError.asStateFlow()
+
+    private val _statusRefreshing = MutableStateFlow(false)
+    val statusRefreshing: StateFlow<Boolean> = _statusRefreshing.asStateFlow()
+
+    private val coverDir: File get() = File(context.cacheDir, "shelfmark_covers").apply { mkdirs() }
+    private val coverMutex = Mutex()
+    private val inFlightCovers = HashMap<String, Deferred<File?>>()
+
+    // Remember which ShelfmarkBook was queued for each sourceId / normalized title so failed downloads
+    // can immediately re-open the book's release picker without losing provider/providerId context.
+    private val recentBooksBySourceId = ConcurrentHashMap<String, ShelfmarkBook>()
+    private val recentBooksByTitle = ConcurrentHashMap<String, ShelfmarkBook>()
+
+    private var knownCompletedIds: Set<String>? = null
+    private var delayedRefreshJob: Job? = null
+
+    fun client(): ShelfmarkClient? = connection.value?.let(::ShelfmarkClient)
+
+    suspend fun connect(address: String, apiKey: String, allowHttp: Boolean, name: String): ShelfmarkConnection {
+        val parsed = ShelfmarkAddress.parse(address, allowHttp)
+        val trimmedKey = apiKey.trim()
+        require(trimmedKey.isNotEmpty()) { "Enter your Shelfmark API key." }
+        val candidate = ShelfmarkConnection(
+            endpoint = parsed.toString().trimEnd('/'),
+            apiKey = trimmedKey,
+            allowHttp = allowHttp && !parsed.isHttps,
+            name = name.trim(),
+        )
+        val (cfg, srcs) = ShelfmarkClient(candidate).testConnection()
+        store.save(candidate)
+        _config.value = cfg
+        _sources.value = srcs.filter { it.enabled && it.supportsEbooks }
+        knownCompletedIds = null
+        refreshStatus()
+        return candidate
+    }
+
+    fun disconnect() {
+        store.clear()
+        _config.value = null
+        _sources.value = emptyList()
+        _status.value = ShelfmarkStatusSnapshot()
+        _statusError.value = null
+        knownCompletedIds = null
+        delayedRefreshJob?.cancel()
+        recentBooksBySourceId.clear()
+        recentBooksByTitle.clear()
+    }
+
+    suspend fun refreshMetadataAndSources() {
+        val c = client() ?: return
+        try {
+            val cfg = c.getConfig(useProbe = true)
+            val srcs = c.getReleaseSources(useProbe = true)
+            _config.value = cfg
+            _sources.value = srcs.filter { it.enabled && it.supportsEbooks }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep cached config/sources if server is transiently unreachable.
+        }
+    }
+
+    suspend fun searchBooks(
+        query: String,
+        page: Int = 1,
+        sort: String = "relevance",
+    ): ShelfmarkSearchPage {
+        val c = client() ?: throw CatalogException("Connect a Shelfmark server first.")
+        return c.searchBooks(query = query, page = page, limit = 24, sort = sort)
+    }
+
+    suspend fun getReleases(
+        book: ShelfmarkBook,
+        source: String?,
+        expandSearch: Boolean = false,
+    ): ShelfmarkReleasesResult {
+        val c = client() ?: throw CatalogException("Connect a Shelfmark server first.")
+        val langs = _config.value?.defaultLanguages.orEmpty()
+        return c.getReleases(book = book, source = source, expandSearch = expandSearch, languages = langs)
+    }
+
+    suspend fun queueDownload(book: ShelfmarkBook, release: ShelfmarkRelease) {
+        val c = client() ?: throw CatalogException("Connect a Shelfmark server first.")
+        recentBooksBySourceId[release.sourceId] = book
+        recentBooksByTitle[normalizeSearch(book.title)] = book
+        c.queueDownload(book, release)
+        refreshStatus()
+    }
+
+    suspend fun refreshStatus(): ShelfmarkStatusSnapshot {
+        val c = client() ?: return ShelfmarkStatusSnapshot()
+        _statusRefreshing.value = true
+        return try {
+            val snapshot = c.getStatus()
+            _status.value = snapshot
+            _statusError.value = null
+            handleCompletionTransitions(snapshot)
+            snapshot
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _statusError.value = userMessage(e)
+            _status.value
+        } finally {
+            _statusRefreshing.value = false
+        }
+    }
+
+    suspend fun cancelDownload(downloadId: String) {
+        val c = client() ?: return
+        c.cancelDownload(downloadId)
+        refreshStatus()
+    }
+
+    suspend fun retryDownload(downloadId: String) {
+        val c = client() ?: return
+        c.retryDownload(downloadId)
+        refreshStatus()
+    }
+
+    suspend fun dismissActivity(downloadId: String) {
+        val c = client() ?: return
+        c.dismissActivity(downloadId)
+        refreshStatus()
+    }
+
+    fun resolveBookForDownload(item: ShelfmarkDownloadItem): ShelfmarkBook? {
+        recentBooksBySourceId[item.id]?.let { return it }
+        recentBooksByTitle[normalizeSearch(item.title)]?.let { return it }
+        if (!item.provider.isNullOrBlank() && !item.providerId.isNullOrBlank()) {
+            return ShelfmarkBook(
+                provider = item.provider,
+                providerDisplayName = item.provider.replaceFirstChar { it.uppercase() },
+                providerId = item.providerId,
+                title = item.title,
+                authors = if (item.author.isNotBlank()) listOf(item.author) else emptyList(),
+                coverUrl = item.previewUrl,
+            )
+        }
+        return null
+    }
+
+    suspend fun loadCover(coverUrl: String?): File? {
+        val url = coverUrl?.takeIf { it.isNotBlank() } ?: return null
+        val c = client() ?: return null
+        val key = stableHash("${c.connection.normalizedEndpoint}|$url")
+        val target = File(coverDir, "$key.img")
+        if (target.isFile && target.length() > 0L) return target
+
+        val deferred = coverMutex.withLock {
+            if (target.isFile && target.length() > 0L) return target
+            inFlightCovers[key] ?: scope.async(Dispatchers.IO) {
+                try {
+                    val bytes = c.fetchCoverBytes(url) ?: return@async null
+                    if (bytes.isEmpty()) return@async null
+                    val tmp = File(coverDir, "$key.tmp")
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    trimCoverCache()
+                    target
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    coverMutex.withLock { inFlightCovers.remove(key) }
+                }
+            }.also { inFlightCovers[key] = it }
+        }
+        return deferred.await()
+    }
+
+    private fun handleCompletionTransitions(snapshot: ShelfmarkStatusSnapshot) {
+        val currentCompleted = snapshot.completed.map { it.id }.toSet()
+        val previous = knownCompletedIds
+        knownCompletedIds = currentCompleted
+        if (previous != null && (currentCompleted - previous).isNotEmpty()) {
+            // Trigger an immediate OPDS refresh plus a delayed follow-up so CWA finishes PDF conversion.
+            onDownloadCompleted()
+            delayedRefreshJob?.cancel()
+            delayedRefreshJob = scope.launch {
+                delay(12_000L)
+                onDownloadCompleted()
+            }
+        }
+    }
+
+    private fun trimCoverCache(maxFiles: Int = 120) {
+        val files = coverDir.listFiles()?.filter { it.isFile && it.name.endsWith(".img") } ?: return
+        if (files.size <= maxFiles) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - maxFiles)
+            .forEach { runCatching { it.delete() } }
+    }
+
+    companion object {
+        fun userMessage(error: Throwable): String = when (error) {
+            is AuthenticationException -> "Shelfmark rejected the API key. Check your SHELFMARK_API_KEY."
+            is CatalogException -> error.message ?: "Shelfmark returned an unexpected error."
+            is IllegalArgumentException -> error.message ?: "Check the Shelfmark address and API key."
+            else -> LibraryRepository.userMessage(error)
+        }
+    }
+}

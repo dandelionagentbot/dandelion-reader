@@ -32,6 +32,7 @@ fun ConnectionScreen(
     onConnect: (List<RouteDraft>, String, String, String) -> Unit,
     onRemove: (() -> Unit)? = null,
     onOpenLocalPdf: (() -> Unit)? = null,
+    onConnectShelfmark: (() -> Unit)? = null,
     onSwitchToManga: (() -> Unit)? = null,
 ) {
     val initialRoutes = remember(existing?.id) {
@@ -173,6 +174,21 @@ fun ConnectionScreen(
                     Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(10.dp))
                     Text("Open a local PDF", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            if (existing == null && !canGoBack && onConnectShelfmark != null) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onConnectShelfmark,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Text),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                ) {
+                    Icon(Symbols.Browse, null, Modifier.size(18.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Connect Shelfmark (Browse Books)", style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (existing == null && !canGoBack && onSwitchToManga != null) {
