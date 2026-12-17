@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.R
 import app.dandelion.reader.data.*
+import app.dandelion.reader.network.RemoteMangaExtension
 import app.dandelion.reader.network.RemoteMangaSeries
 import app.dandelion.reader.network.RemoteMangaSource
 import app.dandelion.reader.network.SourceFetchType
@@ -58,36 +59,77 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
-fun AppModePill(
+fun AppModeSwitchButton(
     active: AppMode,
-    onSelect: (AppMode) -> Unit,
+    onSwitch: (AppMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Ink.Surface)
-            .border(.5.dp, Ink.Line.copy(alpha = .7f), RoundedCornerShape(10.dp))
-            .padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val target = if (active == AppMode.BOOKS) AppMode.MANGA else AppMode.BOOKS
+    val icon = if (target == AppMode.MANGA) Symbols.Manga else Symbols.Book
+    Surface(
+        onClick = { onSwitch(target) },
+        color = Ink.Surface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
+        modifier = modifier
+            .height(30.dp)
+            .semantics { contentDescription = "Switch to ${target.label} mode" },
     ) {
-        AppMode.entries.forEach { mode ->
-            val isSelected = mode == active
-            Surface(
-                onClick = { if (!isSelected) onSelect(mode) },
-                color = if (isSelected) Ink.Accent.copy(alpha = .18f) else Ink.Surface,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.semantics { selected = isSelected },
-            ) {
-                Text(
-                    mode.label,
-                    color = if (isSelected) Ink.Accent else Ink.Muted,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+        Row(
+            Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(icon, null, Modifier.size(14.dp), tint = Ink.Accent)
+            Text(
+                target.label,
+                color = Ink.Text,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+fun AppScreenHeader(
+    title: String,
+    activeMode: AppMode,
+    onSwitchMode: ((AppMode) -> Unit)?,
+    badge: (@Composable () -> Unit)? = null,
+    trailingActions: @Composable RowScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().height(30.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "DANDELION READER",
+                color = Ink.Muted,
+                fontSize = 10.sp,
+                letterSpacing = 1.8.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            if (onSwitchMode != null) {
+                AppModeSwitchButton(active = activeMode, onSwitch = onSwitchMode)
             }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(title, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
+                badge?.invoke()
+            }
+            trailingActions()
         }
     }
 }
@@ -111,6 +153,7 @@ fun MangaMainScreen(
     val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
     val sourceBrowse by vm.sourceBrowse.collectAsStateWithLifecycle()
     val activeDetailId by vm.activeDetailSeriesId.collectAsStateWithLifecycle()
+    val migration by vm.migrationState.collectAsStateWithLifecycle()
 
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -258,6 +301,15 @@ fun MangaMainScreen(
                 onBack = vm::closeSeriesDetail,
             )
         }
+
+        // Migration screen overlay
+        migration?.let { mig ->
+            MangaMigrateScreen(
+                state = mig,
+                vm = vm,
+                onBack = vm::closeMigration,
+            )
+        }
     }
 }
 
@@ -269,41 +321,31 @@ private fun MangaTabHeader(
     onSettings: () -> Unit,
     trailingAction: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "DANDELION READER",
-                color = Ink.Muted,
-                fontSize = 10.sp,
-                letterSpacing = 1.8.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            AppModePill(active = AppMode.MANGA, onSelect = onSwitchMode)
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, color = Ink.Text, style = MaterialTheme.typography.headlineLarge)
-                if (incognito) {
-                    Surface(
-                        color = Ink.Warm.copy(alpha = .16f),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Symbols.Incognito, "Incognito active", Modifier.size(13.dp), tint = Ink.Warm)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Incognito", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
-                        }
+    AppScreenHeader(
+        title = title,
+        activeMode = AppMode.MANGA,
+        onSwitchMode = onSwitchMode,
+        badge = if (incognito) {
+            {
+                Surface(
+                    color = Ink.Warm.copy(alpha = .16f),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Symbols.Incognito, "Incognito active", Modifier.size(13.dp), tint = Ink.Warm)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Incognito", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
+        } else null,
+        trailingActions = {
             if (trailingAction != null) trailingAction()
             IconButton(onSettings) {
                 Icon(Symbols.Settings, "Manga settings", tint = Ink.Text, modifier = Modifier.size(22.dp))
             }
-        }
-    }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -328,7 +370,7 @@ private fun MangaLibraryTab(
 
     PullToRefreshBox(
         isRefreshing = sync.active,
-        onRefresh = vm.repository::refreshLibrary,
+        onRefresh = vm::refreshLibraryManual,
         state = pullState,
         modifier = Modifier.fillMaxSize(),
         indicator = {
@@ -342,51 +384,21 @@ private fun MangaLibraryTab(
         },
     ) {
         val headerContent: @Composable () -> Unit = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.fillMaxWidth()) {
                 MangaTabHeader(
                     title = "Manga",
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
                     trailingAction = {
-                        IconButton(vm.repository::refreshLibrary, enabled = !sync.active) {
+                        IconButton(vm::refreshLibraryManual, enabled = !sync.active) {
                             if (sync.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                             else Icon(Symbols.Refresh, "Sync Suwayomi library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
                         }
                     },
                 )
 
-                // Scrollable shelf pills (All + Suwayomi categories like Manga / Manhwa / Manhua)
-                if (ui.visibleCategories.isNotEmpty() || ui.allCategories.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (ui.showAllShelf) {
-                            item(key = "shelf-all") {
-                                ShelfPill(
-                                    label = "All",
-                                    count = ui.allLibraryCount,
-                                    selected = ui.selectedCategoryId == null,
-                                    onClick = { vm.selectCategory(null) },
-                                )
-                            }
-                        }
-                        items(ui.visibleCategories, key = { "shelf-${it.id}" }) { cat ->
-                            ShelfPill(
-                                label = cat.name,
-                                count = ui.countByCategory[cat.id] ?: 0,
-                                selected = ui.selectedCategoryId == cat.id,
-                                onClick = { vm.selectCategory(cat.id) },
-                            )
-                        }
-                        item(key = "shelf-manage") {
-                            IconButton(onManageShelves, modifier = Modifier.size(34.dp)) {
-                                Icon(Symbols.Shelf, "Manage shelves", tint = Ink.Muted, modifier = Modifier.size(17.dp))
-                            }
-                        }
-                    }
-                }
+                Spacer(Modifier.height(16.dp))
 
                 SearchField(
                     value = ui.filter.query,
@@ -396,73 +408,113 @@ private fun MangaLibraryTab(
                     filterActive = ui.filter.hasActiveFilters,
                 )
 
-                // Active filters / Offline / Pending sync / Error status row
-                if (ui.filter.hasActiveFilters || !ui.online || ui.pendingSyncCount > 0 || sync.error != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (ui.filter.hasActiveFilters) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (ui.filter.unreadOnly) {
-                                    InputChip(selected = true, onClick = { vm.setUnreadOnly(false) }, label = { Text("Unread") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
-                                }
-                                if (ui.filter.downloadedOnly) {
-                                    InputChip(selected = true, onClick = { vm.setDownloadedOnly(false) }, label = { Text("Downloaded") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
-                                }
-                                if (ui.filter.bookmarkedOnly) {
-                                    InputChip(selected = true, onClick = { vm.setBookmarkedOnly(false) }, label = { Text("Bookmarked") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
-                                }
-                                if (ui.filter.status != MangaStatusFilter.ALL) {
-                                    InputChip(selected = true, onClick = { vm.setStatusFilter(MangaStatusFilter.ALL) }, label = { Text(ui.filter.status.label) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
-                                }
-                                if (ui.filter.sourceName.isNotBlank()) {
-                                    InputChip(selected = true, onClick = { vm.setSourceFilter("") }, label = { Text(ui.filter.sourceName) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
-                                }
-                            }
+                Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    // Scrollable shelf pills (All + Suwayomi categories like Manga / Manhwa / Manhua)
+                    val displayCategories = remember(ui.visibleCategories, ui.countByCategory) {
+                        val nonDefaultPresent = ui.visibleCategories.any { !it.isDefault }
+                        ui.visibleCategories.filterNot { cat ->
+                            nonDefaultPresent && cat.isDefault && (ui.countByCategory[cat.id] ?: 0) == 0
                         }
-                        if (!ui.online) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Symbols.CloudOff, null, Modifier.size(15.dp), tint = Ink.Muted)
-                                Spacer(Modifier.width(8.dp))
-                                val text = if (ui.pendingSyncCount > 0) "Offline · ${ui.pendingSyncCount} updates queued" else "Offline · cached library"
-                                Text(text, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (displayCategories.isNotEmpty() || ui.allCategories.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (ui.showAllShelf) {
+                                item(key = "shelf-all") {
+                                    ShelfPill(
+                                        label = "All",
+                                        count = ui.allLibraryCount,
+                                        selected = ui.selectedCategoryId == null,
+                                        onClick = { vm.selectCategory(null) },
+                                    )
+                                }
                             }
-                        } else if (ui.pendingSyncCount > 0) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Symbols.Refresh, null, Modifier.size(14.dp), tint = Ink.Warm)
-                                Spacer(Modifier.width(8.dp))
-                                Text("${ui.pendingSyncCount} offline progress updates waiting to sync", color = Ink.Warm, style = MaterialTheme.typography.bodySmall)
+                            items(displayCategories, key = { "shelf-${it.id}" }) { cat ->
+                                ShelfPill(
+                                    label = cat.name,
+                                    count = ui.countByCategory[cat.id] ?: 0,
+                                    selected = ui.selectedCategoryId == cat.id,
+                                    onClick = { vm.selectCategory(cat.id) },
+                                )
                             }
-                        }
-                        if (sync.error != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(sync.error.orEmpty(), Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                                TextButton(if (sync.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refreshLibrary) {
-                                    Text(if (sync.needsAuthentication) "Sign in" else "Retry")
+                            item(key = "shelf-manage") {
+                                IconButton(onManageShelves, modifier = Modifier.size(34.dp)) {
+                                    Icon(Symbols.Shelf, "Manage shelves", tint = Ink.Muted, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
                     }
-                }
 
-                // Compact "Continue reading" strip at top of active shelf
-                val continueItem = ui.continueReading
-                if (continueItem != null && ui.filter.query.isBlank() && !ui.filter.hasActiveFilters) {
-                    MangaContinueReadingStrip(
-                        series = continueItem,
-                        context = context,
-                        onResume = { vm.resumeSeries(continueItem.id) },
-                        onDetails = { vm.openSeriesDetail(continueItem.id) },
-                    )
-                }
+                    // Active filters / Offline / Pending sync / Error status row
+                    if (ui.filter.hasActiveFilters || !ui.online || ui.pendingSyncCount > 0 || sync.error != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (ui.filter.hasActiveFilters) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (ui.filter.unreadOnly) {
+                                        InputChip(selected = true, onClick = { vm.setUnreadOnly(false) }, label = { Text("Unread") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                    }
+                                    if (ui.filter.downloadedOnly) {
+                                        InputChip(selected = true, onClick = { vm.setDownloadedOnly(false) }, label = { Text("Downloaded") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                    }
+                                    if (ui.filter.bookmarkedOnly) {
+                                        InputChip(selected = true, onClick = { vm.setBookmarkedOnly(false) }, label = { Text("Bookmarked") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                    }
+                                    if (ui.filter.status != MangaStatusFilter.ALL) {
+                                        InputChip(selected = true, onClick = { vm.setStatusFilter(MangaStatusFilter.ALL) }, label = { Text(ui.filter.status.label) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                    }
+                                    if (ui.filter.sourceName.isNotBlank()) {
+                                        InputChip(selected = true, onClick = { vm.setSourceFilter("") }, label = { Text(ui.filter.sourceName) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                    }
+                                }
+                            }
+                            if (!ui.online) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Symbols.CloudOff, null, Modifier.size(15.dp), tint = Ink.Muted)
+                                    Spacer(Modifier.width(8.dp))
+                                    val text = if (ui.pendingSyncCount > 0) "Offline · ${ui.pendingSyncCount} updates queued" else "Offline · cached library"
+                                    Text(text, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                            } else if (ui.pendingSyncCount > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Symbols.Refresh, null, Modifier.size(14.dp), tint = Ink.Warm)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("${ui.pendingSyncCount} offline progress updates waiting to sync", color = Ink.Warm, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            if (sync.error != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(sync.error.orEmpty(), Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                    TextButton(if (sync.needsAuthentication) { { vm.editConnection(true) } } else vm::refreshLibraryManual) {
+                                        Text(if (sync.needsAuthentication) "Sign in" else "Retry")
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val shelfName = ui.visibleCategories.firstOrNull { it.id == ui.selectedCategoryId }?.name ?: "All series"
-                    Text(
-                        if (ui.filter.query.isNotBlank()) "Search results" else shelfName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Ink.Text,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("${ui.series.size} · ${ui.filter.sort.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    // Compact "Continue reading" strip at top of active shelf
+                    val continueItem = ui.continueReading
+                    if (continueItem != null && ui.filter.query.isBlank() && !ui.filter.hasActiveFilters) {
+                        MangaContinueReadingStrip(
+                            series = continueItem,
+                            context = context,
+                            onResume = { vm.resumeSeries(continueItem.id) },
+                            onDetails = { vm.openSeriesDetail(continueItem.id) },
+                        )
+                    }
+
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val shelfName = ui.visibleCategories.firstOrNull { it.id == ui.selectedCategoryId }?.name ?: "All series"
+                        Text(
+                            if (ui.filter.query.isNotBlank()) "Search results" else shelfName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Ink.Text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("${ui.series.size} · ${ui.filter.sort.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -498,8 +550,8 @@ private fun MangaLibraryTab(
                 state = gridState,
                 modifier = Modifier.fillMaxSize().imePadding(),
                 contentPadding = PaddingValues(
-                    start = 18.dp,
-                    end = 18.dp,
+                    start = 20.dp,
+                    end = 20.dp,
                     top = insets.calculateTopPadding() + 14.dp,
                     bottom = insets.calculateBottomPadding() + 24.dp,
                 ),
@@ -788,7 +840,7 @@ fun MangaCover(
 }
 
 @Composable
-private fun BrowseRemoteCover(
+internal fun BrowseRemoteCover(
     remote: RemoteMangaSeries,
     vm: MangaViewModel,
     modifier: Modifier = Modifier,
@@ -967,17 +1019,29 @@ private fun MangaBrowseTab(
     val sources by vm.sources.collectAsStateWithLifecycle()
     val loading by vm.sourcesLoading.collectAsStateWithLifecycle()
     val error by vm.sourcesError.collectAsStateWithLifecycle()
+    val extensions by vm.extensions.collectAsStateWithLifecycle()
+    val extensionsLoading by vm.extensionsLoading.collectAsStateWithLifecycle()
+    val extensionsError by vm.extensionsError.collectAsStateWithLifecycle()
+    val busyPkgs by vm.extensionBusyPkgs.collectAsStateWithLifecycle()
+    val librarySeries by vm.allLibrarySeries.collectAsStateWithLifecycle()
+    val section by vm.browseSection.collectAsStateWithLifecycle()
     val globalActive by vm.globalSearchActive.collectAsStateWithLifecycle()
     val globalResults by vm.globalSearchResults.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
 
     var searchInput by rememberSaveable { mutableStateOf("") }
     var selectedLang by rememberSaveable { mutableStateOf("all") }
+    var extSearchInput by rememberSaveable { mutableStateOf("") }
+    var extSelectedLang by rememberSaveable { mutableStateOf("all") }
+    var expandedMigrateSource by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         if (sources.isEmpty() && !loading) vm.loadSources()
+        if (extensions.isEmpty() && !extensionsLoading) vm.loadExtensions(refreshOnline = false)
     }
 
+    val outdatedExtensions = remember(extensions) { extensions.filter { it.isInstalled && it.hasUpdate } }
     val languages = remember(sources) {
         listOf("all") + sources.map { it.lang.lowercase() }.filter { it.isNotBlank() }.distinct().sorted()
     }
@@ -993,6 +1057,38 @@ private fun MangaBrowseTab(
     }
     val pinnedSources = remember(filteredSources, pinnedSourceIds) { filteredSources.filter { it.id in pinnedSourceIds } }
     val otherSources = remember(filteredSources, pinnedSourceIds) { filteredSources.filter { it.id !in pinnedSourceIds } }
+
+    val extLanguages = remember(extensions) {
+        listOf("all") + extensions.map { it.lang.lowercase() }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    val filteredExtensions = remember(extensions, extSearchInput, extSelectedLang) {
+        val needle = normalizeSearch(extSearchInput)
+        extensions.filter { ext ->
+            val langMatch = extSelectedLang == "all" || ext.lang.equals(extSelectedLang, ignoreCase = true)
+            val textMatch = needle.isBlank() ||
+                normalizeSearch(ext.name).contains(needle) ||
+                normalizeSearch(ext.pkgName).contains(needle) ||
+                normalizeSearch(ext.lang).contains(needle)
+            langMatch && textMatch
+        }
+    }
+    val filteredOutdated = remember(filteredExtensions) { filteredExtensions.filter { it.isInstalled && it.hasUpdate } }
+    val filteredInstalled = remember(filteredExtensions) { filteredExtensions.filter { it.isInstalled && !it.hasUpdate } }
+    val filteredAvailable = remember(filteredExtensions) { filteredExtensions.filter { !it.isInstalled } }
+
+    val installedSourceIds = remember(sources) { sources.map { it.id }.toSet() }
+    val migrateGroups = remember(librarySeries, installedSourceIds) {
+        librarySeries
+            .groupBy { it.sourceId.ifBlank { it.sourceName.ifBlank { "unknown" } } }
+            .map { (key, list) ->
+                val displayName = list.firstOrNull { it.sourceName.isNotBlank() }?.sourceName ?: "Unknown provider ($key)"
+                val missing = key.isBlank() || key == "unknown" || (installedSourceIds.isNotEmpty() && key !in installedSourceIds)
+                Triple(key, displayName to missing, list.sortedBy { normalizeSearch(it.title) })
+            }
+            .sortedWith(compareByDescending<Triple<String, Pair<String, Boolean>, List<MangaSeriesEntity>>> { it.second.second }
+                .thenByDescending { it.third.size }
+                .thenBy { it.second.first.lowercase() })
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
@@ -1011,167 +1107,502 @@ private fun MangaBrowseTab(
                 onSwitchMode = onSwitchMode,
                 onSettings = onSettings,
                 trailingAction = {
-                    IconButton(vm::loadSources, enabled = !loading) {
-                        if (loading) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                        else Icon(Symbols.Refresh, "Refresh sources", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                    val isBusy = when (section) {
+                        BrowseSection.SOURCES -> loading
+                        BrowseSection.EXTENSIONS -> extensionsLoading
+                        BrowseSection.MIGRATE -> loading
+                    }
+                    IconButton(
+                        onClick = {
+                            when (section) {
+                                BrowseSection.SOURCES -> vm.loadSources()
+                                BrowseSection.EXTENSIONS -> vm.loadExtensions(refreshOnline = true)
+                                BrowseSection.MIGRATE -> vm.loadSources()
+                            }
+                        },
+                        enabled = !isBusy,
+                    ) {
+                        if (isBusy) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                        else Icon(
+                            Symbols.Refresh,
+                            if (section == BrowseSection.EXTENSIONS) "Refresh extension repositories" else "Refresh sources",
+                            tint = Ink.Muted,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 },
             )
         }
 
-        item(key = "search", contentType = "search") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(Ink.Surface)
-                        .padding(start = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Symbols.Search, null, Modifier.size(20.dp), tint = Ink.Muted)
-                    Spacer(Modifier.width(10.dp))
-                    BasicTextField(
-                        value = searchInput,
-                        onValueChange = {
-                            searchInput = it
-                            if (it.isBlank() && globalActive) vm.clearGlobalSearch()
-                        },
-                        modifier = Modifier.weight(1f).padding(vertical = 15.dp),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
-                        cursorBrush = SolidColor(Ink.Accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            focusManager.clearFocus()
-                            if (searchInput.isNotBlank()) vm.runGlobalSearch(searchInput)
-                        }),
-                        decorationBox = { field ->
-                            if (searchInput.isEmpty()) Text("Filter sources or global search…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                            field()
-                        },
-                    )
-                    if (searchInput.isNotEmpty()) {
-                        IconButton({
-                            searchInput = ""
-                            vm.clearGlobalSearch()
-                        }) { Icon(Symbols.Cancel, "Clear", Modifier.size(18.dp), tint = Ink.Muted) }
-                    }
-                }
-
-                if (searchInput.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { focusManager.clearFocus(); vm.runGlobalSearch(searchInput) },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+        // Section switcher: Sources | Extensions | Migrate
+        item(key = "browse-sections", contentType = "sections") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Ink.Raised, RoundedCornerShape(12.dp))
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BrowseSection.entries.forEach { tab ->
+                    val active = section == tab
+                    Surface(
+                        onClick = { vm.requestBrowseSection(tab) },
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp).semantics { selected = active },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (active) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Symbols.Search, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Global search \"$searchInput\"", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (globalActive) {
-                            TextButton(vm::clearGlobalSearch) { Text("Show sources") }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (globalActive) {
-            items(globalResults, key = { "gs:${it.source.id}" }, contentType = { "global-result" }) { result ->
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Ink.Surface.copy(alpha = .7f))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(result.source.displayName, color = Ink.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        Text(result.source.lang.uppercase(), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
-                    }
-                    when {
-                        result.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Ink.Accent, trackColor = Ink.Line)
-                        result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                        result.items.isEmpty() -> Text("No results", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                        else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(result.items.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
-                                Column(
-                                    Modifier.width(96.dp).clickable { vm.openRemoteSeriesDetail(manga) },
-                                ) {
-                                    Box {
-                                        BrowseRemoteCover(manga, vm, Modifier.width(96.dp).height(140.dp))
-                                        if (manga.inLibrary) {
-                                            Surface(
-                                                color = Ink.Background.copy(alpha = .9f),
-                                                shape = RoundedCornerShape(6.dp),
-                                                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
-                                            ) {
-                                                Text("In library", color = Ink.Accent, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(5.dp))
-                                    Text(manga.title, color = Ink.Text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                tab.label,
+                                color = if (active) Ink.Accent else Ink.Muted,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                            if (tab == BrowseSection.EXTENSIONS && outdatedExtensions.isNotEmpty()) {
+                                Spacer(Modifier.width(5.dp))
+                                Surface(color = Ink.Warm.copy(alpha = .22f), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        outdatedExtensions.size.toString(),
+                                        color = Ink.Warm,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-        } else {
-            if (languages.size > 2) {
-                item(key = "langs", contentType = "langs") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(languages, key = { "lang:$it" }) { lang ->
-                            FilterChip(
-                                selected = selectedLang == lang,
-                                onClick = { selectedLang = lang },
-                                label = { Text(if (lang == "all") "All languages" else lang.uppercase()) },
+        }
+
+        when (section) {
+            BrowseSection.SOURCES -> {
+                item(key = "search", contentType = "search") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(Ink.Surface)
+                                .padding(start = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Symbols.Search, null, Modifier.size(20.dp), tint = Ink.Muted)
+                            Spacer(Modifier.width(10.dp))
+                            BasicTextField(
+                                value = searchInput,
+                                onValueChange = {
+                                    searchInput = it
+                                    if (it.isBlank() && globalActive) vm.clearGlobalSearch()
+                                },
+                                modifier = Modifier.weight(1f).padding(vertical = 15.dp),
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
+                                cursorBrush = SolidColor(Ink.Accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    focusManager.clearFocus()
+                                    if (searchInput.isNotBlank()) vm.runGlobalSearch(searchInput)
+                                }),
+                                decorationBox = { field ->
+                                    if (searchInput.isEmpty()) Text("Filter sources or global search…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                                    field()
+                                },
                             )
+                            if (searchInput.isNotEmpty()) {
+                                IconButton({
+                                    searchInput = ""
+                                    vm.clearGlobalSearch()
+                                }) { Icon(Symbols.Cancel, "Clear", Modifier.size(18.dp), tint = Ink.Muted) }
+                            }
+                        }
+
+                        if (searchInput.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { focusManager.clearFocus(); vm.runGlobalSearch(searchInput) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                                ) {
+                                    Icon(Symbols.Search, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Global search \"$searchInput\"", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (globalActive) {
+                                    TextButton(vm::clearGlobalSearch) { Text("Show sources") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (globalActive) {
+                    items(globalResults, key = { "gs:${it.source.id}" }, contentType = { "global-result" }) { result ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Ink.Surface.copy(alpha = .7f))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(result.source.displayName, color = Ink.Text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                Text(result.source.lang.uppercase(), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            when {
+                                result.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Ink.Accent, trackColor = Ink.Line)
+                                result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                result.items.isEmpty() -> Text("No results", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(result.items.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
+                                        Column(
+                                            Modifier.width(96.dp).clickable { vm.openRemoteSeriesDetail(manga) },
+                                        ) {
+                                            Box {
+                                                BrowseRemoteCover(manga, vm, Modifier.width(96.dp).height(140.dp))
+                                                if (manga.inLibrary) {
+                                                    Surface(
+                                                        color = Ink.Background.copy(alpha = .9f),
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                                                    ) {
+                                                        Text("In library", color = Ink.Accent, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(5.dp))
+                                            Text(manga.title, color = Ink.Text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (languages.size > 2) {
+                        item(key = "langs", contentType = "langs") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(languages, key = { "lang:$it" }) { lang ->
+                                    FilterChip(
+                                        selected = selectedLang == lang,
+                                        onClick = { selectedLang = lang },
+                                        label = { Text(if (lang == "all") "All languages" else lang.uppercase()) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (error != null) {
+                        item(key = "err", contentType = "err") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(error.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
+                                TextButton(vm::loadSources) { Text("Retry") }
+                            }
+                        }
+                    }
+
+                    if (pinnedSources.isNotEmpty()) {
+                        item(key = "pinned-header", contentType = "section") {
+                            Text("Pinned sources", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                        }
+                        items(pinnedSources, key = { "pin:${it.id}" }, contentType = { "source" }) { src ->
+                            SourceRow(src, pinned = true, onOpen = { vm.openSource(src) }, onPin = { vm.togglePinSource(src.id) })
+                        }
+                    }
+
+                    if (otherSources.isNotEmpty()) {
+                        item(key = "all-header", contentType = "section") {
+                            Text(if (pinnedSources.isNotEmpty()) "All sources" else "Installed sources", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+                        }
+                        items(otherSources, key = { "src:${it.id}" }, contentType = { "source" }) { src ->
+                            SourceRow(src, pinned = false, onOpen = { vm.openSource(src) }, onPin = { vm.togglePinSource(src.id) })
+                        }
+                    }
+
+                    if (!loading && sources.isEmpty() && error == null) {
+                        item(key = "empty-src", contentType = "empty") {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("No sources installed", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Spacer(Modifier.height(10.dp))
+                                Text("Install providers from your Suwayomi repository in the Extensions tab.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                                Spacer(Modifier.height(14.dp))
+                                OutlinedButton(onClick = { vm.requestBrowseSection(BrowseSection.EXTENSIONS) }, shape = RoundedCornerShape(14.dp)) {
+                                    Text("Browse extensions")
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if (error != null) {
-                item(key = "err", contentType = "err") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(error.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
-                        TextButton(vm::loadSources) { Text("Retry") }
+            BrowseSection.EXTENSIONS -> {
+                item(key = "ext-search", contentType = "search") {
+                    SearchField(
+                        value = extSearchInput,
+                        change = { extSearchInput = it },
+                        placeholder = "Search providers from server repos…",
+                    )
+                }
+
+                if (extLanguages.size > 2) {
+                    item(key = "ext-langs", contentType = "langs") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(extLanguages, key = { "extlang:$it" }) { lang ->
+                                FilterChip(
+                                    selected = extSelectedLang == lang,
+                                    onClick = { extSelectedLang = lang },
+                                    label = { Text(if (lang == "all") "All languages" else lang.uppercase()) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (extensionsError != null) {
+                    item(key = "ext-err", contentType = "err") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(extensionsError.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
+                            TextButton({ vm.loadExtensions(refreshOnline = true) }) { Text("Retry") }
+                        }
+                    }
+                }
+
+                if (filteredOutdated.isNotEmpty()) {
+                    item(key = "ext-updates-header", contentType = "section") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Updates available (${filteredOutdated.size})",
+                                color = Ink.Warm,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = vm::updateAllOutdatedExtensions,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Update all", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    items(filteredOutdated, key = { "ext-upd:${it.pkgName}" }, contentType = { "ext" }) { ext ->
+                        ExtensionRow(
+                            ext = ext,
+                            busy = ext.pkgName in busyPkgs,
+                            actionLabel = "Update",
+                            accentAction = true,
+                            onAction = { vm.updateExtension(ext) },
+                        )
+                    }
+                }
+
+                if (filteredInstalled.isNotEmpty()) {
+                    item(key = "ext-installed-header", contentType = "section") {
+                        Text("Installed (${filteredInstalled.size})", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                    items(filteredInstalled, key = { "ext-inst:${it.pkgName}" }, contentType = { "ext" }) { ext ->
+                        ExtensionRow(
+                            ext = ext,
+                            busy = ext.pkgName in busyPkgs,
+                            actionLabel = "Uninstall",
+                            accentAction = false,
+                            onAction = { vm.uninstallExtension(ext) },
+                        )
+                    }
+                }
+
+                if (filteredAvailable.isNotEmpty()) {
+                    item(key = "ext-avail-header", contentType = "section") {
+                        Text("Available in server repo (${filteredAvailable.size})", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+                    }
+                    items(filteredAvailable, key = { "ext-avail:${it.pkgName}" }, contentType = { "ext" }) { ext ->
+                        ExtensionRow(
+                            ext = ext,
+                            busy = ext.pkgName in busyPkgs,
+                            actionLabel = "Install",
+                            accentAction = true,
+                            onAction = { vm.installExtension(ext) },
+                        )
+                    }
+                }
+
+                if (!extensionsLoading && extensions.isEmpty() && extensionsError == null) {
+                    item(key = "ext-empty", contentType = "empty") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No extensions loaded", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Refresh to fetch available providers from your Suwayomi extension repositories.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(14.dp))
+                            OutlinedButton(onClick = { vm.loadExtensions(refreshOnline = true) }, shape = RoundedCornerShape(14.dp)) {
+                                Text("Fetch from server repos")
+                            }
+                        }
                     }
                 }
             }
 
-            if (pinnedSources.isNotEmpty()) {
-                item(key = "pinned-header", contentType = "section") {
-                    Text("Pinned sources", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+            BrowseSection.MIGRATE -> {
+                item(key = "mig-intro", contentType = "section") {
+                    Text(
+                        "Pick a provider to move series to a working source while keeping your reading progress and shelves.",
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                items(pinnedSources, key = { "pin:${it.id}" }, contentType = { "source" }) { src ->
-                    SourceRow(src, pinned = true, onOpen = { vm.openSource(src) }, onPin = { vm.togglePinSource(src.id) })
-                }
-            }
 
-            if (otherSources.isNotEmpty()) {
-                item(key = "all-header", contentType = "section") {
-                    Text(if (pinnedSources.isNotEmpty()) "All sources" else "Installed sources", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
-                }
-                items(otherSources, key = { "src:${it.id}" }, contentType = { "source" }) { src ->
-                    SourceRow(src, pinned = false, onOpen = { vm.openSource(src) }, onPin = { vm.togglePinSource(src.id) })
-                }
-            }
-
-            if (!loading && sources.isEmpty() && error == null) {
-                item(key = "empty-src", contentType = "empty") {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No sources installed", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                        Spacer(Modifier.height(10.dp))
-                        Text("Install extensions on your Suwayomi-Server to browse manga.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                if (migrateGroups.isEmpty()) {
+                    item(key = "mig-empty", contentType = "empty") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No library series", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Series in your Suwayomi library will appear here grouped by provider.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                } else {
+                    items(migrateGroups, key = { "mig-src:${it.first}" }, contentType = { "mig-src" }) { (sourceKey, meta, list) ->
+                        val (sourceName, isMissing) = meta
+                        val expanded = expandedMigrateSource == sourceKey
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Ink.Surface.copy(alpha = .75f))
+                                .border(.5.dp, if (isMissing) Ink.Error.copy(alpha = .4f) else Ink.Line.copy(alpha = .45f), RoundedCornerShape(14.dp)),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expandedMigrateSource = if (expanded) null else sourceKey }
+                                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Symbols.Migrate, null, Modifier.size(19.dp), tint = if (isMissing) Ink.Error else Ink.Accent)
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(sourceName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (isMissing) {
+                                            Surface(color = Ink.Error.copy(alpha = .16f), shape = RoundedCornerShape(6.dp)) {
+                                                Text("Unavailable", color = Ink.Error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                            }
+                                        }
+                                    }
+                                    Text("${list.size} series in library", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Icon(if (expanded) Symbols.Up else Symbols.Down, null, Modifier.size(18.dp), tint = Ink.Muted)
+                            }
+                            if (expanded) {
+                                HorizontalDivider(color = Ink.Line.copy(alpha = .5f))
+                                list.forEachIndexed { idx, series ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable { vm.startMigration(series.id) }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(36.dp).height(52.dp))
+                                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                            Text(series.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${series.totalChapters} chapters · ${series.unreadCount} unread",
+                                                color = Ink.Muted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                        Text("Migrate", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    if (idx < list.lastIndex) {
+                                        HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Ink.Line.copy(alpha = .35f), thickness = .5.dp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtensionRow(
+    ext: RemoteMangaExtension,
+    busy: Boolean,
+    actionLabel: String,
+    accentAction: Boolean,
+    onAction: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Ink.Surface.copy(alpha = .75f))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Symbols.Extensions, null, Modifier.size(19.dp), tint = if (ext.hasUpdate) Ink.Warm else Ink.Accent)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    ext.name,
+                    color = Ink.Text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (ext.isObsolete) {
+                    Surface(color = Ink.Error.copy(alpha = .16f), shape = RoundedCornerShape(6.dp)) {
+                        Text("Obsolete", color = Ink.Error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                    }
+                }
+            }
+            val meta = buildList {
+                if (ext.lang.isNotBlank()) add(ext.lang.uppercase())
+                if (ext.versionName.isNotBlank()) add("v${ext.versionName}")
+                if (ext.isNsfw) add("18+")
+            }.joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
+        } else if (accentAction) {
+            Surface(
+                onClick = onAction,
+                color = Ink.Accent.copy(alpha = .16f),
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
+            ) {
+                Text(
+                    actionLabel,
+                    color = Ink.Accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                )
+            }
+        } else {
+            Surface(
+                onClick = onAction,
+                color = Ink.Raised,
+                shape = RoundedCornerShape(9.dp),
+                border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
+            ) {
+                Text(
+                    actionLabel,
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                )
             }
         }
     }
@@ -1552,7 +1983,7 @@ private fun MangaBottomTabs(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable(role = Role.Tab, onClick = { select(dest) })
                             .semantics { this.selected = active }
-                            .padding(vertical = 9.dp),
+                            .padding(vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box {

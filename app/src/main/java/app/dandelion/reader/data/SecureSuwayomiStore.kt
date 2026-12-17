@@ -163,6 +163,12 @@ class SecureSuwayomiStore(context: Context) {
         persist(StoredSuwayomiCatalog(activeId, updated))
     }
 
+    @Synchronized internal fun setInMemoryForTest(connection: SuwayomiConnection) {
+        mutableServers.value = listOf(connection)
+        mutable.value = connection
+        unreadable = false
+    }
+
     @Synchronized fun remove(serverId: String) {
         val remaining = mutableServers.value.filterNot { it.id == serverId }
         val nextActive = if (mutable.value?.id == serverId) remaining.firstOrNull()?.id else mutable.value?.id

@@ -20,6 +20,12 @@ enum class MangaDestination(val label: String) {
     DOWNLOADS("Downloads"),
 }
 
+enum class BrowseSection(val label: String) {
+    SOURCES("Sources"),
+    EXTENSIONS("Extensions"),
+    MIGRATE("Migrate"),
+}
+
 enum class ChapterFilterMode(val label: String) {
     ALL("All"),
     UNREAD("Unread"),
@@ -66,11 +72,25 @@ data class GlobalSearchSourceResult(
 data class MangaDetailUi(
     val series: MangaSeriesEntity? = null,
     val chapters: List<MangaChapterEntity> = emptyList(),
+    val allChapters: List<MangaChapterEntity> = emptyList(),
     val categoryIds: Set<Int> = emptySet(),
     val loading: Boolean = false,
     val error: String? = null,
     val reverseSort: Boolean = false,
     val chapterFilter: ChapterFilterMode = ChapterFilterMode.ALL,
+)
+
+data class MangaMigrationState(
+    val sourceSeries: MangaSeriesEntity,
+    val sourceChapterCount: Int = 0,
+    val sourceReadCount: Int = 0,
+    val query: String = sourceSeries.title,
+    val results: List<GlobalSearchSourceResult> = emptyList(),
+    val selectedTarget: RemoteMangaSeries? = null,
+    val previewLoading: Boolean = false,
+    val preview: MigrationPreview? = null,
+    val previewError: String? = null,
+    val migrating: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -96,6 +116,7 @@ class MangaViewModel(
     val destination: StateFlow<MangaDestination> = saved.getStateFlow("mangaDestination", MangaDestination.LIBRARY.name)
         .map { runCatching { MangaDestination.valueOf(it) }.getOrDefault(MangaDestination.LIBRARY) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, MangaDestination.LIBRARY)
+    val browseSection = MutableStateFlow(BrowseSection.SOURCES)
 
     // Library shelf & filter state
     private val selectedCategoryId = MutableStateFlow<Int?>(null)
@@ -106,15 +127,20 @@ class MangaViewModel(
     private val statusFilter = MutableStateFlow(MangaStatusFilter.ALL)
     private val sourceFilter = MutableStateFlow("")
 
-    // Updates, Browse, and Detail state
+    // Updates, Browse, Extensions, Migration, and Detail state
     val updatesRefreshing = MutableStateFlow(false)
     val sources = MutableStateFlow<List<RemoteMangaSource>>(emptyList())
     val sourcesLoading = MutableStateFlow(false)
     val sourcesError = MutableStateFlow<String?>(null)
+    val extensions = MutableStateFlow<List<RemoteMangaExtension>>(emptyList())
+    val extensionsLoading = MutableStateFlow(false)
+    val extensionsError = MutableStateFlow<String?>(null)
+    val extensionBusyPkgs = MutableStateFlow<Set<String>>(emptySet())
     val sourceBrowse = MutableStateFlow<SourceBrowseState?>(null)
     val globalSearchQuery = MutableStateFlow("")
     val globalSearchActive = MutableStateFlow(false)
     val globalSearchResults = MutableStateFlow<List<GlobalSearchSourceResult>>(emptyList())
+    val migrationState = MutableStateFlow<MangaMigrationState?>(null)
 
     val activeDetailSeriesId = MutableStateFlow<String?>(null)
     private val detailLoading = MutableStateFlow(false)
@@ -124,6 +150,7 @@ class MangaViewModel(
 
     private var globalSearchJob: Job? = null
     private var sourceBrowseJob: Job? = null
+    private var migrationSearchJob: Job? = null
 
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
     val online = MutableStateFlow(connectivity.activeNetwork != null)
@@ -163,6 +190,9 @@ class MangaViewModel(
     val downloads: StateFlow<List<MangaChapterWithSeries>> = connection.flatMapLatest { conn ->
         if (conn == null) flowOf(emptyList()) else repository.dao.observeDownloadedAndQueuedChapters(conn.id)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allLibrarySeries: StateFlow<List<MangaSeriesEntity>> = seriesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val filterFlow = combine(
         selectedCategoryId,
@@ -290,6 +320,7 @@ class MangaViewModel(
                 MangaDetailUi(
                     series = series,
                     chapters = sorted,
+                    allChapters = chapters,
                     categoryIds = catIds.toSet(),
                     loading = loading,
                     error = error,
@@ -331,8 +362,18 @@ class MangaViewModel(
         if (value == MangaDestination.BROWSE && sources.value.isEmpty() && !sourcesLoading.value) {
             loadSources()
         }
+        if (value == MangaDestination.BROWSE && extensions.value.isEmpty() && !extensionsLoading.value) {
+            loadExtensions(refreshOnline = false)
+        }
         if (value == MangaDestination.UPDATES && updates.value.isEmpty() && !updatesRefreshing.value) {
             refreshUpdates()
+        }
+    }
+
+    fun requestBrowseSection(section: BrowseSection) {
+        browseSection.value = section
+        if (section == BrowseSection.EXTENSIONS && extensions.value.isEmpty() && !extensionsLoading.value) {
+            loadExtensions(refreshOnline = false)
         }
     }
 
@@ -367,7 +408,9 @@ class MangaViewModel(
                 addServer(false)
                 selectedCategoryId.value = null
                 sources.value = emptyList()
+                extensions.value = emptyList()
                 sourceBrowse.value = null
+                migrationState.value = null
                 activeDetailSeriesId.value = null
                 repository.refreshLibrary()
             } catch (e: CancellationException) {
@@ -386,7 +429,9 @@ class MangaViewModel(
             repository.selectServer(serverId)
             selectedCategoryId.value = null
             sources.value = emptyList()
+            extensions.value = emptyList()
             sourceBrowse.value = null
+            migrationState.value = null
             activeDetailSeriesId.value = null
             onResume()
         }
@@ -399,7 +444,9 @@ class MangaViewModel(
                 editConnection(false)
                 addServer(false)
                 sources.value = emptyList()
+                extensions.value = emptyList()
                 sourceBrowse.value = null
+                migrationState.value = null
                 activeDetailSeriesId.value = null
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -429,6 +476,17 @@ class MangaViewModel(
     fun setCategoryHidden(categoryId: Int, hidden: Boolean) { viewModelScope.launch { repository.setCategoryHidden(categoryId, hidden) } }
     fun setIncognito(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaIncognito(enabled) } }
     fun setDefaultReaderMode(mode: MangaReaderMode) { viewModelScope.launch { app.preferences.mangaReaderMode(mode) } }
+
+    fun setNotifyNewChapters(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.mangaNotifyNewChapters(enabled)
+            MangaUpdateScheduler.syncSchedule(app, enabled)
+        }
+    }
+
+    fun refreshLibraryManual() {
+        repository.refreshLibrary(userInitiated = true)
+    }
 
     fun triggerServerLibraryUpdate(categoryId: Int? = null) {
         viewModelScope.launch {
@@ -472,6 +530,206 @@ class MangaViewModel(
                 sourcesError.value = LibraryRepository.userMessage(e)
             } finally {
                 sourcesLoading.value = false
+            }
+        }
+    }
+
+    fun loadExtensions(refreshOnline: Boolean = false) {
+        if (extensionsLoading.value) return
+        viewModelScope.launch {
+            extensionsLoading.value = true
+            extensionsError.value = null
+            try {
+                val list = repository.fetchExtensions(refreshOnline = refreshOnline)
+                extensions.value = list.sortedWith(
+                    compareByDescending<RemoteMangaExtension> { it.hasUpdate }
+                        .thenByDescending { it.isInstalled }
+                        .thenBy { it.name.lowercase() },
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                extensionsError.value = LibraryRepository.userMessage(e)
+            } finally {
+                extensionsLoading.value = false
+            }
+        }
+    }
+
+    fun installExtension(ext: RemoteMangaExtension) {
+        mutateExtension(ext.pkgName, "Installed ${ext.name}") {
+            repository.updateExtension(ext.pkgName, install = true)
+        }
+    }
+
+    fun updateExtension(ext: RemoteMangaExtension) {
+        mutateExtension(ext.pkgName, "Updated ${ext.name}") {
+            repository.updateExtension(ext.pkgName, update = true)
+        }
+    }
+
+    fun uninstallExtension(ext: RemoteMangaExtension) {
+        mutateExtension(ext.pkgName, "Uninstalled ${ext.name}") {
+            repository.updateExtension(ext.pkgName, uninstall = true)
+        }
+    }
+
+    private fun mutateExtension(
+        pkgName: String,
+        successMessage: String,
+        action: suspend () -> RemoteMangaExtension?,
+    ) {
+        if (pkgName in extensionBusyPkgs.value) return
+        viewModelScope.launch {
+            extensionBusyPkgs.update { it + pkgName }
+            try {
+                val updated = action()
+                if (updated != null) {
+                    extensions.update { list -> list.map { if (it.pkgName == pkgName) updated else it } }
+                } else {
+                    loadExtensions(refreshOnline = false)
+                }
+                // Refresh installed sources so newly installed/updated providers appear immediately.
+                runCatching { sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() } }
+                message.value = successMessage
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            } finally {
+                extensionBusyPkgs.update { it - pkgName }
+            }
+        }
+    }
+
+    fun updateAllOutdatedExtensions() {
+        val outdated = extensions.value.filter { it.isInstalled && it.hasUpdate }.map { it.pkgName }
+        if (outdated.isEmpty()) return
+        viewModelScope.launch {
+            extensionBusyPkgs.update { it + outdated }
+            try {
+                val updatedList = repository.updateAllExtensions(outdated)
+                val byPkg = updatedList.associateBy { it.pkgName }
+                if (byPkg.isNotEmpty()) {
+                    extensions.update { list -> list.map { byPkg[it.pkgName] ?: it } }
+                } else {
+                    loadExtensions(refreshOnline = false)
+                }
+                runCatching { sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() } }
+                message.value = "Updated ${outdated.size} provider${if (outdated.size == 1) "" else "s"}"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            } finally {
+                extensionBusyPkgs.update { it - outdated.toSet() }
+            }
+        }
+    }
+
+    fun startMigration(seriesId: String) {
+        viewModelScope.launch {
+            val series = withContext(Dispatchers.IO) { repository.dao.series(seriesId) } ?: return@launch
+            val chapters = withContext(Dispatchers.IO) { repository.dao.chapters(seriesId) }
+            migrationState.value = MangaMigrationState(
+                sourceSeries = series,
+                sourceChapterCount = if (chapters.isNotEmpty()) chapters.size else series.totalChapters,
+                sourceReadCount = chapters.count { it.isRead },
+                query = series.title,
+            )
+            runMigrationSearch(series.title)
+        }
+    }
+
+    fun closeMigration() {
+        migrationSearchJob?.cancel()
+        migrationState.value = null
+    }
+
+    fun runMigrationSearch(query: String) {
+        val current = migrationState.value ?: return
+        val trimmed = query.trim()
+        migrationState.value = current.copy(query = query)
+        if (trimmed.isBlank()) return
+        migrationSearchJob?.cancel()
+        migrationSearchJob = viewModelScope.launch {
+            if (sources.value.isEmpty()) {
+                runCatching { sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() } }
+            }
+            val pinned = preferences.value.mangaPinnedSources
+            val candidates = sources.value
+                .filter { it.id != current.sourceSeries.sourceId }
+                .let { list -> (list.filter { it.id in pinned } + list.filter { it.id !in pinned }).take(15) }
+            migrationState.update { st ->
+                st?.copy(results = candidates.map { GlobalSearchSourceResult(source = it, loading = true) })
+            }
+            coroutineScope {
+                for (source in candidates) {
+                    launch {
+                        val res = runCatching {
+                            repository.fetchSourceManga(source.id, SourceFetchType.SEARCH, page = 1, query = trimmed)
+                        }
+                        migrationState.update { st ->
+                            st?.copy(
+                                results = st.results.map { item ->
+                                    if (item.source.id != source.id) item
+                                    else res.fold(
+                                        onSuccess = { item.copy(loading = false, items = it.mangas, error = null) },
+                                        onFailure = { item.copy(loading = false, error = LibraryRepository.userMessage(it)) },
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectMigrationTarget(target: RemoteMangaSeries) {
+        val current = migrationState.value ?: return
+        migrationState.value = current.copy(
+            selectedTarget = target,
+            previewLoading = true,
+            preview = null,
+            previewError = null,
+        )
+        viewModelScope.launch {
+            try {
+                val preview = repository.previewMigrationTarget(target.remoteId)
+                migrationState.update { st ->
+                    if (st?.selectedTarget?.remoteId != target.remoteId) st
+                    else st.copy(previewLoading = false, preview = preview, previewError = null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                migrationState.update { st ->
+                    if (st?.selectedTarget?.remoteId != target.remoteId) st
+                    else st.copy(previewLoading = false, previewError = LibraryRepository.userMessage(e))
+                }
+            }
+        }
+    }
+
+    fun dismissMigrationConfirm() {
+        migrationState.update { it?.copy(selectedTarget = null, previewLoading = false, preview = null, previewError = null) }
+    }
+
+    fun executeMigration(options: MigrationOptions) {
+        val st = migrationState.value ?: return
+        val target = st.selectedTarget ?: return
+        if (st.migrating) return
+        viewModelScope.launch {
+            migrationState.update { it?.copy(migrating = true) }
+            try {
+                val migrated = repository.migrateSeries(st.sourceSeries.id, target.remoteId, options)
+                migrationSearchJob?.cancel()
+                migrationState.value = null
+                openSeriesDetail(migrated.id)
+                message.value = "Migrated to ${migrated.sourceName.ifBlank { target.sourceName.ifBlank { "new provider" } }}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                migrationState.update { it?.copy(migrating = false) }
+                message.value = LibraryRepository.userMessage(e)
             }
         }
     }
@@ -587,20 +845,19 @@ class MangaViewModel(
     }
 
     // Series detail workflows
-    fun openSeriesDetail(seriesId: String) {
+    fun openSeriesDetail(seriesId: String, refreshOnline: Boolean = false) {
         activeDetailSeriesId.value = seriesId
         detailReverseSort.value = false
         detailChapterFilter.value = ChapterFilterMode.ALL
         detailError.value = null
-        refreshActiveSeriesDetail(refreshOnline = false)
+        refreshActiveSeriesDetail(refreshOnline = refreshOnline)
     }
 
     fun openRemoteSeriesDetail(remote: RemoteMangaSeries) {
         viewModelScope.launch {
             try {
                 val savedEntity = repository.ensureRemoteSeriesSaved(remote)
-                openSeriesDetail(savedEntity.id)
-                refreshActiveSeriesDetail(refreshOnline = true)
+                openSeriesDetail(savedEntity.id, refreshOnline = true)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -720,7 +977,33 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.enqueueChaptersDownload(chapterIds)
-                message.value = "Queued ${chapterIds.size} chapter${if (chapterIds.size == 1) "" else "s"} for download"
+                message.value = "Queued ${chapterIds.size} chapter${if (chapterIds.size == 1) "" else "s"} for local download"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun downloadChaptersToServer(seriesId: String, chapterIds: List<String>) {
+        if (chapterIds.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                repository.enqueueServerChapterDownloads(seriesId, chapterIds)
+                message.value = "Queued ${chapterIds.size} chapter${if (chapterIds.size == 1) "" else "s"} on Suwayomi server"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun deleteChaptersFromServer(seriesId: String, chapterIds: List<String>) {
+        if (chapterIds.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                repository.deleteServerChapterDownloads(seriesId, chapterIds)
+                message.value = "Deleted ${chapterIds.size} server download${if (chapterIds.size == 1) "" else "s"}"
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)

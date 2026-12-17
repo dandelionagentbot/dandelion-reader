@@ -183,6 +183,16 @@ interface MangaDao {
     @Query("UPDATE manga_chapters SET localState = :state, localPath = :path, localBytes = :bytes WHERE id = :chapterId")
     suspend fun updateChapterDownload(chapterId: String, state: String, path: String?, bytes: Long)
 
+    @Query("UPDATE manga_chapters SET serverDownloaded = :downloaded WHERE id IN (:chapterIds)")
+    suspend fun updateChaptersServerDownloaded(chapterIds: List<String>, downloaded: Boolean)
+
+    @Query(
+        "SELECT c.id FROM manga_chapters c " +
+            "INNER JOIN manga_series s ON s.id = c.seriesId " +
+            "WHERE s.serverId = :serverId",
+    )
+    suspend fun allChapterIdsForServer(serverId: String): List<String>
+
     @Query("SELECT DISTINCT seriesId FROM manga_chapters WHERE isBookmarked = 1 AND seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
     fun observeBookmarkedSeriesIds(serverId: String): Flow<List<String>>
 
@@ -241,7 +251,7 @@ interface MangaDao {
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -401,6 +411,12 @@ abstract class LibraryDatabase : RoomDatabase() {
                     """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_manga_sync_serverId` ON `pending_manga_sync` (`serverId`)")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `manga_chapters` ADD COLUMN `serverDownloaded` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

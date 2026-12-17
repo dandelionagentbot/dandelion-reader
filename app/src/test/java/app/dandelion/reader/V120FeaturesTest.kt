@@ -217,7 +217,7 @@ class V120FeaturesTest {
         }
 
         val db = Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
         try {

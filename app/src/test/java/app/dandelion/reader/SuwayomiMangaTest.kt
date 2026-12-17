@@ -54,6 +54,7 @@ class SuwayomiMangaTest {
                         ]}}}""",
                     )
                     query.contains("GetLibraryMangas") -> {
+                        assertTrue("Must query lastReadChapter instead of undefined MangaType.lastReadAt", query.contains("lastReadChapter"))
                         libraryRequests++
                         val first = vars.optInt("first", 50)
                         val offset = vars.optInt("offset", 0)
@@ -81,7 +82,7 @@ class SuwayomiMangaTest {
                                     .put("inLibrary", true)
                                     .put("unreadCount", i % 15)
                                     .put("downloadCount", i % 4)
-                                    .put("lastReadAt", 1700000000L + i) // epoch seconds -> should normalize to ms!
+                                    .put("lastReadChapter", JSONObject().put("lastReadAt", 1700000000L + i)) // epoch seconds -> should normalize to ms!
                                     .put("latestUploadedChapter", JSONObject().put("uploadDate", 1700000000000L + i * 1000L))
                                     .put("chapters", JSONObject().put("totalCount", 40 + (i % 20)))
                                     .put("categories", JSONObject().put("nodes", JSONArray().put(JSONObject().put("id", catId)))),
@@ -100,8 +101,8 @@ class SuwayomiMangaTest {
                     }
                     query.contains("GetChapters") -> jsonResponse(
                         """{"data":{"chapters":{"nodes":[
-                            {"id":502,"mangaId":1,"name":"Ch. 2","chapterNumber":2.0,"scanlator":"TeamA","uploadDate":1734000000000,"fetchedAt":1734000100,"pageCount":18,"isRead":false,"isBookmarked":true,"lastPageRead":4,"lastReadAt":1734000500},
-                            {"id":501,"mangaId":1,"name":"Ch. 1","chapterNumber":1.0,"scanlator":"TeamA","uploadDate":1733000000000,"fetchedAt":1733000100,"pageCount":22,"isRead":true,"isBookmarked":false,"lastPageRead":21,"lastReadAt":1733000500}
+                            {"id":502,"mangaId":1,"name":"Ch. 2","chapterNumber":2.0,"scanlator":"TeamA","uploadDate":1734000000000,"fetchedAt":1734000100,"pageCount":18,"isRead":false,"isBookmarked":true,"lastPageRead":4,"lastReadAt":1734000500,"isDownloaded":true},
+                            {"id":501,"mangaId":1,"name":"Ch. 1","chapterNumber":1.0,"scanlator":"TeamA","uploadDate":1733000000000,"fetchedAt":1733000100,"pageCount":22,"isRead":true,"isBookmarked":false,"lastPageRead":21,"lastReadAt":1733000500,"isDownloaded":false}
                         ]}}}""",
                     )
                     query.contains("FetchChapterPages") -> jsonResponse(
@@ -334,7 +335,7 @@ class SuwayomiMangaTest {
         }
 
         val db = Room.databaseBuilder(context, LibraryDatabase::class.java, dbName)
-            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3)
+            .addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
         try {
@@ -605,6 +606,243 @@ class SuwayomiMangaTest {
         assertEquals("acc", restored.bearerToken)
         assertEquals("ref", restored.refreshToken)
         assertEquals(2, restored.allRoutes.size)
+    }
+
+    @Test
+    fun `SuwayomiClient handles extensions install-update, server downloads, and FieldUndefined fallback`(): Unit = runBlocking {
+        val server = MockWebServer()
+        val enqueuedServerIds = mutableListOf<Int>()
+        val deletedServerIds = mutableListOf<Int>()
+        val updatedExtensionActions = mutableListOf<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = JSONObject(request.body.readUtf8())
+                val query = body.getString("query")
+                val vars = body.optJSONObject("variables") ?: JSONObject()
+                return when {
+                    // Simulate a server that rejects lastReadChapter so fallback must activate
+                    query.contains("GetLibraryMangas(") -> jsonResponse(
+                        """{"errors":[{"message":"Validation error (FieldUndefined@[mangas/nodes/lastReadChapter]) : Field 'lastReadChapter' in type 'MangaType' is undefined"}]}""",
+                    )
+                    query.contains("GetLibraryMangasFallback") -> jsonResponse(
+                        """{"data":{"mangas":{"pageInfo":{"hasNextPage":false},"nodes":[
+                            {"id":7,"title":"Fallback Title","author":"A","artist":"","description":"","status":"ONGOING","genre":[],"sourceId":"101","source":{"id":"101","displayName":"Src","lang":"en"},"thumbnailUrl":null,"inLibrary":true,"unreadCount":3,"chapters":{"totalCount":10},"categories":{"nodes":[{"id":1}]}}
+                        ]}}}""",
+                    )
+                    query.contains("FetchExtensions") -> jsonResponse(
+                        """{"data":{"fetchExtensions":{"extensions":[
+                            {"pkgName":"eu.kanade.tachiyomi.extension.en.mangadex","name":"MangaDex","lang":"en","versionName":"1.4.2","versionCode":42,"iconUrl":"/icon/md","isInstalled":true,"hasUpdate":true,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"},
+                            {"pkgName":"eu.kanade.tachiyomi.extension.en.asura","name":"Asura Scans","lang":"en","versionName":"1.2.0","versionCode":12,"iconUrl":"/icon/as","isInstalled":false,"hasUpdate":false,"isObsolete":false,"isNsfw":false,"repo":"https://repo.example/index.min.json"}
+                        ]}}}""",
+                    )
+                    query.contains("UpdateExtension(") -> {
+                        val input = vars.getJSONObject("input")
+                        val id = input.getString("id")
+                        val patch = input.getJSONObject("patch")
+                        updatedExtensionActions += "$id:$patch"
+                        val installed = patch.optBoolean("install", patch.optBoolean("update", false))
+                        jsonResponse(
+                            """{"data":{"updateExtension":{"extension":{"pkgName":"$id","name":"Asura Scans","lang":"en","versionName":"1.2.0","versionCode":12,"iconUrl":"/icon/as","isInstalled":$installed,"hasUpdate":false,"isObsolete":false,"isNsfw":false,"repo":""}}}}""",
+                        )
+                    }
+                    query.contains("UpdateExtensions(") -> {
+                        val input = vars.getJSONObject("input")
+                        val ids = input.getJSONArray("ids")
+                        val arr = JSONArray()
+                        for (i in 0 until ids.length()) {
+                            val id = ids.getString(i)
+                            updatedExtensionActions += "batch:$id"
+                            arr.put(JSONObject().put("pkgName", id).put("name", "MangaDex").put("lang", "en").put("versionName", "1.4.3").put("versionCode", 43).put("isInstalled", true).put("hasUpdate", false).put("isObsolete", false))
+                        }
+                        jsonResponse(JSONObject().put("data", JSONObject().put("updateExtensions", JSONObject().put("extensions", arr))).toString())
+                    }
+                    query.contains("EnqueueChapterDownloads") -> {
+                        val ids = vars.getJSONObject("input").getJSONArray("ids")
+                        for (i in 0 until ids.length()) enqueuedServerIds += ids.getInt(i)
+                        jsonResponse("""{"data":{"enqueueChapterDownloads":{"clientMutationId":null}}}""")
+                    }
+                    query.contains("DeleteDownloadedChapters") -> {
+                        val ids = vars.getJSONObject("input").getJSONArray("ids")
+                        for (i in 0 until ids.length()) deletedServerIds += ids.getInt(i)
+                        jsonResponse("""{"data":{"deleteDownloadedChapters":{"chapters":[{"id":502,"isDownloaded":false}]}}}""")
+                    }
+                    else -> MockResponse().setResponseCode(400)
+                }
+            }
+        }
+        server.start()
+        try {
+            val conn = SuwayomiConnection(server.url("/").toString().trimEnd('/'), SuwayomiAuthMode.NONE, allowHttp = true)
+            val client = SuwayomiClient(conn)
+
+            val fallbackMangas = client.fetchLibraryMangas()
+            assertEquals(1, fallbackMangas.size)
+            assertEquals("Fallback Title", fallbackMangas.single().title)
+
+            val exts = client.fetchExtensions(refreshOnline = true)
+            assertEquals(2, exts.size)
+            assertTrue(exts[0].hasUpdate)
+            assertFalse(exts[1].isInstalled)
+
+            val installed = client.updateExtension(exts[1].pkgName, install = true)
+            assertEquals(true, installed?.isInstalled)
+
+            val batchUpdated = client.updateExtensions(listOf(exts[0].pkgName), update = true)
+            assertEquals(1, batchUpdated.size)
+            assertFalse(batchUpdated.single().hasUpdate)
+            assertTrue(updatedExtensionActions.any { it.startsWith("batch:") })
+
+            client.enqueueServerDownloads(listOf(501, 502))
+            assertEquals(listOf(501, 502), enqueuedServerIds)
+
+            client.deleteServerDownloads(listOf(502))
+            assertEquals(listOf(502), deletedServerIds)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `MangaRepository migrateSeries transfers shelves, read progress, and bookmarks cleanly`(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).allowMainThreadQueries().build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val store = SecureSuwayomiStore(context)
+        val prefs = Preferences(context)
+        val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, scope)
+
+        val addedCats = mutableListOf<Int>()
+        val markedRead = mutableListOf<Int>()
+        val markedBookmarked = mutableListOf<Int>()
+        val libraryMutations = mutableListOf<Pair<Int, Boolean>>()
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = JSONObject(request.body.readUtf8())
+                val query = body.getString("query")
+                val vars = body.optJSONObject("variables") ?: JSONObject()
+                return when {
+                    query.contains("aboutServer") -> jsonResponse("""{"data":{"aboutServer":{"name":"Suwayomi","version":"2.4"}}}""")
+                    query.contains("FetchMangaAndChapters") -> {
+                        val id = vars.getInt("id")
+                        jsonResponse(
+                            """{"data":{"fetchMangaAndChapters":{"manga":{"id":$id,"title":"Jujutsu Kaisen","author":"Gege Akutami","artist":"Gege Akutami","description":"Desc","status":"COMPLETED","genre":["Action"],"sourceId":"202","source":{"id":"202","displayName":"MangaDex (EN)","lang":"en"},"thumbnailUrl":null,"inLibrary":true,"unreadCount":1,"downloadCount":0,"lastReadChapter":null,"latestUploadedChapter":null,"chapters":{"totalCount":3},"categories":{"nodes":[]}},"chapters":[
+                                {"id":903,"mangaId":200,"name":"Ch. 3","chapterNumber":3.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                                {"id":902,"mangaId":200,"name":"Ch. 2","chapterNumber":2.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":${902 in markedRead},"isBookmarked":${902 in markedBookmarked},"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                                {"id":901,"mangaId":200,"name":"Ch. 1","chapterNumber":1.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":${901 in markedRead},"isBookmarked":${901 in markedBookmarked},"lastPageRead":0,"lastReadAt":0,"isDownloaded":false}
+                            ]}}}""",
+                        )
+                    }
+                    query.contains("FetchManga") || query.contains("GetManga") -> {
+                        val id = vars.getInt("id")
+                        jsonResponse(
+                            """{"data":{"${if (query.contains("FetchManga")) "fetchManga\":{\"manga" else "manga"}":{"id":$id,"title":"Jujutsu Kaisen","author":"Gege Akutami","artist":"Gege Akutami","description":"Desc","status":"COMPLETED","genre":["Action"],"sourceId":"202","source":{"id":"202","displayName":"MangaDex (EN)","lang":"en"},"thumbnailUrl":null,"inLibrary":true,"unreadCount":1,"downloadCount":0,"lastReadChapter":null,"latestUploadedChapter":null,"chapters":{"totalCount":3},"categories":{"nodes":[]}}${if (query.contains("FetchManga")) "}" else ""}}}""",
+                        )
+                    }
+                    query.contains("FetchChapters") || query.contains("GetChapters") -> {
+                        val listJson = """[
+                            {"id":903,"mangaId":200,"name":"Ch. 3","chapterNumber":3.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":false,"isBookmarked":false,"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                            {"id":902,"mangaId":200,"name":"Ch. 2","chapterNumber":2.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":${902 in markedRead},"isBookmarked":${902 in markedBookmarked},"lastPageRead":0,"lastReadAt":0,"isDownloaded":false},
+                            {"id":901,"mangaId":200,"name":"Ch. 1","chapterNumber":1.0,"scanlator":"","uploadDate":0,"fetchedAt":0,"pageCount":20,"isRead":${901 in markedRead},"isBookmarked":${901 in markedBookmarked},"lastPageRead":0,"lastReadAt":0,"isDownloaded":false}
+                        ]"""
+                        if (query.contains("FetchChapters")) {
+                            jsonResponse("""{"data":{"fetchChapters":{"chapters":$listJson}}}""")
+                        } else {
+                            jsonResponse("""{"data":{"chapters":{"nodes":$listJson}}}""")
+                        }
+                    }
+                    query.contains("UpdateMangaLibrary") -> {
+                        libraryMutations += vars.getInt("id") to vars.getBoolean("inLibrary")
+                        jsonResponse("""{"data":{"updateManga":{"manga":{"id":${vars.getInt("id")},"inLibrary":${vars.getBoolean("inLibrary")}}}}}""")
+                    }
+                    query.contains("UpdateMangaCategories") -> {
+                        val add = vars.getJSONObject("input").getJSONObject("patch").optJSONArray("addToCategories")
+                        if (add != null) for (i in 0 until add.length()) addedCats += add.getInt(i)
+                        jsonResponse("""{"data":{"updateMangaCategories":{"manga":{"id":200}}}}""")
+                    }
+                    query.contains("UpdateChapters") -> {
+                        val input = vars.getJSONObject("input")
+                        val ids = input.getJSONArray("ids")
+                        val patch = input.getJSONObject("patch")
+                        for (i in 0 until ids.length()) {
+                            if (patch.optBoolean("isRead", false)) markedRead += ids.getInt(i)
+                            if (patch.optBoolean("isBookmarked", false)) markedBookmarked += ids.getInt(i)
+                        }
+                        jsonResponse("""{"data":{"updateChapters":{"chapters":[]}}}""")
+                    }
+                    else -> MockResponse().setResponseCode(400)
+                }
+            }
+        }
+        server.start()
+        try {
+            val conn = SuwayomiConnection(
+                endpoint = server.url("/").toString().trimEnd('/'),
+                authMode = SuwayomiAuthMode.NONE,
+                allowHttp = true,
+                id = "suw-migrate-test",
+            )
+            store.setInMemoryForTest(conn)
+            val oldSid = mangaSeriesId(conn.id, 100)
+            db.manga().upsertSingleSeries(
+                MangaSeriesEntity(id = oldSid, serverId = conn.id, remoteId = 100, title = "Jujutsu Kaisen", sourceId = "101", sourceName = "Old Broken Source", inLibrary = true, totalChapters = 3),
+            )
+            db.manga().upsertCategoryCrossRefs(listOf(MangaCategoryCrossRef(oldSid, 1), MangaCategoryCrossRef(oldSid, 2)))
+            db.manga().upsertChapters(
+                listOf(
+                    MangaChapterEntity(id = mangaChapterId(conn.id, 801), seriesId = oldSid, remoteId = 801, name = "Ch. 1", chapterNumber = 1f, isRead = true, isBookmarked = false),
+                    MangaChapterEntity(id = mangaChapterId(conn.id, 802), seriesId = oldSid, remoteId = 802, name = "Ch. 2", chapterNumber = 2f, isRead = true, isBookmarked = true),
+                    MangaChapterEntity(id = mangaChapterId(conn.id, 803), seriesId = oldSid, remoteId = 803, name = "Ch. 3", chapterNumber = 3f, isRead = false, isBookmarked = false),
+                ),
+            )
+
+            val migrated = repo.migrateSeries(oldSid, targetRemoteId = 200, options = MigrationOptions())
+            assertEquals(200, migrated.remoteId)
+            assertEquals("MangaDex (EN)", migrated.sourceName)
+            assertTrue(migrated.inLibrary)
+            assertFalse("Old entry should be removed from library", db.manga().series(oldSid)!!.inLibrary)
+            assertEquals(listOf(1, 2), addedCats.sorted())
+            assertEquals(listOf(901, 902), markedRead.sorted())
+            assertEquals(listOf(902), markedBookmarked)
+            assertTrue(libraryMutations.contains(200 to true))
+            assertTrue(libraryMutations.contains(100 to false))
+        } finally {
+            server.shutdown()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `MangaUpdateNotifier formats single and multi-series chapter release alerts cleanly`() {
+        assertNull(MangaUpdateNotifier.formatNotification(emptyList()))
+
+        val single = MangaUpdateNotifier.formatNotification(
+            listOf(NewChapterNotificationItem("s:1", "Vagabond", "c:10", "Ch. 327")),
+        )!!
+        assertEquals("Vagabond", single.title)
+        assertEquals("New chapter · Ch. 327", single.body)
+        assertEquals("s:1", single.targetSeriesId)
+
+        val multiSameSeries = MangaUpdateNotifier.formatNotification(
+            listOf(
+                NewChapterNotificationItem("s:1", "Vagabond", "c:12", "Ch. 329"),
+                NewChapterNotificationItem("s:1", "Vagabond", "c:11", "Ch. 328"),
+            ),
+        )!!
+        assertEquals("Vagabond", multiSameSeries.title)
+        assertTrue(multiSameSeries.body.contains("2 new chapters"))
+        assertEquals("s:1", multiSameSeries.targetSeriesId)
+
+        val multiSeries = MangaUpdateNotifier.formatNotification(
+            listOf(
+                NewChapterNotificationItem("s:1", "Vagabond", "c:12", "Ch. 329"),
+                NewChapterNotificationItem("s:2", "Berserk", "c:20", "Ch. 377"),
+            ),
+        )!!
+        assertEquals("2 new chapters", multiSeries.title)
+        assertEquals("Across 2 series", multiSeries.body)
+        assertNull(multiSeries.targetSeriesId)
+        assertEquals(2, multiSeries.lines.size)
     }
 
     private fun jsonResponse(body: String): MockResponse = MockResponse()

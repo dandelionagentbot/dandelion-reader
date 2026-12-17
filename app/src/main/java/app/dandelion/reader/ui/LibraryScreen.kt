@@ -158,43 +158,32 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize().imePadding(),
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = insets.calculateTopPadding() + 14.dp, bottom = insets.calculateBottomPadding() + 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     item(key = "heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
                         Column(Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "DANDELION READER",
-                                    color = Ink.Muted,
-                                    fontSize = 10.sp,
-                                    letterSpacing = 1.8.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (onSwitchMode != null) {
-                                    AppModePill(active = AppMode.BOOKS, onSelect = onSwitchMode)
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(destination.label, color = Ink.Text, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
-                                if (connection != null) {
-                                    IconButton(vm.repository::refresh, enabled = !status.active) {
-                                        if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                        else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                            AppScreenHeader(
+                                title = destination.label,
+                                activeMode = AppMode.BOOKS,
+                                onSwitchMode = onSwitchMode,
+                                trailingActions = {
+                                    if (connection != null) {
+                                        IconButton(vm.repository::refresh, enabled = !status.active) {
+                                            if (status.active) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                            else Icon(Symbols.Refresh, "Refresh library", tint = Ink.Muted, modifier = Modifier.size(22.dp))
+                                        }
+                                    } else {
+                                        IconButton(onOpenLocalPdf, enabled = !importingLocal) {
+                                            if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                            else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                                        }
                                     }
-                                } else {
-                                    IconButton(onOpenLocalPdf, enabled = !importingLocal) {
-                                        if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                        else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
-                                    }
-                                }
-                                IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
-                            }
+                                    IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
+                                },
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            SearchField(ui.query.text, vm::search, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
                         }
-                    }
-                    item(key = "search", span = { GridItemSpan(maxLineSpan) }, contentType = "search") {
-                        SearchField(ui.query.text, vm::search, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
                     }
                     if (ui.query.filter.isNotBlank() || !ui.online || status.error != null || status.active && ui.allBooks.isEmpty()) {
                         item(key = "status", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
@@ -371,7 +360,7 @@ private fun LibraryTabs(selected: Destination, select: (Destination) -> Unit) {
                             Destination.LIBRARY -> Symbols.Library
                             Destination.READING -> Symbols.Book
                             Destination.DOWNLOADED -> Symbols.Download
-                        }, null, Modifier.size(23.dp), tint = if (active) Ink.Accent else Ink.Muted)
+                        }, null, Modifier.size(22.dp), tint = if (active) Ink.Accent else Ink.Muted)
                         Spacer(Modifier.height(4.dp))
                         Text(destination.label, color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelSmall)
                     }
