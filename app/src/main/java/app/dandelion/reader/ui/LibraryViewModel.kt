@@ -20,7 +20,45 @@ enum class Destination(val label: String) {
     BROWSE("Browse"),
     DOWNLOADED("Downloaded"),
 }
-data class LibraryQuery(val destination: Destination = Destination.LIBRARY, val text: String = "", val filterKind: String = "", val filter: String = "")
+data class LibraryQuery(
+    val destination: Destination = Destination.LIBRARY,
+    val text: String = "",
+    val filterKind: String = "",
+    val filter: String = "",
+    val statusFilter: BookStatusFilter = BookStatusFilter.ALL,
+    val downloadedOnly: Boolean = false,
+    val authorFilter: String = "",
+    val tagFilter: String = "",
+    val seriesFilter: String = "",
+    val sort: BookSort = BookSort.ALPHABETICAL,
+    val ascending: Boolean = true,
+    val groupBySeries: Boolean = false,
+) {
+    val effectiveStatus: BookStatusFilter
+        get() = if (statusFilter != BookStatusFilter.ALL) statusFilter else when {
+            filterKind == "status" && filter == "reading" -> BookStatusFilter.READING
+            filterKind == "status" && filter == "finished" -> BookStatusFilter.FINISHED
+            filterKind == "status" && filter == "unread" -> BookStatusFilter.UNREAD
+            else -> BookStatusFilter.ALL
+        }
+
+    val effectiveAuthor: String
+        get() = authorFilter.ifBlank { if (filterKind == "author") filter else "" }
+
+    val effectiveTag: String
+        get() = tagFilter.ifBlank { if (filterKind == "tag") filter else "" }
+
+    val effectiveSeries: String
+        get() = seriesFilter.ifBlank { if (filterKind == "series") filter else "" }
+
+    val hasActiveFilters: Boolean
+        get() = effectiveStatus != BookStatusFilter.ALL ||
+            downloadedOnly ||
+            effectiveAuthor.isNotBlank() ||
+            effectiveTag.isNotBlank() ||
+            effectiveSeries.isNotBlank()
+}
+
 data class LibraryStats(
     val total: Int = 0,
     val reading: Int = 0,
@@ -35,6 +73,7 @@ data class LibraryUi(
     val online: Boolean = true,
     val stats: LibraryStats = LibraryStats(),
     val booksByDestination: Map<Destination, List<LibraryBook>> = emptyMap(),
+    val gridColumns: Int = 3,
 ) {
     fun booksFor(destination: Destination): List<LibraryBook> =
         booksByDestination[destination] ?: if (destination == query.destination) books else emptyList()
@@ -42,30 +81,60 @@ data class LibraryUi(
 
 internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: LibraryQuery): Map<Destination, List<LibraryBook>> {
     val search = SearchQuery(filter.text)
+    val author = filter.effectiveAuthor
+    val tag = filter.effectiveTag
+    val series = filter.effectiveSeries
+    val status = filter.effectiveStatus
+
     val filtered = all.filter { item ->
-        val filterMatch = when (filter.filterKind) {
-            "author" -> item.book.authors.any { it == filter.filter }
-            "tag" -> item.book.tags.any { it == filter.filter }
-            "status" -> when (filter.filter) {
-                "finished" -> item.progress?.finished == true
-                "reading" -> item.progress?.let { it.started && !it.finished } == true
-                "unread" -> item.progress == null || !item.progress.started
-                else -> true
-            }
-            else -> true
+        val matchesAuthor = author.isBlank() || item.book.authors.any { it.equals(author, ignoreCase = true) }
+        val matchesTag = tag.isBlank() || item.book.tags.any { it.equals(tag, ignoreCase = true) }
+        val matchesSeries = series.isBlank() || item.book.series.equals(series, ignoreCase = true)
+        val matchesDownloaded = !filter.downloadedOnly || item.download?.state == DownloadEntity.READY
+        val matchesStatus = when (status) {
+            BookStatusFilter.ALL -> true
+            BookStatusFilter.FINISHED -> item.progress?.finished == true
+            BookStatusFilter.READING -> item.progress?.let { it.started && !it.finished } == true
+            BookStatusFilter.UNREAD -> item.progress == null || !item.progress.started
         }
-        filterMatch && search.matches(item.book.searchText)
+        matchesAuthor && matchesTag && matchesSeries && matchesDownloaded && matchesStatus &&
+            search.matches(item.book.searchText)
     }
-    val alphaSorted = filtered
-        .map { it to (normalizeSearch(it.book.title) to normalizeSearch(it.book.author)) }
-        .sortedWith(compareBy({ it.second.first }, { it.second.second }))
-        .map { it.first }
+
+    val comparator: Comparator<LibraryBook> = when (filter.sort) {
+        BookSort.ALPHABETICAL -> compareBy<LibraryBook> { normalizeSearch(it.book.title) }
+            .thenBy { normalizeSearch(it.book.author) }
+        BookSort.LAST_READ -> compareBy<LibraryBook> { it.progress?.lastRead ?: 0L }
+            .thenBy { normalizeSearch(it.book.title) }
+        BookSort.RECENTLY_ADDED -> compareBy<LibraryBook> { it.book.seenAt }
+            .thenBy { normalizeSearch(it.book.title) }
+        BookSort.AUTHOR -> compareBy<LibraryBook> { normalizeSearch(it.book.author).ifBlank { "\uFFFF" } }
+            .thenBy { normalizeSearch(it.book.title) }
+        BookSort.SERIES -> compareBy<LibraryBook> { normalizeSearch(it.book.series).ifBlank { "\uFFFF" } }
+            .thenBy { normalizeSearch(it.book.title) }
+        BookSort.UNREAD_FIRST -> compareBy<LibraryBook> {
+            when {
+                it.progress == null || !it.progress.started -> 0
+                !it.progress.finished -> 1
+                else -> 2
+            }
+        }.thenBy { normalizeSearch(it.book.title) }
+    }
+
+    val sorted = if (filter.ascending) filtered.sortedWith(comparator) else filtered.sortedWith(comparator.reversed())
+    val readingList = filtered.filter { it.progress?.let { p -> p.started && !p.finished } == true }
+    val readingSorted = if (filter.sort == BookSort.ALPHABETICAL && filter.ascending) {
+        readingList.sortedByDescending { it.progress?.lastRead }
+    } else if (filter.ascending) {
+        readingList.sortedWith(comparator)
+    } else {
+        readingList.sortedWith(comparator.reversed())
+    }
+
     return mapOf(
-        Destination.LIBRARY to alphaSorted.filter { it.book.available },
-        Destination.READING to filtered
-            .filter { it.progress?.let { p -> p.started && !p.finished } == true }
-            .sortedByDescending { it.progress?.lastRead },
-        Destination.DOWNLOADED to alphaSorted.filter { it.download?.state == DownloadEntity.READY },
+        Destination.LIBRARY to sorted.filter { it.book.available },
+        Destination.READING to readingSorted,
+        Destination.DOWNLOADED to sorted.filter { it.download?.state == DownloadEntity.READY },
     )
 }
 
@@ -92,9 +161,32 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         .map { runCatching { Destination.valueOf(it) }.getOrDefault(Destination.LIBRARY) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Destination.LIBRARY)
     val searchState = TextFieldState(initialText = saved.get<String>("query") ?: "")
-    private val query = combine(destination, saved.getStateFlow("query", ""),
-        saved.getStateFlow("filterKind", ""), saved.getStateFlow("filter", "")) { tab, text, kind, filter ->
-        LibraryQuery(tab, text, kind, filter)
+    private val baseFilters = combine(
+        destination,
+        saved.getStateFlow("query", ""),
+        saved.getStateFlow("statusFilter", BookStatusFilter.ALL.name),
+        saved.getStateFlow("downloadedOnly", false),
+    ) { tab, text, statusName, downloadedOnly ->
+        val status = runCatching { BookStatusFilter.valueOf(statusName) }.getOrDefault(BookStatusFilter.ALL)
+        LibraryQuery(destination = tab, text = text, statusFilter = status, downloadedOnly = downloadedOnly)
+    }
+    private val facetFilters = combine(
+        saved.getStateFlow("authorFilter", ""),
+        saved.getStateFlow("tagFilter", ""),
+        saved.getStateFlow("seriesFilter", ""),
+        preferences,
+    ) { author, tag, series, prefs ->
+        Triple(Triple(author, tag, series), prefs.bookSort, prefs.bookSortAscending to prefs.bookGroupBySeries)
+    }
+    private val query = combine(baseFilters, facetFilters) { base, (facets, sort, sortMeta) ->
+        base.copy(
+            authorFilter = facets.first,
+            tagFilter = facets.second,
+            seriesFilter = facets.third,
+            sort = sort,
+            ascending = sortMeta.first,
+            groupBySeries = sortMeta.second,
+        )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryQuery())
     private val books = connection.flatMapLatest { current ->
         if (current == null) repository.dao.observeLocalBooks() else repository.dao.observeBooks(current.libraryKey)
@@ -117,7 +209,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         override fun onLost(network: Network) { online.value = connectivity.activeNetwork != null }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { online.value = connectivity.activeNetwork != null }
     }
-    val ui = combine(books, query, online) { all, filter, connected ->
+    val ui = combine(books, query, online, preferences) { all, filter, connected, prefs ->
         val byDestination = partitionBooksByDestination(all, filter)
         val visible = byDestination[filter.destination].orEmpty()
         val downloaded = all.filter { it.download?.state == DownloadEntity.READY }
@@ -128,7 +220,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             downloadedCount = downloaded.size,
             downloadedBytes = downloaded.sumOf { it.download?.bytes?.coerceAtLeast(0L) ?: 0L },
         )
-        LibraryUi(visible, all, filter, connected, stats, byDestination)
+        LibraryUi(visible, all, filter, connected, stats, byDestination, prefs.bookGridColumns)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
 
     init {
@@ -184,11 +276,42 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         saved["query"] = value
     }
     fun filter(kind: String = "", value: String = "") {
-        saved["filterKind"] = kind; saved["filter"] = value
-        if (kind == "status" && (value == "finished" || value == "unread") && query.value.destination == Destination.READING) {
+        when (kind) {
+            "author" -> saved["authorFilter"] = value
+            "tag" -> saved["tagFilter"] = value
+            "series" -> saved["seriesFilter"] = value
+            "status" -> {
+                val st = when (value) {
+                    "reading" -> BookStatusFilter.READING
+                    "finished" -> BookStatusFilter.FINISHED
+                    "unread" -> BookStatusFilter.UNREAD
+                    else -> BookStatusFilter.ALL
+                }
+                setStatusFilter(st)
+            }
+            "" -> clearFilters()
+        }
+    }
+    fun setStatusFilter(status: BookStatusFilter) {
+        saved["statusFilter"] = status.name
+        if ((status == BookStatusFilter.FINISHED || status == BookStatusFilter.UNREAD) && query.value.destination == Destination.READING) {
             destination(Destination.LIBRARY)
         }
     }
+    fun setDownloadedOnly(value: Boolean) { saved["downloadedOnly"] = value }
+    fun setAuthorFilter(value: String) { saved["authorFilter"] = value }
+    fun setTagFilter(value: String) { saved["tagFilter"] = value }
+    fun setSeriesFilter(value: String) { saved["seriesFilter"] = value }
+    fun clearFilters() {
+        saved["statusFilter"] = BookStatusFilter.ALL.name
+        saved["downloadedOnly"] = false
+        saved["authorFilter"] = ""
+        saved["tagFilter"] = ""
+        saved["seriesFilter"] = ""
+    }
+    fun setBookGridColumns(columns: Int) { viewModelScope.launch { app.preferences.bookGridColumns(columns) } }
+    fun setBookSort(sort: BookSort, ascending: Boolean) { viewModelScope.launch { app.preferences.bookSort(sort, ascending) } }
+    fun setBookGroupBySeries(value: Boolean) { viewModelScope.launch { app.preferences.bookGroupBySeries(value) } }
     fun editConnection(value: Boolean) {
         saved["editingConnection"] = value
         if (value) saved["addingServer"] = false
@@ -275,13 +398,18 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun unread(id: String) { viewModelScope.launch { repository.markUnread(id) } }
     fun restart(item: LibraryBook) { viewModelScope.launch { repository.markUnread(item.book.id); open(item) } }
     fun appTheme(value: AppTheme) { viewModelScope.launch { app.preferences.appTheme(value) } }
+    fun volumeKeyNavigation(value: Boolean) { viewModelScope.launch { app.preferences.volumeKeyNavigation(value) } }
+    fun readerMiniHud(value: Boolean) { viewModelScope.launch { app.preferences.readerMiniHud(value) } }
+    fun hapticChapterSwipe(value: Boolean) { viewModelScope.launch { app.preferences.hapticChapterSwipe(value) } }
     fun mode(value: ReadingMode) { viewModelScope.launch { app.preferences.mode(value) } }
     fun appMode(value: AppMode) { viewModelScope.launch { app.preferences.appMode(value) } }
     fun pageTheme(value: PageTheme) { viewModelScope.launch { app.preferences.pageTheme(value) } }
     fun keepAwake(value: Boolean) { viewModelScope.launch { app.preferences.keepAwake(value) } }
     fun cropMargins(value: Boolean) { viewModelScope.launch { app.preferences.cropMargins(value) } }
     fun pdfTapZones(value: Boolean) { viewModelScope.launch { app.preferences.pdfTapZones(value) } }
+    fun pdfDimming(value: Float) { viewModelScope.launch { app.preferences.pdfDimming(value) } }
     fun pdfDoublePageLandscape(value: Boolean) { viewModelScope.launch { app.preferences.pdfDoublePageLandscape(value) } }
+    fun pdfDoublePageRtl(value: Boolean) { viewModelScope.launch { app.preferences.pdfDoublePageRtl(value) } }
     fun importLocalPdf(uri: Uri) {
         if (importingLocal.value) return
         viewModelScope.launch {

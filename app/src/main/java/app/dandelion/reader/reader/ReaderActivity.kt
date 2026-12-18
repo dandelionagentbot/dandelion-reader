@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,10 +45,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +80,7 @@ import kotlin.math.roundToInt
 
 class ReaderActivity : ComponentActivity() {
     internal val volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    @Volatile internal var volumeKeyNavEnabled: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +93,7 @@ class ReaderActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        if (volumeKeyNavEnabled && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             volumeKeyEvents.tryEmit(keyCode)
             return true
         }
@@ -96,7 +101,7 @@ class ReaderActivity : ComponentActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        if (volumeKeyNavEnabled && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             return true
         }
         return super.onKeyUp(keyCode, event)
@@ -132,7 +137,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showContents by rememberSaveable { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     var showJump by remember { mutableStateOf(false) }
+    val palette = LocalAppPalette.current
     var pendingExternalUri by remember { mutableStateOf<String?>(null) }
     var slider by remember { mutableStateOf<Float?>(null) }
     var visiblePages by remember { mutableStateOf<List<Int>>(emptyList()) }
@@ -204,6 +211,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
     }
     SideEffect {
+        activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation
         val visible = controls || searchOpen || error != null
         if (reference.barsVisible != visible) {
             reference.barsVisible = visible
@@ -252,9 +260,19 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             isRtl = effectiveRtl,
                             tapZones = preferences.pdfTapZones,
                         )
+                        view.setHighlightPalette(
+                            accentColor = palette.accent.toArgb(),
+                            warmColor = palette.warm.toArgb(),
+                            onAccentColor = palette.onAccent.toArgb(),
+                        )
                     } },
                     update = { view ->
                         view.keepScreenOn = preferences.keepAwake
+                        view.setHighlightPalette(
+                            accentColor = palette.accent.toArgb(),
+                            warmColor = palette.warm.toArgb(),
+                            onAccentColor = palette.onAccent.toArgb(),
+                        )
                         view.bind(
                             document = loaded.engine,
                             initial = ReadingAnchor(progress.page, progress.offset),
@@ -283,6 +301,22 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         // Brightness dimming filter overlay (non-touch-intercepting, matching Manga reader).
         if (preferences.pdfDimming > 0.01f) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = preferences.pdfDimming.coerceIn(0f, 0.75f))))
+        }
+
+        // Subtle always-on mini-HUD (when enabled in Global Settings and full controls are hidden)
+        if (preferences.readerMiniHud && !controls && !searchOpen && document != null && progress.pageCount > 0) {
+            val miniProgress = if (effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2) {
+                "${activePages.first() + 1}–${activePages.last() + 1}/${progress.pageCount}"
+            } else {
+                "${progress.page + 1}/${progress.pageCount}"
+            }
+            ReaderMiniHud(
+                progressText = miniProgress,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
 
         // Top controls bar (normal or search mode)
@@ -398,6 +432,11 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
 
         // Bottom translucent HUD (matching Manga reader layout)
         AnimatedVisibility(visible = controls && !searchOpen && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.BottomCenter)) {
+            val scrubbedPage = slider?.roundToInt()?.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+            val activeTocSection = remember(toc, scrubbedPage) {
+                if (scrubbedPage == null || toc.isEmpty()) null
+                else toc.lastOrNull { it.page <= scrubbedPage }?.title?.takeIf { it.isNotBlank() }
+            }
             val pageLabel = remember(slider, progress.page, progress.pageCount, activePages, effectiveMode) {
                 if (slider != null || effectiveMode != ReadingMode.DOUBLE_PAGE || activePages.size < 2) {
                     "${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}"
@@ -405,47 +444,108 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     "${activePages.first() + 1}–${activePages.last() + 1} / ${progress.pageCount}"
                 }
             }
-            Surface(color = Ink.Background.copy(alpha = .95f), shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp).padding(top = 12.dp, bottom = 14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ showJump = true }) {
-                            Text(pageLabel, color = Ink.Text, style = MaterialTheme.typography.labelLarge)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TextButton({ showSettings = true }) {
-                            Icon(
-                                when (effectiveMode) {
-                                    ReadingMode.CONTINUOUS -> Symbols.Continuous
-                                    ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
-                                    else -> Symbols.Book
-                                },
-                                null,
-                                Modifier.size(17.dp),
-                                tint = Ink.Accent,
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (scrubbedPage != null && progress.pageCount > 1) {
+                    val pct = (((scrubbedPage + 1).toFloat() / progress.pageCount.toFloat()) * 100f).roundToInt()
+                    Surface(
+                        color = Ink.Surface.copy(alpha = .96f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(.5.dp, Ink.Line),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                "Page ${scrubbedPage + 1} of ${progress.pageCount} · $pct%",
+                                color = Ink.Accent,
+                                style = MaterialTheme.typography.labelMedium,
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(effectiveMode.label, color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
-                        }
-                        IconButton({ showSettings = true }) {
-                            Icon(Symbols.Settings, "Reader settings", tint = Ink.Text, modifier = Modifier.size(20.dp))
+                            if (activeTocSection != null) {
+                                Text(
+                                    activeTocSection,
+                                    color = Ink.Text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
-                    Slider(
-                        value = slider ?: progress.page.toFloat(),
-                        onValueChange = { slider = it },
-                        onValueChangeFinished = { slider?.let { reference.view?.jumpTo(it.roundToInt()) }; slider = null },
-                        valueRange = 0f..(progress.pageCount - 1).coerceAtLeast(1).toFloat(),
-                        enabled = progress.pageCount > 1,
-                        thumb = { Box(Modifier.size(12.dp).background(if (progress.pageCount > 1) Ink.Accent else Ink.Muted, CircleShape)) },
-                        track = {
-                            val fraction = ((slider ?: progress.page.toFloat()) / (progress.pageCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
-                            Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.Line, CircleShape)) {
-                                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Ink.Accent, CircleShape))
+                }
+                Surface(color = Ink.Background.copy(alpha = .95f), shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp).padding(top = 12.dp, bottom = 14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton({ showJump = true }) {
+                                Text(pageLabel, color = Ink.Text, style = MaterialTheme.typography.labelLarge)
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = "Page" },
-                    )
-                    if (pageError) Text("Some pages could not be rendered. Try reopening the PDF.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                TextButton({ showModeMenu = true }) {
+                                    Icon(
+                                        when (effectiveMode) {
+                                            ReadingMode.CONTINUOUS -> Symbols.Continuous
+                                            ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                                            else -> Symbols.Book
+                                        },
+                                        null,
+                                        Modifier.size(17.dp),
+                                        tint = Ink.Accent,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(effectiveMode.label, color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                }
+                                DropdownMenu(
+                                    expanded = showModeMenu,
+                                    onDismissRequest = { showModeMenu = false },
+                                    containerColor = Ink.Raised,
+                                ) {
+                                    ReadingMode.entries.forEach { choice ->
+                                        val isSelected = choice == mode
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    choice.label,
+                                                    color = if (isSelected) Ink.Accent else Ink.Text,
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) }
+                                            } else null,
+                                            onClick = {
+                                                showModeMenu = false
+                                                reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                vm.changeMode(choice, reference.view?.position())
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton({ showSettings = true }) {
+                                Icon(Symbols.Settings, "Reader settings", tint = Ink.Text, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        val sliderDirection = if (effectiveRtl) LayoutDirection.Rtl else LocalLayoutDirection.current
+                        CompositionLocalProvider(LocalLayoutDirection provides sliderDirection) {
+                            Slider(
+                                value = slider ?: progress.page.toFloat(),
+                                onValueChange = { slider = it },
+                                onValueChangeFinished = { slider?.let { reference.view?.jumpTo(it.roundToInt()) }; slider = null },
+                                valueRange = 0f..(progress.pageCount - 1).coerceAtLeast(1).toFloat(),
+                                enabled = progress.pageCount > 1,
+                                thumb = { Box(Modifier.size(12.dp).background(if (progress.pageCount > 1) Ink.Accent else Ink.Muted, CircleShape)) },
+                                track = {
+                                    val fraction = ((slider ?: progress.page.toFloat()) / (progress.pageCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.Line, CircleShape), contentAlignment = Alignment.CenterStart) {
+                                        Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Ink.Accent, CircleShape))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = "Page" },
+                            )
+                        }
+                        if (pageError) Text("Some pages could not be rendered. Try reopening the PDF.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -675,7 +775,10 @@ private fun PdfContentsSheet(
             }
 
             if (tab == "toc" && entries.isNotEmpty()) {
-                LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
+                val tocListState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = (activeTocIdx - 2).coerceIn(0, (entries.lastIndex).coerceAtLeast(0)),
+                )
+                LazyColumn(state = tocListState, modifier = Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
                     itemsIndexed(entries, key = { idx, item -> "$idx:${item.page}:${item.title}" }, contentType = { _, _ -> "toc" }) { idx, entry ->
                         val current = idx == activeTocIdx
                         Row(

@@ -37,6 +37,39 @@ enum class PageTheme(val label: String) {
     NIGHT("Night"),
 }
 
+enum class BookSort(val label: String) {
+    ALPHABETICAL("Alphabetical"),
+    LAST_READ("Last read"),
+    RECENTLY_ADDED("Recently added"),
+    AUTHOR("Author"),
+    SERIES("Series"),
+    UNREAD_FIRST("Unread first"),
+}
+
+enum class BookStatusFilter(val label: String) {
+    ALL("All"),
+    READING("Reading"),
+    UNREAD("Unread"),
+    FINISHED("Finished"),
+}
+
+fun findMatchingLibraryBook(
+    title: String,
+    authors: List<String>,
+    libraryBooks: List<LibraryBook>,
+): LibraryBook? {
+    val normTitle = normalizeSearch(title)
+    if (normTitle.isBlank()) return null
+    val normAuthors = authors.map(::normalizeSearch).filter { it.isNotBlank() }
+    val exactTitleMatches = libraryBooks.filter { normalizeSearch(it.book.title) == normTitle }
+    if (exactTitleMatches.isEmpty()) return null
+    if (exactTitleMatches.size == 1 || normAuthors.isEmpty()) return exactTitleMatches.first()
+    return exactTitleMatches.firstOrNull { candidate ->
+        val candidateAuthors = candidate.book.authors.map(::normalizeSearch).filter { it.isNotBlank() }
+        candidateAuthors.any { ca -> normAuthors.any { na -> ca == na || ca.contains(na) || na.contains(ca) } }
+    } ?: exactTitleMatches.first()
+}
+
 const val LOCAL_LIBRARY_KEY = "__local__"
 
 fun stableHash(value: String): String = MessageDigest.getInstance("SHA-256")

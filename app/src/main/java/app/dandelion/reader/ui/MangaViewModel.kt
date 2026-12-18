@@ -529,6 +529,9 @@ class MangaViewModel(
 
     fun setCategoryHidden(categoryId: Int, hidden: Boolean) { viewModelScope.launch { repository.setCategoryHidden(categoryId, hidden) } }
     fun setAppTheme(theme: AppTheme) { viewModelScope.launch { app.preferences.appTheme(theme) } }
+    fun setVolumeKeyNavigation(value: Boolean) { viewModelScope.launch { app.preferences.volumeKeyNavigation(value) } }
+    fun setReaderMiniHud(value: Boolean) { viewModelScope.launch { app.preferences.readerMiniHud(value) } }
+    fun setHapticChapterSwipe(value: Boolean) { viewModelScope.launch { app.preferences.hapticChapterSwipe(value) } }
     fun setIncognito(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaIncognito(enabled) } }
     fun setDefaultReaderMode(mode: MangaReaderMode) { viewModelScope.launch { app.preferences.mangaReaderMode(mode) } }
 

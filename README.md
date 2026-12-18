@@ -1,8 +1,30 @@
 # Dandelion Reader
 
-A quiet, dark native Android library and PDF reader for Calibre-Web. Kotlin, Jetpack Compose, Room, and Android's PDF renderer. Designed around a three-column phone library, including the Galaxy S24+; adapts to rotation and font size.
+A quiet, native Android reader for **Books (Calibre-Web OPDS, local PDFs & Shelfmark)** and **Manga / Manhwa / Manhua (Suwayomi-Server)**—built with Kotlin, Jetpack Compose, Room, and Android's platform `PdfRenderer`.
 
-Installable debug APKs are available in [GitHub Releases](https://github.com/dandelionagentbot/dandelion-reader/releases).
+Installable signed APKs are available in [GitHub Releases](https://github.com/dandelionagentbot/dandelion-reader/releases).
+
+## Highlights
+
+- **Dual Books & Manga modes** with a first-run onboarding chooser (**Calibre-Web**, **Suwayomi-Server**, **Local PDFs**, or **Shelfmark**) and one-tap switching between Books and Manga.
+- **Books Library (Calibre-Web OPDS + Local PDFs)**
+  - Multi-server support with backup routes (LAN, Tailscale, public HTTPS) and incremental OPDS sync with `ETag` / `Last-Modified` validators.
+  - Flexible library views: **List / 2–4 column grid density**, **Series grouping**, **6 sort orders** (Alphabetical, Last read, Recently added, Author, Series, Unread first), combinable multi-filters (Status, Downloaded, Author, Series, Tag), offline search, and a draggable **fast-scroll thumb**.
+  - Import and read local device PDFs (`OpenDocument`, `ACTION_VIEW`, `ACTION_SEND`) without connecting a server.
+- **Shelfmark Browse Integration (Books mode)**
+  - Search books across configured metadata providers, inspect native PDF/EPUB releases by source, format, and indexer, monitor live download activity, and retry failed downloads on alternate providers.
+  - **"In library"** badges on matching titles, automatic incremental OPDS refresh when downloads complete, and one-tap **Open in Library**.
+- **Native Tiled PDF Reader**
+  - **Continuous**, **Paged (LTR)**, **Paged (RTL)**, and **Double Page** modes (plus auto double-page spreads in landscape), direct two-finger pinch zoom & pan, automatic white-margin cropping, brightness dimming, and **4 Page Themes** (*Original*, *Sepia*, *Dark*, *Night*).
+  - In-document text search, long-press text selection with theme-aware highlights, PDF internal/external links with return pill, Table of Contents & Bookmarks sheet (auto-scrolled to active section), live TOC context while scrubbing, RTL scrubber direction, inline mode switcher, and jump-to-page dialog.
+- **Suwayomi-Server Manga, Manhwa & Manhua Mode**
+  - Synced Suwayomi shelves/categories (create/show/hide shelves, multi-server & backup routes, Basic/Bearer/None auth), Updates feed with optional **new-chapter notifications**, Sources & Global Search, Extensions manager, and Entry Migration.
+  - Seamless multi-chapter **Webtoon** strip-tiled reader with animated tap-centered double-tap zoom, **Paged (RTL / LTR)**, and **Double Page** spreads, RTL scrubber, page-jump dialog, inline mode switcher, and **Match Theme / Dark Ink / OLED Black / Soft Gray** backgrounds.
+  - Swipe-to-mark-read chapters (with toggleable haptic tick), bulk selection, device & server download queues, and **Incognito mode**.
+- **Global Comfort, Themes & Reading Stats**
+  - **6 App Themes**: *Green*, *Purple*, *OLED Black*, *Dark*, *Ocean Dark*, and *Light*.
+  - Global toggles for **hardware volume-key page turning**, **subtle always-on mini-HUD** (page, clock, battery), and **chapter-swipe haptics**.
+  - Unified **Reading Statistics & History** across Books and Manga (total time, 7-day chart, streaks, recent sessions), smooth animated screen transitions, and Android 14+ **Predictive Back** support.
 
 ## Build and install
 
@@ -13,32 +35,19 @@ Open this folder in Android Studio with **JDK 17**, **Android SDK 36**, and **Bu
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The debug APK is also uploaded by the repository's **Android** GitHub Actions workflow. Release builds use R8 and resource shrinking; configure your own signing key in Android Studio when generating a signed release APK.
+Release builds use R8 minification and resource shrinking; provide signing credentials via `signing.properties` or `DANDELION_*` environment variables when building a signed release APK (`./gradlew assembleRelease`).
 
-Use the same signing key for updates to retain local data. Android Studio's locally generated debug key can differ from the supplied APK's key.
+Use the same signing key for updates to retain local data.
 
 ## Connect
 
-Enter your Calibre-Web address, username, and password. Both a server base address and its OPDS address work, including custom ports, reverse-proxy prefixes, and Tailscale names. Use HTTPS where possible. A plain HTTP address requires the **Trust this HTTP server** checkbox before any credentials are sent. If using Tailscale, connect your phone to your tailnet first.
+- **Calibre-Web**: Enter one or more server routes (base URL or OPDS URL, including custom ports, reverse-proxy prefixes, or Tailscale names) and credentials. Plain HTTP requires explicit per-route approval before credentials are sent.
+- **Shelfmark**: Connect with your Shelfmark server URL and API key to browse metadata, pick releases, and track ingest into Calibre-Web-Automated.
+- **Suwayomi-Server**: Connect via GraphQL (`/api/graphql`) with None, Basic, or Bearer auth and optional backup routes.
+- **Local PDFs**: Open any PDF directly from Android's document picker or share sheet.
 
-Calibre-Web must expose OPDS and allow your account to download books. The app follows the server's advertised catalog, pagination, cover, search, and acquisition links. It never edits the remote library, requests conversion, or downloads another format in place of a PDF.
+## Security & Architecture
 
-## Read
+See [architecture and design](docs/architecture.md) and [testing](docs/testing.md) for rendering design, security boundaries, test commands, and verification notes. Original editable logo variants live in [branding](branding); [tools/generate_branding.py](tools/generate_branding.py) reproduces their VectorDrawable and adaptive/themed icon assets.
 
-- **Library** shows the collection; **Reading** shows unfinished books by last read; **Downloaded** shows local PDFs.
-- Search titles, authors, tags, series, and descriptions. Filter by author or tag. Cached search works offline.
-- Tap a book to open it. Its PDF downloads and validates first, then remains available offline. Long-press a book for details, download management, restart, or mark unread.
-- In the reader, swipe vertically in **Continuous** mode or horizontally in **Book-style** mode. Pinch to zoom and pan; double-tap also toggles zoom. Zoomed book pages pan without turning.
-- Tap once for controls, mode selection, a page slider, and a page-number jump. Position saves automatically, including when backgrounding or leaving. Removing a local PDF preserves progress.
-
-Settings contain the default reading mode, keep-screen-awake preference, connection, refresh, and downloads. All application surfaces stay dark.
-
-## Implementation and verification
-
-See [architecture and research](docs/architecture.md) and [testing](docs/testing.md) for the rendering design, security boundary, test commands, and verification results. Original editable logo variants are in [branding](branding); [the generator](tools/generate_branding.py) reproduces their Android VectorDrawable and adaptive/themed icon resources.
-
-[Emulator screenshots](docs/screenshots/) use original local test-fixture books.
-
-Credentials use Android Keystore AES-GCM encryption. Metadata, covers, downloads, and progress stay in app-private storage. No analytics, account service, extra backend, storage permission, or permanent background connection. Sustained downloads use Android's foreground-work notification; short downloads stay in the app. Uninstalling the app removes its local data.
-
-Password-protected PDFs require an unprotected PDF copy in your library. Reading progress is local to this device. Files interrupted before validation are safely discarded and retried from the beginning.
+Credentials are encrypted via Android Keystore AES-GCM and strictly origin-isolated per service. Metadata, covers, downloads, and reading history stay in app-private storage with `allowBackup="false"`, zero analytics, and no extra backend. Password-protected PDFs require an unprotected copy.

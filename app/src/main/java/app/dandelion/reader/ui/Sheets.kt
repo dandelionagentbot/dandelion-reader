@@ -136,7 +136,16 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
                         color = Ink.Muted,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (item.book.series.isNotBlank()) Text(item.book.series, Modifier.padding(top = 8.dp), color = Ink.Warm, style = MaterialTheme.typography.bodySmall)
+                    if (item.book.series.isNotBlank()) {
+                        Text(
+                            item.book.series,
+                            Modifier
+                                .padding(top = 8.dp)
+                                .clickable { vm.setSeriesFilter(item.book.series); dismiss() },
+                            color = Ink.Warm,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
             }
             item.progress?.takeIf { it.started }?.let { progress ->
@@ -210,17 +219,25 @@ fun SettingsSheet(
             Spacer(Modifier.height(10.dp))
             PageThemePicker(preferences.pageTheme, vm::pageTheme)
 
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp).toggleable(value = preferences.keepAwake, role = Role.Switch, onValueChange = vm::keepAwake).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Keep screen awake", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Switch(preferences.keepAwake, onCheckedChange = null)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp).toggleable(value = preferences.cropMargins, role = Role.Switch, onValueChange = vm::cropMargins).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Crop white margins", style = MaterialTheme.typography.bodyMedium)
-                    Text("Trim empty page borders while reading", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(preferences.cropMargins, onCheckedChange = null)
+            Slider(
+                value = preferences.pdfDimming,
+                onValueChange = vm::pdfDimming,
+                valueRange = 0f..0.75f,
+            )
+
+            Spacer(Modifier.height(4.dp))
+            ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", preferences.pdfTapZones, vm::pdfTapZones)
+            ReaderSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", preferences.cropMargins, vm::cropMargins)
+            ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", preferences.pdfDoublePageLandscape, vm::pdfDoublePageLandscape)
+            if (preferences.mode == ReadingMode.DOUBLE_PAGE) {
+                ReaderSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", preferences.pdfDoublePageRtl, vm::pdfDoublePageRtl)
             }
+            ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", preferences.keepAwake, vm::keepAwake)
 
             if (stats.total > 0 || history.totalDurationMs > 0L) {
                 Spacer(Modifier.height(16.dp))
@@ -315,11 +332,15 @@ fun SettingsSheet(
                 ActionRow("Edit Shelfmark", Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
             }
 
-            GlobalSettingsSection(preferences.appTheme, vm::appTheme)
+            GlobalSettingsSection(
+                prefs = preferences,
+                onSelectTheme = vm::appTheme,
+                onVolumeKeyNav = vm::volumeKeyNavigation,
+                onReaderMiniHud = vm::readerMiniHud,
+                onHapticChapterSwipe = vm::hapticChapterSwipe,
+            )
 
-            SectionLabel("About")
-            Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
-            Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            AboutSettingsSection()
         }
     }
 
@@ -390,11 +411,43 @@ fun PageThemeSwatch(theme: PageTheme, active: Boolean) {
 }
 
 @Composable
-fun GlobalSettingsSection(selectedTheme: AppTheme, onSelectTheme: (AppTheme) -> Unit) {
+fun GlobalSettingsSection(
+    prefs: AppPreferences,
+    onSelectTheme: (AppTheme) -> Unit,
+    onVolumeKeyNav: (Boolean) -> Unit,
+    onReaderMiniHud: (Boolean) -> Unit,
+    onHapticChapterSwipe: (Boolean) -> Unit,
+) {
     SectionLabel("Global settings")
     Text("App theme", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(10.dp))
-    AppThemePicker(selectedTheme, onSelectTheme)
+    AppThemePicker(prefs.appTheme, onSelectTheme)
+    Spacer(Modifier.height(12.dp))
+    ReaderSettingsSwitchRow(
+        title = "Volume-key page turning",
+        subtitle = "Turn pages or scroll with hardware volume buttons",
+        checked = prefs.volumeKeyNavigation,
+        onCheckedChange = onVolumeKeyNav,
+    )
+    ReaderSettingsSwitchRow(
+        title = "Always-on mini-HUD",
+        subtitle = "Show subtle page, clock, and battery strip while reading",
+        checked = prefs.readerMiniHud,
+        onCheckedChange = onReaderMiniHud,
+    )
+    ReaderSettingsSwitchRow(
+        title = "Haptic feedback on chapter swipe",
+        subtitle = "Subtle vibration when swiping a chapter to mark read",
+        checked = prefs.hapticChapterSwipe,
+        onCheckedChange = onHapticChapterSwipe,
+    )
+}
+
+@Composable
+fun AboutSettingsSection() {
+    SectionLabel("About")
+    Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
+    Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -719,61 +772,175 @@ fun statusFilterLabel(value: String): String = when (value) {
 }
 
 @Composable
-fun FilterSheet(books: List<LibraryBook>, kind: String, selected: String, onSelect: (String, String) -> Unit, dismiss: () -> Unit) {
-    var category by rememberSaveable { mutableStateOf(kind.ifBlank { "author" }) }
+fun FilterSheet(
+    vm: LibraryViewModel,
+    ui: LibraryUi,
+    dismiss: () -> Unit,
+) {
+    var facet by rememberSaveable { mutableStateOf("author") }
     val queryState = rememberTextFieldState()
-    val query = queryState.text.toString()
-    val values = remember(books, category, query) {
-        if (category == "status") emptyList()
-        else {
-            val needle = normalizeSearch(query)
-            books.flatMap { if (category == "author") it.book.authors else it.book.tags }.distinct()
-                .filter { normalizeSearch(it).contains(needle) }.sortedBy(::normalizeSearch)
+    val searchText = queryState.text.toString()
+    val books = ui.allBooks
+    val currentQuery = ui.query
+
+    val facetEntries = remember(books, facet, searchText) {
+        val needle = normalizeSearch(searchText)
+        val counts = LinkedHashMap<String, Int>()
+        for (item in books) {
+            when (facet) {
+                "author" -> item.book.authors.filter { it.isNotBlank() }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+                "tag" -> item.book.tags.filter { it.isNotBlank() }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+                "series" -> item.book.series.takeIf { it.isNotBlank() }?.let { counts[it] = (counts[it] ?: 0) + 1 }
+            }
         }
+        counts.entries
+            .filter { normalizeSearch(it.key).contains(needle) }
+            .sortedBy { normalizeSearch(it.key) }
+            .map { it.key to it.value }
     }
-    val statusCounts = remember(books) {
-        Triple(
-            books.count { it.progress?.let { p -> p.started && !p.finished } == true },
-            books.count { it.progress?.finished == true },
-            books.count { it.progress == null || !it.progress.started },
-        )
-    }
+
     ReaderSheet(dismiss) {
-        Column(Modifier.padding(horizontal = 24.dp)) {
-            Text("Browse your library", style = MaterialTheme.typography.headlineMedium)
-            Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(category == "author", { category = "author"; queryState.clearText() }, label = { Text("Authors") })
-                FilterChip(category == "tag", { category = "tag"; queryState.clearText() }, label = { Text("Tags") })
-                FilterChip(category == "status", { category = "status"; queryState.clearText() }, label = { Text("Status") })
-            }
-            if (category != "status") {
-                SearchField(queryState, if (category == "author") "Find an author" else "Find a tag")
-            }
-            LazyColumn(Modifier.heightIn(max = 380.dp).padding(top = 12.dp)) {
-                item(key = "all", contentType = "choice") { ActionRow("All books", Symbols.All) { onSelect("", ""); dismiss() } }
-                if (category == "status") {
-                    val statuses = listOf(
-                        Triple("reading", "Reading", statusCounts.first),
-                        Triple("finished", "Finished", statusCounts.second),
-                        Triple("unread", "Unread", statusCounts.third),
+        Text("Display, sort & filter", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            Text("Layout", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
+                    FilterChip(
+                        selected = ui.gridColumns == cols,
+                        onClick = { vm.setBookGridColumns(cols) },
+                        label = { Text(label) },
                     )
-                    items(statuses, key = { "status:${it.first}" }, contentType = { "choice" }) { (key, label, count) ->
-                        Row(Modifier.fillMaxWidth().clickable { onSelect("status", key); dismiss() }.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Text(count.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 10.dp))
-                            if (kind == "status" && key == selected) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                }
+            }
+
+            ReaderSettingsSwitchRow(
+                title = "Group by series",
+                subtitle = "Organize library books under series headers",
+                checked = currentQuery.groupBySeries,
+                onCheckedChange = vm::setBookGroupBySeries,
+            )
+
+            Text("Sort by", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+            BookSort.entries.forEach { sort ->
+                val active = currentQuery.sort == sort
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (active) vm.setBookSort(sort, !currentQuery.ascending)
+                            else {
+                                val defaultAsc = sort != BookSort.LAST_READ && sort != BookSort.RECENTLY_ADDED
+                                vm.setBookSort(sort, defaultAsc)
+                            }
                         }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(sort.label, Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    if (active) {
+                        Text(if (currentQuery.ascending) "Asc" else "Desc", color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 6.dp))
+                        Icon(if (currentQuery.ascending) Symbols.Up else Symbols.Down, null, Modifier.size(16.dp), tint = Ink.Accent)
                     }
-                } else {
-                    items(values, key = { "$category:$it" }, contentType = { "choice" }) { value ->
-                        Row(Modifier.fillMaxWidth().clickable { onSelect(category, value); dismiss() }.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            if (category == kind && value == selected) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                }
+            }
+
+            Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BookStatusFilter.entries.filter { it != BookStatusFilter.ALL }.forEach { status ->
+                    FilterChip(
+                        selected = currentQuery.effectiveStatus == status,
+                        onClick = { vm.setStatusFilter(if (currentQuery.effectiveStatus == status) BookStatusFilter.ALL else status) },
+                        label = { Text(status.label) },
+                    )
+                }
+                FilterChip(
+                    selected = currentQuery.downloadedOnly,
+                    onClick = { vm.setDownloadedOnly(!currentQuery.downloadedOnly) },
+                    label = { Text("Downloaded only") },
+                )
+            }
+
+            Text("By facet", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = facet == "author",
+                    onClick = { facet = "author"; queryState.clearText() },
+                    label = { Text(if (currentQuery.effectiveAuthor.isNotBlank()) "Authors •" else "Authors") },
+                )
+                FilterChip(
+                    selected = facet == "series",
+                    onClick = { facet = "series"; queryState.clearText() },
+                    label = { Text(if (currentQuery.effectiveSeries.isNotBlank()) "Series •" else "Series") },
+                )
+                FilterChip(
+                    selected = facet == "tag",
+                    onClick = { facet = "tag"; queryState.clearText() },
+                    label = { Text(if (currentQuery.effectiveTag.isNotBlank()) "Tags •" else "Tags") },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SearchField(
+                state = queryState,
+                placeholder = when (facet) {
+                    "author" -> "Find an author"
+                    "series" -> "Find a series"
+                    else -> "Find a tag"
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            val selectedFacetValue = when (facet) {
+                "author" -> currentQuery.effectiveAuthor
+                "series" -> currentQuery.effectiveSeries
+                else -> currentQuery.effectiveTag
+            }
+            if (facetEntries.isEmpty()) {
+                Text(
+                    when (facet) {
+                        "author" -> "No matching authors"
+                        "series" -> "No series found in this library"
+                        else -> "No matching tags"
+                    },
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                Surface(
+                    color = Ink.Raised.copy(alpha = .4f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .5f)),
+                ) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+                        items(facetEntries, key = { "$facet:${it.first}" }) { (value, count) ->
+                            val isSelected = selectedFacetValue.equals(value, ignoreCase = true)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = if (isSelected) "" else value
+                                        when (facet) {
+                                            "author" -> vm.setAuthorFilter(next)
+                                            "series" -> vm.setSeriesFilter(next)
+                                            else -> vm.setTagFilter(next)
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(value, Modifier.weight(1f), color = if (isSelected) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(count.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 8.dp))
+                                if (isSelected) Icon(Symbols.Check, "Selected", Modifier.size(17.dp), tint = Ink.Accent)
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+
+            if (currentQuery.hasActiveFilters) {
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = Ink.Line)
+                TextButton(vm::clearFilters) { Text("Reset all filters", color = Ink.Error) }
+            }
         }
     }
 }
@@ -821,7 +988,7 @@ fun ActionRow(label: String, icon: androidx.compose.ui.graphics.vector.ImageVect
     }
 }
 
-@Composable private fun SectionLabel(text: String, topPadding: androidx.compose.ui.unit.Dp = 28.dp) {
+@Composable internal fun SectionLabel(text: String, topPadding: androidx.compose.ui.unit.Dp = 28.dp) {
     Text(text, Modifier.padding(top = topPadding, bottom = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
 }
 fun formatBytes(bytes: Long): String = when {

@@ -27,6 +27,7 @@ import app.dandelion.reader.network.SuwayomiConnection
 fun SuwayomiConnectionScreen(
     existing: SuwayomiConnection?,
     canGoBack: Boolean,
+    isAdding: Boolean = false,
     busy: Boolean,
     error: String?,
     onBack: () -> Unit,
@@ -205,15 +206,15 @@ fun SuwayomiConnectionScreen(
                 enabled = !busy && hasValidRoute,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
             ) {
                 if (busy) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.Background)
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
                 } else {
                     Text(
                         when {
                             existing != null -> "Save Suwayomi server"
-                            canGoBack -> "Add Suwayomi server"
+                            isAdding -> "Add Suwayomi server"
                             else -> "Connect Suwayomi"
                         },
                     )
