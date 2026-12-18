@@ -152,6 +152,7 @@ object Ink {
     val Text: Color @Composable @ReadOnlyComposable get() = LocalAppPalette.current.text
     val Muted: Color @Composable @ReadOnlyComposable get() = LocalAppPalette.current.muted
     val Accent: Color @Composable @ReadOnlyComposable get() = LocalAppPalette.current.accent
+    val OnAccent: Color @Composable @ReadOnlyComposable get() = LocalAppPalette.current.onAccent
     val Warm: Color @Composable @ReadOnlyComposable get() = LocalAppPalette.current.warm
     val Error: Color @Composable @ReadOnlyComposable get() = LocalAppPalette.current.error
 }

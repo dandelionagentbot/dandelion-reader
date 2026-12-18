@@ -304,7 +304,7 @@ fun MangaDownloadSheet(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Ink.Accent,
-                    contentColor = Ink.Background,
+                    contentColor = Ink.OnAccent,
                     disabledContainerColor = Ink.Raised,
                     disabledContentColor = Ink.Muted,
                 ),
@@ -463,8 +463,7 @@ fun MangaMigrateScreen(
     val queryState = key(state.sourceSeries.id) { rememberTextFieldState(initialText = state.query) }
     val focusManager = LocalFocusManager.current
 
-    BackHandler(onBack = onBack)
-
+    PredictiveBackContainer(onBack = onBack) {
     Surface(Modifier.fillMaxSize(), color = Ink.Background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
@@ -590,6 +589,7 @@ fun MangaMigrateScreen(
                 }
             }
         }
+    }
     }
 
     val target = state.selectedTarget
@@ -744,11 +744,11 @@ private fun MangaMigrateConfirmSheet(
                     },
                     enabled = !state.migrating,
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     modifier = Modifier.weight(1.3f).heightIn(min = 48.dp),
                 ) {
                     if (state.migrating) {
-                        CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Background, strokeWidth = 2.dp)
+                        CircularProgressIndicator(Modifier.size(18.dp), color = Ink.OnAccent, strokeWidth = 2.dp)
                     } else {
                         Icon(Symbols.Migrate, null, Modifier.size(17.dp))
                         Spacer(Modifier.width(7.dp))

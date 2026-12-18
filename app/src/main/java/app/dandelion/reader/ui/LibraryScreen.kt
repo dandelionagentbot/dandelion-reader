@@ -5,7 +5,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -63,7 +66,6 @@ fun LibraryScreen(
     val destination by vm.destination.collectAsStateWithLifecycle()
     val shelfmarkStatus by shelfmarkVm.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val topProtection = Ink.Background.copy(alpha = .96f)
@@ -149,6 +151,11 @@ fun LibraryScreen(
                         vm = shelfmarkVm,
                         isActivePage = activeTab == Destination.BROWSE,
                         insets = insets,
+                        libraryBooks = ui.allBooks,
+                        onOpenLibraryBook = { book ->
+                            if (book.book.pdfUrl != null || book.download?.state == DownloadEntity.READY) vm.open(book)
+                            else onDetails(book.book.id)
+                        },
                         onSettings = onSettings,
                         onConnectShelfmark = onConnectShelfmark,
                         onSwitchMode = onSwitchMode,
@@ -156,7 +163,159 @@ fun LibraryScreen(
                 } else {
                     val pullState = rememberPullToRefreshState()
                     val pageBooks = ui.booksFor(pageDestination)
+                    val gridColumns = ui.gridColumns
+                    val isListLayout = gridColumns == 0
                     val gridState = rememberSaveable(pageDestination, saver = LazyGridState.Saver) { LazyGridState() }
+                    val listState = rememberSaveable(pageDestination, saver = LazyListState.Saver) { LazyListState() }
+                    val showSeriesGroups = ui.query.groupBySeries &&
+                        pageDestination != Destination.READING &&
+                        ui.query.text.isBlank() &&
+                        ui.query.effectiveSeries.isBlank() &&
+                        pageBooks.any { it.book.series.isNotBlank() }
+                    val groupedBooks = remember(pageBooks, showSeriesGroups) {
+                        if (!showSeriesGroups) emptyList()
+                        else {
+                            val withSeries = pageBooks.filter { it.book.series.isNotBlank() }
+                                .groupBy { it.book.series.trim() }
+                                .entries
+                                .sortedBy { normalizeSearch(it.key) }
+                                .map { it.key to it.value }
+                            val standalone = pageBooks.filter { it.book.series.isBlank() }
+                            if (standalone.isNotEmpty()) withSeries + ("Standalone" to standalone) else withSeries
+                        }
+                    }
+
+                    val headerContent: @Composable () -> Unit = {
+                        Column(Modifier.fillMaxWidth()) {
+                            AppScreenHeader(
+                                title = pageDestination.label,
+                                activeMode = AppMode.BOOKS,
+                                onSwitchMode = onSwitchMode,
+                                leadingActions = if (connection == null) {
+                                    {
+                                        IconButton(onOpenLocalPdf, enabled = !importingLocal) {
+                                            if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                            else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                                        }
+                                    }
+                                } else null,
+                                trailingActions = {
+                                    IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
+                                },
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            SearchField(
+                                state = vm.searchState,
+                                placeholder = "Search your library",
+                                onFilters = onFilters,
+                                filterActive = ui.query.hasActiveFilters || ui.query.groupBySeries,
+                            )
+
+                            if (ui.query.hasActiveFilters || !ui.online || status.error != null || (status.active && ui.allBooks.isEmpty())) {
+                                Spacer(Modifier.height(12.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (ui.query.hasActiveFilters) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (ui.query.effectiveStatus != BookStatusFilter.ALL) {
+                                                InputChip(
+                                                    selected = true,
+                                                    onClick = { vm.setStatusFilter(BookStatusFilter.ALL) },
+                                                    label = { Text(ui.query.effectiveStatus.label) },
+                                                    trailingIcon = { Icon(Symbols.Close, "Clear status filter", Modifier.size(14.dp)) },
+                                                )
+                                            }
+                                            if (ui.query.downloadedOnly) {
+                                                InputChip(
+                                                    selected = true,
+                                                    onClick = { vm.setDownloadedOnly(false) },
+                                                    label = { Text("Downloaded") },
+                                                    trailingIcon = { Icon(Symbols.Close, "Clear downloaded filter", Modifier.size(14.dp)) },
+                                                )
+                                            }
+                                            if (ui.query.effectiveAuthor.isNotBlank()) {
+                                                InputChip(
+                                                    selected = true,
+                                                    onClick = { vm.setAuthorFilter("") },
+                                                    label = { Text(ui.query.effectiveAuthor) },
+                                                    trailingIcon = { Icon(Symbols.Close, "Clear author filter", Modifier.size(14.dp)) },
+                                                )
+                                            }
+                                            if (ui.query.effectiveSeries.isNotBlank()) {
+                                                InputChip(
+                                                    selected = true,
+                                                    onClick = { vm.setSeriesFilter("") },
+                                                    label = { Text("Series: ${ui.query.effectiveSeries}") },
+                                                    trailingIcon = { Icon(Symbols.Close, "Clear series filter", Modifier.size(14.dp)) },
+                                                )
+                                            }
+                                            if (ui.query.effectiveTag.isNotBlank()) {
+                                                InputChip(
+                                                    selected = true,
+                                                    onClick = { vm.setTagFilter("") },
+                                                    label = { Text(ui.query.effectiveTag) },
+                                                    trailingIcon = { Icon(Symbols.Close, "Clear tag filter", Modifier.size(14.dp)) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (!ui.online) StatusLine(Symbols.CloudOff, "Offline · saved library")
+                                    else if (status.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(status.error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                        TextButton(if (status.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refresh) { Text(if (status.needsAuthentication) "Sign in" else "Retry") }
+                                    } else if (status.active && ui.allBooks.isEmpty()) StatusLine(Symbols.Refresh, "Finding your books…")
+                                }
+                            }
+
+                            if (pageDestination == Destination.LIBRARY && ui.query.text.isBlank() && !ui.query.hasActiveFilters && continueReading != null) {
+                                Spacer(Modifier.height(16.dp))
+                                ContinueReading(continueReading, context, {
+                                    if (continueReading.book.pdfUrl != null || continueReading.download?.state == DownloadEntity.READY) vm.open(continueReading)
+                                    else onDetails(continueReading.book.id)
+                                }, { onDetails(continueReading.book.id) })
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(when {
+                                    ui.query.text.isNotEmpty() -> "Search results"
+                                    pageDestination == Destination.LIBRARY -> if (showSeriesGroups) "By series" else "All books"
+                                    pageDestination == Destination.READING -> "In progress"
+                                    else -> "On this device"
+                                }, style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                                Text("${pageBooks.size} · ${ui.query.sort.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+
+                    val emptyContent: @Composable () -> Unit = {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(when {
+                                ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> "No books found"
+                                status.active -> "Your library is on its way"
+                                pageDestination == Destination.READING -> "A fresh page awaits"
+                                pageDestination == Destination.DOWNLOADED -> "Ready when you are"
+                                else -> "Your shelves are quiet"
+                            }, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                            Spacer(Modifier.height(10.dp))
+                            Text(when {
+                                ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> "Try clearing a filter or searching another title."
+                                pageDestination == Destination.READING -> "Books you start will appear here."
+                                pageDestination == Destination.DOWNLOADED -> "Open a PDF to keep it for offline reading."
+                                status.active -> "You can browse as books arrive."
+                                else -> "Refresh to look for books."
+                            }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                            if (ui.query.hasActiveFilters) {
+                                Spacer(Modifier.height(14.dp))
+                                TextButton(vm::clearFilters) { Text("Clear filters") }
+                            }
+                        }
+                    }
+
+                    val openBook: (LibraryBook) -> Unit = { item ->
+                        if (item.book.pdfUrl != null || item.download?.state == DownloadEntity.READY) vm.open(item)
+                        else onDetails(item.book.id)
+                    }
+
                     PullToRefreshBox(
                         isRefreshing = status.active,
                         onRefresh = vm.repository::refresh,
@@ -172,96 +331,101 @@ fun LibraryScreen(
                             )
                         },
                     ) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive((108 * density.fontScale.coerceIn(1f, 1.65f)).dp),
-                            state = gridState,
-                            modifier = Modifier.fillMaxSize().imePadding(),
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = insets.calculateTopPadding() + 14.dp, bottom = insets.calculateBottomPadding() + 24.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
-                        ) {
-                            item(key = "heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
-                                Column(Modifier.fillMaxWidth()) {
-                                    AppScreenHeader(
-                                        title = pageDestination.label,
-                                        activeMode = AppMode.BOOKS,
-                                        onSwitchMode = onSwitchMode,
-                                        leadingActions = if (connection == null) {
-                                            {
-                                                IconButton(onOpenLocalPdf, enabled = !importingLocal) {
-                                                    if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                                    else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
-                                                }
+                        Box(Modifier.fillMaxSize()) {
+                            if (isListLayout) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize().imePadding(),
+                                    contentPadding = PaddingValues(
+                                        start = 20.dp,
+                                        end = 20.dp,
+                                        top = insets.calculateTopPadding() + 14.dp,
+                                        bottom = insets.calculateBottomPadding() + 24.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    item(key = "header", contentType = "header") { headerContent() }
+                                    if (pageBooks.isEmpty()) {
+                                        item(key = "empty", contentType = "empty") { emptyContent() }
+                                    } else if (showSeriesGroups) {
+                                        groupedBooks.forEach { (seriesName, booksInSeries) ->
+                                            item(key = "series:$seriesName", contentType = "series_header") {
+                                                SeriesSectionHeader(
+                                                    title = seriesName,
+                                                    count = booksInSeries.size,
+                                                    onClick = if (seriesName != "Standalone") { { vm.setSeriesFilter(seriesName) } } else null,
+                                                )
                                             }
-                                        } else null,
-                                        trailingActions = {
-                                            IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
-                                        },
-                                    )
-                                    Spacer(Modifier.height(16.dp))
-                                    SearchField(vm.searchState, "Search your library", onFilters = onFilters, filterActive = ui.query.filter.isNotEmpty())
-                                }
-                            }
-                            if (ui.query.filter.isNotBlank() || !ui.online || status.error != null || status.active && ui.allBooks.isEmpty()) {
-                                item(key = "status", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        if (ui.query.filter.isNotBlank()) {
-                                            val filterLabel = if (ui.query.filterKind == "status") statusFilterLabel(ui.query.filter) else ui.query.filter
-                                            InputChip(selected = true, onClick = { vm.filter() }, label = { Text(filterLabel) }, trailingIcon = { Icon(Symbols.Close, "Clear filter", Modifier.size(16.dp)) })
+                                            items(booksInSeries, key = { it.book.id }, contentType = { "book_row" }) { item ->
+                                                BookListRow(item, context, onClick = { openBook(item) }, onLongClick = { onDetails(item.book.id) })
+                                            }
                                         }
-                                        if (!ui.online) StatusLine(Symbols.CloudOff, "Offline · saved library")
-                                        else if (status.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(status.error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                                            TextButton(if (status.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refresh) { Text(if (status.needsAuthentication) "Sign in" else "Retry") }
-                                        } else if (status.active && ui.allBooks.isEmpty()) StatusLine(Symbols.Refresh, "Finding your books…")
+                                    } else {
+                                        items(pageBooks, key = { it.book.id }, contentType = { "book_row" }) { item ->
+                                            BookListRow(item, context, onClick = { openBook(item) }, onLongClick = { onDetails(item.book.id) })
+                                        }
                                     }
                                 }
-                            }
-                            if (pageDestination == Destination.LIBRARY && ui.query.text.isBlank() && ui.query.filter.isBlank() && continueReading != null) {
-                                item(key = "continue", span = { GridItemSpan(maxLineSpan) }, contentType = "continue") {
-                                    ContinueReading(continueReading, context, {
-                                        if (continueReading.book.pdfUrl != null || continueReading.download?.state == DownloadEntity.READY) vm.open(continueReading)
-                                        else onDetails(continueReading.book.id)
-                                    }, { onDetails(continueReading.book.id) })
-                                }
-                            }
-                            item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(when {
-                                        ui.query.text.isNotEmpty() -> "Search results"
-                                        pageDestination == Destination.LIBRARY -> "All books"
-                                        pageDestination == Destination.READING -> "In progress"
-                                        else -> "On this device"
-                                    }, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
-                                    Spacer(Modifier.weight(1f))
-                                    Text(pageBooks.size.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                            if (pageBooks.isEmpty()) {
-                                item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
-                                    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(when {
-                                            ui.query.text.isNotBlank() || ui.query.filter.isNotBlank() -> "No books found"
-                                            status.active -> "Your library is on its way"
-                                            pageDestination == Destination.READING -> "A fresh page awaits"
-                                            pageDestination == Destination.DOWNLOADED -> "Ready when you are"
-                                            else -> "Your shelves are quiet"
-                                        }, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                                        Spacer(Modifier.height(10.dp))
-                                        Text(when {
-                                            ui.query.text.isNotBlank() || ui.query.filter.isNotBlank() -> "Try a title, author, or tag."
-                                            pageDestination == Destination.READING -> "Books you start will appear here."
-                                            pageDestination == Destination.DOWNLOADED -> "Open a PDF to keep it for offline reading."
-                                            status.active -> "You can browse as books arrive."
-                                            else -> "Refresh to look for books."
-                                        }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                                LazyListFastScrollbar(
+                                    state = listState,
+                                    itemCount = pageBooks.size,
+                                    headerCount = 1,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
+                                    labelForItem = { idx ->
+                                        val b = pageBooks.getOrNull(idx)?.book ?: return@LazyListFastScrollbar ""
+                                        fastScrollLabelForBook(b, ui.query.sort)
+                                    },
+                                )
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
+                                    state = gridState,
+                                    modifier = Modifier.fillMaxSize().imePadding(),
+                                    contentPadding = PaddingValues(
+                                        start = 20.dp,
+                                        end = 20.dp,
+                                        top = insets.calculateTopPadding() + 14.dp,
+                                        bottom = insets.calculateBottomPadding() + 24.dp,
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy(if (gridColumns >= 4) 10.dp else 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                                ) {
+                                    item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") { headerContent() }
+                                    if (pageBooks.isEmpty()) {
+                                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") { emptyContent() }
+                                    } else if (showSeriesGroups) {
+                                        groupedBooks.forEach { (seriesName, booksInSeries) ->
+                                            item(key = "series:$seriesName", span = { GridItemSpan(maxLineSpan) }, contentType = "series_header") {
+                                                SeriesSectionHeader(
+                                                    title = seriesName,
+                                                    count = booksInSeries.size,
+                                                    onClick = if (seriesName != "Standalone") { { vm.setSeriesFilter(seriesName) } } else null,
+                                                )
+                                            }
+                                            items(booksInSeries, key = { it.book.id }, contentType = { "book" }) { item ->
+                                                BookTile(item, context, dense = gridColumns >= 4, onClick = { openBook(item) }, onLongClick = { onDetails(item.book.id) })
+                                            }
+                                        }
+                                    } else {
+                                        items(pageBooks, key = { it.book.id }, contentType = { "book" }) { item ->
+                                            BookTile(item, context, dense = gridColumns >= 4, onClick = { openBook(item) }, onLongClick = { onDetails(item.book.id) })
+                                        }
                                     }
                                 }
-                            }
-                            items(pageBooks, key = { it.book.id }, contentType = { "book" }) { item ->
-                                BookTile(item, context, onClick = {
-                                    if (item.book.pdfUrl != null || item.download?.state == DownloadEntity.READY) vm.open(item) else onDetails(item.book.id)
-                                }, onLongClick = { onDetails(item.book.id) })
+                                LazyGridFastScrollbar(
+                                    state = gridState,
+                                    itemCount = pageBooks.size,
+                                    headerCount = 1,
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
+                                    labelForItem = { idx ->
+                                        val b = pageBooks.getOrNull(idx)?.book ?: return@LazyGridFastScrollbar ""
+                                        fastScrollLabelForBook(b, ui.query.sort)
+                                    },
+                                )
                             }
                         }
                     }
@@ -346,9 +510,90 @@ private fun StatusLine(icon: androidx.compose.ui.graphics.vector.ImageVector, te
     Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(15.dp), tint = Ink.Muted); Spacer(Modifier.width(8.dp)); Text(text, color = Ink.Muted, style = MaterialTheme.typography.bodySmall) }
 }
 
+@Composable
+private fun SeriesSectionHeader(title: String, count: Int, onClick: (() -> Unit)? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (onClick != null) Ink.Warm else Ink.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = Ink.Muted,
+        )
+    }
+}
+
+private fun fastScrollLabelForBook(book: BookEntity, sort: BookSort): String = when (sort) {
+    BookSort.AUTHOR -> book.author.trim().take(1).uppercase().ifBlank { "#" }
+    BookSort.SERIES -> book.series.trim().ifBlank { "Standalone" }
+    else -> book.title.trim().take(1).uppercase().ifBlank { "#" }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BookTile(item: LibraryBook, context: android.content.Context, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun BookListRow(
+    item: LibraryBook,
+    context: android.content.Context,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val progress = item.progress
+    val downloaded = item.download?.state == DownloadEntity.READY
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Ink.Surface.copy(alpha = .65f))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Book details")
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BookCover(item.book, context, Modifier.width(44.dp).height(64.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(item.book.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val meta = buildList {
+                if (item.book.author.isNotBlank()) add(item.book.author) else if (item.book.isLocal) add("Local PDF")
+                if (item.book.series.isNotBlank()) add(item.book.series)
+            }.joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (item.book.pdfUrl == null && !downloaded) {
+                    Text("PDF unavailable", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                } else if (progress?.started == true) {
+                    Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                }
+                if (downloaded) {
+                    Text("Offline", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Muted)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BookTile(
+    item: LibraryBook,
+    context: android.content.Context,
+    dense: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     val progress = item.progress
     val downloaded = item.download?.state == DownloadEntity.READY
     val label = buildString {
@@ -361,8 +606,8 @@ private fun BookTile(item: LibraryBook, context: android.content.Context, onClic
         .semantics(mergeDescendants = true) { contentDescription = label }) {
         Box {
             BookCover(item.book, context, Modifier.fillMaxWidth().aspectRatio(2f / 3))
-            if (downloaded) Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp), color = Ink.Background.copy(alpha = .88f), shape = RoundedCornerShape(50)) {
-                Box(contentAlignment = Alignment.Center) { Icon(Symbols.Downloaded, null, Modifier.size(14.dp), tint = Ink.Accent) }
+            if (downloaded) Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(if (dense) 20.dp else 24.dp), color = Ink.Background.copy(alpha = .88f), shape = RoundedCornerShape(50)) {
+                Box(contentAlignment = Alignment.Center) { Icon(Symbols.Downloaded, null, Modifier.size(if (dense) 12.dp else 14.dp), tint = Ink.Accent) }
             }
             if (progress?.started == true) LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Background.copy(alpha = .4f), drawStopIndicator = {})
             if (item.download?.active == true) {
@@ -374,11 +619,13 @@ private fun BookTile(item: LibraryBook, context: android.content.Context, onClic
                 }
             }
         }
-        Spacer(Modifier.height(9.dp))
-        Text(item.book.title, color = Ink.Text, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (item.book.author.isNotEmpty()) Text(item.book.author, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        else if (item.book.isLocal) Text("Local PDF", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (item.book.pdfUrl == null && !downloaded) Text("PDF unavailable", Modifier.padding(top = 4.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
+        Spacer(Modifier.height(if (dense) 7.dp else 9.dp))
+        Text(item.book.title, color = Ink.Text, fontSize = if (dense) 11.5.sp else 13.sp, lineHeight = if (dense) 15.sp else 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (!dense) {
+            if (item.book.author.isNotEmpty()) Text(item.book.author, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else if (item.book.isLocal) Text("Local PDF", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (item.book.pdfUrl == null && !downloaded) Text("PDF unavailable", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
         else if (progress?.started == true) Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
@@ -395,7 +642,7 @@ fun BookCover(book: BookEntity, context: android.content.Context, modifier: Modi
             Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(52.dp))
             if (book.coverPath == null) Text(book.title, color = Ink.Text.copy(alpha = .8f), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        AsyncImage(request, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+        AsyncImage(request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
             onSuccess = { loaded = true }, onError = { loaded = false }, onLoading = { loaded = false })
     }
 }

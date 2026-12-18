@@ -2,6 +2,7 @@ package app.dandelion.reader.ui
 
 import android.Manifest
 import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -34,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -60,10 +63,12 @@ fun MangaSeriesDetailScreen(
     onBack: () -> Unit,
 ) {
     val detail by vm.detailUi.collectAsStateWithLifecycle()
+    val prefs by vm.preferences.collectAsStateWithLifecycle()
     val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val series = detail.series
     val pullState = rememberPullToRefreshState()
+    val chapterListState = rememberLazyListState()
 
     var synopsisExpanded by remember(series?.id) { mutableStateOf(false) }
     var showCategoriesSheet by remember { mutableStateOf(false) }
@@ -72,9 +77,8 @@ fun MangaSeriesDetailScreen(
     var selectedChapterIds by remember(series?.id) { mutableStateOf<Set<String>>(emptySet()) }
     val multiSelect = selectedChapterIds.isNotEmpty()
 
-    BackHandler {
-        if (multiSelect) selectedChapterIds = emptySet()
-        else onBack()
+    BackHandler(enabled = multiSelect) {
+        selectedChapterIds = emptySet()
     }
 
     val resumeTarget = remember(detail.chapters) {
@@ -82,6 +86,7 @@ fun MangaSeriesDetailScreen(
         asc.firstOrNull { !it.isRead } ?: asc.lastOrNull()
     }
 
+    PredictiveBackContainer(enabled = !multiSelect, onBack = onBack) {
     Surface(Modifier.fillMaxSize(), color = Ink.Background) {
         Scaffold(
             containerColor = Ink.Background,
@@ -94,7 +99,7 @@ fun MangaSeriesDetailScreen(
                         onClick = { vm.openChapterInReader(series.id, resumeTarget.id) },
                         shape = RoundedCornerShape(14.dp),
                         color = Ink.Accent,
-                        contentColor = Ink.Background,
+                        contentColor = Ink.OnAccent,
                         shadowElevation = 4.dp,
                         modifier = Modifier.semantics {
                             contentDescription = if (hasProgress) "Resume $chLabel" else "Start reading"
@@ -181,7 +186,9 @@ fun MangaSeriesDetailScreen(
                         CircularProgressIndicator(color = Ink.Accent)
                     }
                 } else {
+                    Box(Modifier.fillMaxSize()) {
                     LazyColumn(
+                        state = chapterListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = 20.dp,
@@ -402,6 +409,7 @@ fun MangaSeriesDetailScreen(
                                 chapter = chapter,
                                 selected = isSelected,
                                 multiSelect = multiSelect,
+                                hapticSwipeEnabled = prefs.hapticChapterSwipe,
                                 shape = rowShape,
                                 showDivider = !isLast,
                                 progress = downloadProgress[chapter.id],
@@ -426,9 +434,23 @@ fun MangaSeriesDetailScreen(
                             )
                         }
                     }
+                    LazyListFastScrollbar(
+                        state = chapterListState,
+                        itemCount = detail.chapters.size,
+                        headerCount = 5,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(top = insets.calculateTopPadding() + 48.dp, bottom = insets.calculateBottomPadding() + 88.dp),
+                        labelForItem = { idx ->
+                            val ch = detail.chapters.getOrNull(idx) ?: return@LazyListFastScrollbar ""
+                            formatChapterNumber(ch.chapterNumber).ifBlank { ch.name }
+                        },
+                    )
+                    }
                 }
             }
         }
+    }
     }
 
     if (showDownloadSheet && series != null) {
@@ -486,6 +508,7 @@ private fun ChapterRowItem(
     chapter: MangaChapterEntity,
     selected: Boolean,
     multiSelect: Boolean,
+    hapticSwipeEnabled: Boolean,
     shape: Shape,
     showDivider: Boolean,
     progress: MangaDownloadProgress?,
@@ -508,15 +531,27 @@ private fun ChapterRowItem(
         } else ""
     }
     val density = LocalDensity.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val maxSwipePx = remember(density) { with(density) { 116.dp.toPx() } }
     val triggerSwipePx = remember(density) { with(density) { 64.dp.toPx() } }
     val offsetX = remember(chapter.id) { Animatable(0f) }
+    var crossedThreshold by remember(chapter.id) { mutableStateOf(false) }
+    val currentHapticEnabled by rememberUpdatedState(hapticSwipeEnabled)
     val currentOnMarkRead by rememberUpdatedState(onMarkRead)
     val dragState = rememberDraggableState { delta ->
         if (!multiSelect) {
+            val next = (offsetX.value + delta).coerceIn(0f, maxSwipePx)
+            if (next >= triggerSwipePx && !crossedThreshold) {
+                crossedThreshold = true
+                if (currentHapticEnabled) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+            } else if (next < triggerSwipePx * 0.85f && crossedThreshold) {
+                crossedThreshold = false
+            }
             scope.launch {
-                offsetX.snapTo((offsetX.value + delta).coerceIn(0f, maxSwipePx))
+                offsetX.snapTo(next)
             }
         }
     }
@@ -573,6 +608,7 @@ private fun ChapterRowItem(
                         enabled = !multiSelect,
                         onDragStopped = {
                             val shouldTrigger = offsetX.value >= triggerSwipePx
+                            crossedThreshold = false
                             scope.launch {
                                 offsetX.animateTo(0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 450f))
                             }
@@ -718,7 +754,7 @@ fun MangaCategoryPickerSheet(
             Button(
                 onClick = { onSave(selected) },
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("Save shelves") }
         }
@@ -1068,11 +1104,15 @@ fun MangaSettingsSheet(
                 dismiss()
             }
 
-            GlobalSettingsSection(prefs.appTheme, vm::setAppTheme)
+            GlobalSettingsSection(
+                prefs = prefs,
+                onSelectTheme = vm::setAppTheme,
+                onVolumeKeyNav = vm::setVolumeKeyNavigation,
+                onReaderMiniHud = vm::setReaderMiniHud,
+                onHapticChapterSwipe = vm::setHapticChapterSwipe,
+            )
 
-            Text("About", Modifier.padding(top = 22.dp, bottom = 8.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
-            Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
-            Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            AboutSettingsSection()
         }
     }
 

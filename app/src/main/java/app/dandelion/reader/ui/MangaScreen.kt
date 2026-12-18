@@ -251,8 +251,8 @@ fun MangaMainScreen(
             }
         }
 
-        // Source Browse screen overlay
-        sourceBrowse?.let { browse ->
+        // Source Browse screen overlay (animated transition + predictive back)
+        AnimatedOverlayScreen(sourceBrowse) { browse ->
             SourceBrowseScreen(
                 state = browse,
                 vm = vm,
@@ -261,8 +261,8 @@ fun MangaMainScreen(
             )
         }
 
-        // Series Detail screen overlay
-        if (activeDetailId != null) {
+        // Series Detail screen overlay (animated transition + predictive back)
+        AnimatedOverlayScreen(activeDetailId) {
             MangaSeriesDetailScreen(
                 vm = vm,
                 allCategories = ui.allCategories,
@@ -270,8 +270,8 @@ fun MangaMainScreen(
             )
         }
 
-        // Migration screen overlay
-        migration?.let { mig ->
+        // Migration screen overlay (animated transition + predictive back)
+        AnimatedOverlayScreen(migration) { mig ->
             MangaMigrateScreen(
                 state = mig,
                 vm = vm,
@@ -472,60 +472,80 @@ private fun MangaLibraryTab(
             }
         }
 
-        if (isCompactList) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().imePadding(),
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = insets.calculateTopPadding() + 14.dp,
-                    bottom = insets.calculateBottomPadding() + 24.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item(key = "header", contentType = "header") { headerContent() }
-                if (ui.series.isEmpty()) {
-                    item(key = "empty", contentType = "empty") { MangaLibraryEmptyState(ui, sync.active, vm) }
-                }
-                items(ui.series, key = { it.series.id }, contentType = { "series-row" }) { entry ->
-                    MangaSeriesListRow(
-                        series = entry.series,
-                        context = context,
-                        onClick = { vm.openSeriesDetail(entry.series.id) },
-                        onResume = { vm.resumeSeries(entry.series.id) },
-                    )
-                }
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
-                state = gridState,
-                modifier = Modifier.fillMaxSize().imePadding(),
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = insets.calculateTopPadding() + 14.dp,
-                    bottom = insets.calculateBottomPadding() + 24.dp,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") { headerContent() }
-                if (ui.series.isEmpty()) {
-                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
-                        MangaLibraryEmptyState(ui, sync.active, vm)
+        Box(Modifier.fillMaxSize()) {
+            if (isCompactList) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = insets.calculateTopPadding() + 14.dp,
+                        bottom = insets.calculateBottomPadding() + 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item(key = "header", contentType = "header") { headerContent() }
+                    if (ui.series.isEmpty()) {
+                        item(key = "empty", contentType = "empty") { MangaLibraryEmptyState(ui, sync.active, vm) }
+                    }
+                    items(ui.series, key = { it.series.id }, contentType = { "series-row" }) { entry ->
+                        MangaSeriesListRow(
+                            series = entry.series,
+                            context = context,
+                            onClick = { vm.openSeriesDetail(entry.series.id) },
+                            onResume = { vm.resumeSeries(entry.series.id) },
+                        )
                     }
                 }
-                items(ui.series, key = { it.series.id }, contentType = { "series-tile" }) { entry ->
-                    MangaSeriesGridTile(
-                        series = entry.series,
-                        context = context,
-                        dense = gridColumns >= 4,
-                        onClick = { vm.openSeriesDetail(entry.series.id) },
-                        onLongClick = { vm.resumeSeries(entry.series.id) },
-                    )
+                LazyListFastScrollbar(
+                    state = listState,
+                    itemCount = ui.series.size,
+                    headerCount = 1,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
+                    labelForItem = { idx -> ui.series.getOrNull(idx)?.series?.title?.trim()?.take(1)?.uppercase().orEmpty() },
+                )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = insets.calculateTopPadding() + 14.dp,
+                        bottom = insets.calculateBottomPadding() + 24.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") { headerContent() }
+                    if (ui.series.isEmpty()) {
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
+                            MangaLibraryEmptyState(ui, sync.active, vm)
+                        }
+                    }
+                    items(ui.series, key = { it.series.id }, contentType = { "series-tile" }) { entry ->
+                        MangaSeriesGridTile(
+                            series = entry.series,
+                            context = context,
+                            dense = gridColumns >= 4,
+                            onClick = { vm.openSeriesDetail(entry.series.id) },
+                            onLongClick = { vm.resumeSeries(entry.series.id) },
+                        )
+                    }
                 }
+                LazyGridFastScrollbar(
+                    state = gridState,
+                    itemCount = ui.series.size,
+                    headerCount = 1,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
+                    labelForItem = { idx -> ui.series.getOrNull(idx)?.series?.title?.trim()?.take(1)?.uppercase().orEmpty() },
+                )
             }
         }
     }
@@ -1710,8 +1730,8 @@ private fun SourceBrowseScreen(
     val searchState = key(state.source.id) { rememberTextFieldState(initialText = state.query) }
     val searchText = searchState.text.toString()
     val focusManager = LocalFocusManager.current
-    BackHandler(onBack = onBack)
 
+    PredictiveBackContainer(onBack = onBack) {
     Surface(Modifier.fillMaxSize(), color = Ink.Background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1826,6 +1846,7 @@ private fun SourceBrowseScreen(
                 }
             }
         }
+    }
     }
 }
 

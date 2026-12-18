@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.R
 import app.dandelion.reader.data.AppMode
+import app.dandelion.reader.data.LibraryBook
+import app.dandelion.reader.data.findMatchingLibraryBook
 import app.dandelion.reader.network.*
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -48,6 +50,8 @@ fun ShelfmarkBrowseTab(
     vm: ShelfmarkViewModel,
     isActivePage: Boolean,
     insets: PaddingValues,
+    libraryBooks: List<LibraryBook> = emptyList(),
+    onOpenLibraryBook: (LibraryBook) -> Unit = {},
     onSettings: () -> Unit,
     onConnectShelfmark: () -> Unit,
     onSwitchMode: ((AppMode) -> Unit)? = null,
@@ -347,10 +351,14 @@ fun ShelfmarkBrowseTab(
                                     item.title.equals(book.title, ignoreCase = true)
                             }
                         }
+                        val inLibrary = remember(libraryBooks, book.title, book.authors) {
+                            findMatchingLibraryBook(book.title, book.authors, libraryBooks) != null
+                        }
                         ShelfmarkBookTile(
                             book = book,
                             vm = vm,
                             downloadItem = bookDownloadStatus,
+                            inLibrary = inLibrary,
                             onClick = { vm.openBook(book) },
                         )
                     }
@@ -603,12 +611,14 @@ private fun ShelfmarkBookTile(
     book: ShelfmarkBook,
     vm: ShelfmarkViewModel,
     downloadItem: ShelfmarkDownloadItem?,
+    inLibrary: Boolean = false,
     onClick: () -> Unit,
 ) {
     val label = buildString {
         append(book.title)
         if (book.authorText.isNotBlank()) append(", ${book.authorText}")
         book.publishYear?.let { append(", $it") }
+        if (inLibrary) append(", in library")
     }
     Column(
         Modifier
@@ -622,6 +632,21 @@ private fun ShelfmarkBookTile(
                 vm = vm,
                 modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3),
             )
+            if (inLibrary) {
+                Surface(
+                    color = Ink.Background.copy(alpha = .9f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                ) {
+                    Text(
+                        "In library",
+                        color = Ink.Accent,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             if (downloadItem != null) {
                 val badgeColor = when {
                     downloadItem.bucket == ShelfmarkQueueBucket.ERROR -> Ink.Error
@@ -749,13 +774,17 @@ fun ShelfmarkCover(
 fun ShelfmarkReleasesSheet(
     ui: ShelfmarkReleasesUi,
     vm: ShelfmarkViewModel,
+    libraryBooks: List<LibraryBook> = emptyList(),
+    onOpenLibraryBook: (LibraryBook) -> Unit = {},
     onOpenActivity: () -> Unit,
     dismiss: () -> Unit,
 ) {
     val sources by vm.sources.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
-    val palette = LocalAppPalette.current
     var showSynopsis by remember(ui.book.stableKey) { mutableStateOf(false) }
+    val matchedLibraryBook = remember(libraryBooks, ui.book.title, ui.book.authors) {
+        findMatchingLibraryBook(ui.book.title, ui.book.authors, libraryBooks)
+    }
     val activeSourceDisplay = sources.firstOrNull { it.name == ui.selectedSource }?.displayName
         ?: ui.selectedSource.orEmpty()
     val filtered = remember(ui.releases, ui.formatFilter, ui.indexerFilter) { ui.filteredReleases }
@@ -809,6 +838,24 @@ fun ShelfmarkReleasesSheet(
                             if (chips.isNotBlank()) {
                                 Spacer(Modifier.height(5.dp))
                                 Text(chips, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (matchedLibraryBook != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    onClick = { dismiss(); onOpenLibraryBook(matchedLibraryBook) },
+                                    color = Ink.Accent.copy(alpha = .16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(Symbols.Check, null, Modifier.size(13.dp), tint = Ink.Accent)
+                                        Text("In library · Open", color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1010,28 +1057,25 @@ fun ShelfmarkReleasesSheet(
                 ui.error != null -> {
                     item(key = "releases_error") {
                         Column(
-                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text("Couldn't load releases from $activeSourceDisplay", style = MaterialTheme.typography.titleMedium, color = Ink.Error)
                             Text(ui.error, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = vm::reloadReleases,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(.5.dp, Ink.Line),
+                            Spacer(Modifier.height(2.dp))
+                            Surface(
+                                onClick = vm::reloadReleases,
+                                color = Ink.Raised.copy(alpha = .7f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(.5.dp, Ink.Line),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("Retry", color = Ink.Text)
-                                }
-                                val otherSource = sources.firstOrNull { it.name != ui.selectedSource }
-                                if (otherSource != null) {
-                                    Button(
-                                        onClick = { vm.selectReleaseSource(otherSource.name) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = palette.onAccent),
-                                    ) {
-                                        Text("Try ${otherSource.displayName}")
-                                    }
+                                    Icon(Symbols.Refresh, null, Modifier.size(16.dp), tint = Ink.Accent)
+                                    Text("Retry", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -1041,44 +1085,63 @@ fun ShelfmarkReleasesSheet(
                 filtered.isEmpty() -> {
                     item(key = "releases_empty") {
                         Column(
-                            Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 if (ui.releases.isEmpty()) "No releases on $activeSourceDisplay" else "No releases match this filter",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Ink.Text,
+                                textAlign = TextAlign.Center,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (ui.releases.isNotEmpty()) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            vm.setFormatFilter(ShelfmarkReleasesUi.ALL_FILTER)
-                                            vm.setIndexerFilter(ShelfmarkReleasesUi.ALL_FILTER)
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(.5.dp, Ink.Line),
+                            Text(
+                                when {
+                                    ui.releases.isNotEmpty() -> "Clear the active filters to see all releases."
+                                    !ui.expandedSearch && sources.size > 1 -> "Broaden the query or pick another source above."
+                                    !ui.expandedSearch -> "Broaden the query to look for alternate editions."
+                                    sources.size > 1 -> "Try selecting another source above."
+                                    else -> "No matching releases were returned."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (ui.releases.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    onClick = {
+                                        vm.setFormatFilter(ShelfmarkReleasesUi.ALL_FILTER)
+                                        vm.setIndexerFilter(ShelfmarkReleasesUi.ALL_FILTER)
+                                    },
+                                    color = Ink.Accent.copy(alpha = .16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text("Clear filters", color = Ink.Accent)
-                                    }
-                                } else if (!ui.expandedSearch) {
-                                    OutlinedButton(
-                                        onClick = vm::expandReleaseSearch,
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(.5.dp, Ink.Line),
-                                    ) {
-                                        Text("Expand search", color = Ink.Accent)
+                                        Icon(Symbols.Close, null, Modifier.size(15.dp), tint = Ink.Accent)
+                                        Text("Clear filters", color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
-                                val otherSource = sources.firstOrNull { it.name != ui.selectedSource }
-                                if (otherSource != null) {
-                                    Button(
-                                        onClick = { vm.selectReleaseSource(otherSource.name) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = palette.onAccent),
+                            } else if (!ui.expandedSearch) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    onClick = vm::expandReleaseSearch,
+                                    color = Ink.Accent.copy(alpha = .16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text("Switch to ${otherSource.displayName}")
+                                        Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Accent)
+                                        Text("Expand search", color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -1281,6 +1344,10 @@ private fun ShelfmarkReleaseRow(
 @Composable
 fun ShelfmarkActivitySheet(
     vm: ShelfmarkViewModel,
+    libraryBooks: List<LibraryBook> = emptyList(),
+    librarySyncing: Boolean = false,
+    onRefreshLibrary: () -> Unit = {},
+    onOpenLibraryBook: (LibraryBook) -> Unit = {},
     onFallbackToSearch: () -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -1409,11 +1476,19 @@ fun ShelfmarkActivitySheet(
                         )
                     }
                     itemsIndexed(status.completed, key = { _, it -> "cmp_${it.id}" }) { idx, item ->
+                        val matchedBook = remember(libraryBooks, item.title, item.author) {
+                            val authors = item.author.split(",", "&").map { it.trim() }.filter { it.isNotBlank() }
+                            findMatchingLibraryBook(item.title, authors, libraryBooks)
+                        }
                         ShelfmarkActivityRow(
                             item = item,
                             vm = vm,
                             busy = item.id in busyIds,
                             showDivider = idx < status.completed.lastIndex,
+                            matchedLibraryBook = matchedBook,
+                            librarySyncing = librarySyncing,
+                            onOpenInLibrary = matchedBook?.let { b -> { dismiss(); onOpenLibraryBook(b) } },
+                            onRefreshLibrary = onRefreshLibrary,
                             onTryAnother = { vm.tryAnotherRelease(item, onFallbackToSearch) },
                             onRetry = { vm.retryDownload(item.id) },
                             onCancel = { vm.cancelDownload(item.id) },
@@ -1456,6 +1531,10 @@ private fun ShelfmarkActivityRow(
     vm: ShelfmarkViewModel,
     busy: Boolean,
     showDivider: Boolean,
+    matchedLibraryBook: LibraryBook? = null,
+    librarySyncing: Boolean = false,
+    onOpenInLibrary: (() -> Unit)? = null,
+    onRefreshLibrary: () -> Unit = {},
     onTryAnother: () -> Unit,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
@@ -1561,9 +1640,11 @@ private fun ShelfmarkActivityRow(
 
                 if (isComplete) {
                     Text(
-                        "Delivered to ingest · Calibre-Web-Automated will convert and add it to your library.",
+                        if (matchedLibraryBook != null) "Ready in your Calibre-Web library."
+                        else if (librarySyncing) "Syncing your Calibre-Web library…"
+                        else "Delivered to ingest · Calibre-Web-Automated will add it to your library.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Ink.Muted,
+                        color = if (matchedLibraryBook != null) Ink.Accent else Ink.Muted,
                     )
                 }
 
@@ -1612,6 +1693,23 @@ private fun ShelfmarkActivityRow(
                         }
 
                         isComplete -> {
+                            if (onOpenInLibrary != null) {
+                                TextButton(
+                                    onClick = onOpenInLibrary,
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                ) {
+                                    Text("Open in Library", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = onRefreshLibrary,
+                                    enabled = !busy && !librarySyncing,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                ) {
+                                    Text(if (librarySyncing) "Syncing…" else "Sync library", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                                }
+                            }
                             Spacer(Modifier.weight(1f))
                             TextButton(
                                 onClick = onDismiss,

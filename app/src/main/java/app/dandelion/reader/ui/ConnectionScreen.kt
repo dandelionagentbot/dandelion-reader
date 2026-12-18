@@ -26,6 +26,7 @@ import app.dandelion.reader.network.RouteDraft
 fun ConnectionScreen(
     existing: Connection?,
     canGoBack: Boolean,
+    isAdding: Boolean = false,
     busy: Boolean,
     error: String?,
     onBack: () -> Unit,
@@ -68,7 +69,7 @@ fun ConnectionScreen(
             Text("Dandelion Reader", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(12.dp))
             Text(
-                if (existing == null && canGoBack) "Add another library." else "Your books. A little closer.",
+                if (existing == null && isAdding) "Add another library." else "Your books. A little closer.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = Ink.Muted,
             )
@@ -143,13 +144,13 @@ fun ConnectionScreen(
                 enabled = !busy && hasValidRoute,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
             ) {
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.Background)
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
                 else {
                     Text(when {
                         existing != null -> "Save connection"
-                        canGoBack -> "Add server"
+                        isAdding -> "Add server"
                         else -> "Connect to library"
                     })
                     Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))

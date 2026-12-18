@@ -17,6 +17,13 @@ data class SyncValidator(
 
 data class AppPreferences(
     val appTheme: AppTheme = AppTheme.GREEN,
+    val volumeKeyNavigation: Boolean = true,
+    val readerMiniHud: Boolean = false,
+    val hapticChapterSwipe: Boolean = true,
+    val bookGridColumns: Int = 3,
+    val bookSort: BookSort = BookSort.ALPHABETICAL,
+    val bookSortAscending: Boolean = true,
+    val bookGroupBySeries: Boolean = false,
     val mode: ReadingMode = ReadingMode.CONTINUOUS,
     val pageTheme: PageTheme = PageTheme.ORIGINAL,
     val keepAwake: Boolean = true,
@@ -54,6 +61,13 @@ class Preferences(context: Context) {
     val values = store.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }.map {
         AppPreferences(
             appTheme = runCatching { AppTheme.valueOf(it[APP_THEME].orEmpty()) }.getOrDefault(AppTheme.GREEN),
+            volumeKeyNavigation = it[VOLUME_KEY_NAV] ?: true,
+            readerMiniHud = it[READER_MINI_HUD] ?: false,
+            hapticChapterSwipe = it[HAPTIC_CHAPTER_SWIPE] ?: true,
+            bookGridColumns = (it[BOOK_GRID_COLUMNS] ?: 3).coerceIn(0, 4),
+            bookSort = runCatching { BookSort.valueOf(it[BOOK_SORT].orEmpty()) }.getOrDefault(BookSort.ALPHABETICAL),
+            bookSortAscending = it[BOOK_SORT_ASC] ?: true,
+            bookGroupBySeries = it[BOOK_GROUP_BY_SERIES] ?: false,
             mode = runCatching { ReadingMode.valueOf(it[MODE].orEmpty()) }.getOrDefault(ReadingMode.CONTINUOUS),
             pageTheme = runCatching { PageTheme.valueOf(it[PAGE_THEME].orEmpty()) }.getOrDefault(PageTheme.ORIGINAL),
             keepAwake = it[AWAKE] ?: true,
@@ -88,6 +102,17 @@ class Preferences(context: Context) {
     }
 
     suspend fun appTheme(theme: AppTheme) { store.edit { it[APP_THEME] = theme.name } }
+    suspend fun volumeKeyNavigation(value: Boolean) { store.edit { it[VOLUME_KEY_NAV] = value } }
+    suspend fun readerMiniHud(value: Boolean) { store.edit { it[READER_MINI_HUD] = value } }
+    suspend fun hapticChapterSwipe(value: Boolean) { store.edit { it[HAPTIC_CHAPTER_SWIPE] = value } }
+    suspend fun bookGridColumns(columns: Int) { store.edit { it[BOOK_GRID_COLUMNS] = columns.coerceIn(0, 4) } }
+    suspend fun bookSort(sort: BookSort, ascending: Boolean) {
+        store.edit {
+            it[BOOK_SORT] = sort.name
+            it[BOOK_SORT_ASC] = ascending
+        }
+    }
+    suspend fun bookGroupBySeries(value: Boolean) { store.edit { it[BOOK_GROUP_BY_SERIES] = value } }
     suspend fun mode(mode: ReadingMode) { store.edit { it[MODE] = mode.name } }
     suspend fun pageTheme(theme: PageTheme) { store.edit { it[PAGE_THEME] = theme.name } }
     suspend fun keepAwake(value: Boolean) { store.edit { it[AWAKE] = value } }
@@ -155,6 +180,13 @@ class Preferences(context: Context) {
 
     companion object {
         private val APP_THEME = stringPreferencesKey("app_theme")
+        private val VOLUME_KEY_NAV = booleanPreferencesKey("volume_key_nav")
+        private val READER_MINI_HUD = booleanPreferencesKey("reader_mini_hud")
+        private val HAPTIC_CHAPTER_SWIPE = booleanPreferencesKey("haptic_chapter_swipe")
+        private val BOOK_GRID_COLUMNS = intPreferencesKey("book_grid_columns")
+        private val BOOK_SORT = stringPreferencesKey("book_sort")
+        private val BOOK_SORT_ASC = booleanPreferencesKey("book_sort_asc")
+        private val BOOK_GROUP_BY_SERIES = booleanPreferencesKey("book_group_by_series")
         private val MODE = stringPreferencesKey("mode")
         private val PAGE_THEME = stringPreferencesKey("page_theme")
         private val AWAKE = booleanPreferencesKey("keep_awake")

@@ -156,10 +156,10 @@ fun ShelfmarkConnectionScreen(
                 enabled = !busy && canSubmit,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.Background),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
             ) {
                 if (busy) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.Background)
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
                 } else {
                     Text(if (existing != null) "Save Shelfmark" else "Connect Shelfmark")
                     Spacer(Modifier.width(10.dp))

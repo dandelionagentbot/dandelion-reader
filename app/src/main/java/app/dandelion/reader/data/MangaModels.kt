@@ -17,7 +17,8 @@ enum class MangaReaderMode(val label: String) {
 }
 
 enum class MangaBackground(val label: String) {
-    INK("Ink"),
+    INK("Match Theme"),
+    DARK_INK("Dark Ink"),
     BLACK("OLED Black"),
     GRAY("Soft Gray"),
 }

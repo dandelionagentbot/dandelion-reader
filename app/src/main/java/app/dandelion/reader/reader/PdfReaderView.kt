@@ -101,12 +101,15 @@ class PdfReaderView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val pagePaint = Paint().apply { color = Color.WHITE }
     private val errorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics); textAlign = Paint.Align.CENTER }
-    private val matchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(80, 215, 199, 158) }
-    private val activeMatchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(130, 200, 217, 193) }
-    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(95, 200, 217, 193) }
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(200, 217, 193) }
+    private var highlightAccentColor: Int = Color.rgb(200, 217, 193)
+    private var highlightWarmColor: Int = Color.rgb(215, 199, 158)
+    private var highlightOnAccentColor: Int = Color.rgb(13, 16, 17)
+    private val matchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val activeMatchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(13, 16, 17); style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density
     }
     private val destination = RectF()
     private val previewSrc = Rect()
@@ -126,10 +129,32 @@ class PdfReaderView(context: Context) : View(context) {
 
     init {
         setBackgroundColor(PageThemeFilter.backdropColor(pageTheme))
+        applyHighlightPaints()
         isFocusable = true
         isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
+
+    fun setHighlightPalette(accentColor: Int, warmColor: Int, onAccentColor: Int) {
+        if (highlightAccentColor == accentColor && highlightWarmColor == warmColor && highlightOnAccentColor == onAccentColor) return
+        highlightAccentColor = accentColor
+        highlightWarmColor = warmColor
+        highlightOnAccentColor = onAccentColor
+        applyHighlightPaints()
+        invalidate()
+    }
+
+    private fun applyHighlightPaints() {
+        val dark = pageTheme == PageTheme.DARK || pageTheme == PageTheme.NIGHT
+        matchPaint.color = withAlpha(highlightWarmColor, if (dark) 105 else 85)
+        activeMatchPaint.color = withAlpha(highlightAccentColor, if (dark) 150 else 130)
+        selectionPaint.color = withAlpha(highlightAccentColor, if (dark) 110 else 95)
+        handlePaint.color = highlightAccentColor
+        handleStrokePaint.color = highlightOnAccentColor
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
     fun bind(
         document: PdfEngine,
@@ -180,8 +205,7 @@ class PdfReaderView(context: Context) : View(context) {
         setBackgroundColor(PageThemeFilter.backdropColor(theme))
         val dark = theme == PageTheme.DARK || theme == PageTheme.NIGHT
         errorPaint.color = if (dark) Color.rgb(154, 165, 165) else Color.DKGRAY
-        matchPaint.color = if (dark) Color.argb(95, 215, 199, 158) else Color.argb(80, 215, 199, 158)
-        activeMatchPaint.color = if (dark) Color.argb(145, 200, 217, 193) else Color.argb(130, 200, 217, 193)
+        applyHighlightPaints()
         invalidate()
     }
 
