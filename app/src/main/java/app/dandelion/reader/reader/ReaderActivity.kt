@@ -142,6 +142,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val palette = LocalAppPalette.current
     var pendingExternalUri by remember { mutableStateOf<String?>(null) }
     var slider by remember { mutableStateOf<Float?>(null) }
+    var lastScrubbedPage by remember { mutableStateOf<Int?>(null) }
     var visiblePages by remember { mutableStateOf<List<Int>>(emptyList()) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
@@ -169,7 +170,14 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         else if (searchOpen) { searchOpen = false; vm.clearSearch() }
     }
 
-    LaunchedEffect(controls) { if (!controls) slider = null }
+    LaunchedEffect(controls) {
+        if (!controls) {
+            val pending = (slider?.roundToInt() ?: lastScrubbedPage)?.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+            slider = null
+            lastScrubbedPage = null
+            if (pending != null) reference.view?.finishScrub(pending)
+        }
+    }
     LaunchedEffect(jumpMatch) {
         jumpMatch?.let { match ->
             reference.view?.jumpToMatch(match)
@@ -438,10 +446,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 else toc.lastOrNull { it.page <= scrubbedPage }?.title?.takeIf { it.isNotBlank() }
             }
             val pageLabel = remember(slider, progress.page, progress.pageCount, activePages, effectiveMode) {
-                if (slider != null || effectiveMode != ReadingMode.DOUBLE_PAGE || activePages.size < 2) {
-                    "${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}"
-                } else {
+                if (effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2) {
                     "${activePages.first() + 1}–${activePages.last() + 1} / ${progress.pageCount}"
+                } else {
+                    "${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}"
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -530,8 +538,22 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         CompositionLocalProvider(LocalLayoutDirection provides sliderDirection) {
                             Slider(
                                 value = slider ?: progress.page.toFloat(),
-                                onValueChange = { slider = it },
-                                onValueChangeFinished = { slider?.let { reference.view?.jumpTo(it.roundToInt()) }; slider = null },
+                                onValueChange = { raw ->
+                                    slider = raw
+                                    val target = raw.roundToInt().coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+                                    if (lastScrubbedPage != target) {
+                                        lastScrubbedPage = target
+                                        reference.view?.scrubTo(target)
+                                    }
+                                },
+                                onValueChangeFinished = {
+                                    val finalPage = (slider?.roundToInt() ?: lastScrubbedPage)?.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+                                    slider = null
+                                    lastScrubbedPage = null
+                                    if (finalPage != null) {
+                                        reference.view?.finishScrub(finalPage)
+                                    }
+                                },
                                 valueRange = 0f..(progress.pageCount - 1).coerceAtLeast(1).toFloat(),
                                 enabled = progress.pageCount > 1,
                                 thumb = { Box(Modifier.size(12.dp).background(if (progress.pageCount > 1) Ink.Accent else Ink.Muted, CircleShape)) },

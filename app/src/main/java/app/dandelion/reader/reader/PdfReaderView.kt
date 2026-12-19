@@ -89,6 +89,7 @@ class PdfReaderView(context: Context) : View(context) {
     private var lastProgressAt = 0L
     private var multiTouch = false
     private var touching = false
+    private var scrubbing = false
     private var pendingGeometryRebuild = false
     private var flung = false
     private var gestureSlot = 0
@@ -324,6 +325,7 @@ class PdfReaderView(context: Context) : View(context) {
     }
 
     fun jumpTo(page: Int, animate: Boolean = false) {
+        scrubbing = false
         val g = geometry ?: return
         if (g.rects.isEmpty()) return
         val clamped = page.coerceIn(g.rects.indices)
@@ -339,6 +341,31 @@ class PdfReaderView(context: Context) : View(context) {
             report(true)
             invalidate()
         }
+    }
+
+    /**
+     * Live-scrubs the PDF surface to [page] while dragging the bottom page slider.
+     * Updates the rendered viewport immediately using fast previews without spamming
+     * progress persistence or prematurely marking intermediate pages as visited/finished.
+     */
+    fun scrubTo(page: Int) {
+        val g = geometry ?: return
+        if (g.rects.isEmpty()) return
+        val clamped = page.coerceIn(g.rects.indices)
+        scrubbing = true
+        resetMotion()
+        anchor = ReadingAnchor(clamped)
+        bookSlot = g.slotForPage(clamped)
+        bookPage = if (mode.isPaged) g.spreads[bookSlot].primaryPage else clamped
+        zoom = 1f
+        restoreAnchor()
+        contentDescription = "Page ${clamped + 1} of ${g.rects.size}"
+        onVisiblePagesChanged?.invoke(visiblePages())
+        invalidate()
+    }
+
+    fun finishScrub(page: Int) {
+        jumpTo(page, animate = false)
     }
 
     fun jumpToMatch(match: PdfSearchMatch) {
@@ -381,7 +408,7 @@ class PdfReaderView(context: Context) : View(context) {
 
     private fun applyGeometryUpdate() {
         if (engine == null) return
-        if (touching || pinching || !scroller.isFinished || zoom > 1.001f) {
+        if (touching || pinching || scrubbing || !scroller.isFinished || zoom > 1.001f) {
             pendingGeometryRebuild = true
             return
         }
@@ -583,7 +610,7 @@ class PdfReaderView(context: Context) : View(context) {
             val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullH - 1) / PdfEngine.TILE)
             for (ty in startY..endY) for (tx in startX..endX) {
                 val key = RenderKey(page, level, tx, ty)
-                enqueueRender(key)
+                if (!scrubbing) enqueueRender(key)
                 document.bitmap(key)?.let { bitmap ->
                     val tileLeft = left + tx * tileDisplaySize
                     val tileTop = top + ty * tileDisplaySize
@@ -625,15 +652,16 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
         }
-        // Nearby low-cost page previews bridge even fast flings; no bitmap per page is retained.
-        if (mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
+        // Nearby low-cost page previews bridge even fast flings; skip neighbor prefetch during active slider scrubs
+        // so the renderer prioritizes the exact page under the user's finger.
+        if (!scrubbing && mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
             val first = visiblePageBuffer.first()
             val last = visiblePageBuffer.last()
             for (distance in 1..3) {
                 if (last + distance < g.rects.size) enqueueRender(RenderKey(last + distance))
                 if (first - distance >= 0) enqueueRender(RenderKey(first - distance))
             }
-        } else if (mode.isPaged && g.spreads.isNotEmpty()) {
+        } else if (!scrubbing && mode.isPaged && g.spreads.isNotEmpty()) {
             for (distance in 1..2) {
                 val ahead = bookSlot + distance
                 if (ahead in g.spreads.indices) {
@@ -1071,6 +1099,7 @@ class PdfReaderView(context: Context) : View(context) {
         else -> super.onKeyDown(keyCode, event)
     }
     override fun onDetachedFromWindow() {
+        scrubbing = false
         report(true); resetMotion()
         engine?.let {
             if (it.onRendered === rendered) it.onRendered = null

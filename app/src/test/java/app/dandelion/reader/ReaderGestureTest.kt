@@ -376,4 +376,35 @@ class PdfReaderViewGestureTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350))
         assertEquals("Standalone tap after fling stops should toggle HUD", 1, hudToggles)
     }
+
+    @Test
+    fun `live slider scrub updates viewport immediately without prematurely persisting or marking finished`() {
+        for (mode in listOf(ReadingMode.CONTINUOUS, ReadingMode.BOOK, ReadingMode.BOOK_RTL)) {
+            val view = createBoundView(mode)
+            val persistedPages = mutableListOf<Triple<Int, Int, Boolean>>()
+            val visibleHistory = mutableListOf<List<Int>>()
+            view.onPosition = { anchor, count, finished -> persistedPages += Triple(anchor.page, count, finished) }
+            view.onVisiblePagesChanged = { visibleHistory += it }
+
+            // Scrub across pages including brushing the last page (index 5), then back to page 1.
+            view.scrubTo(2)
+            assertEquals("Viewport should move to page 2 during scrub ($mode)", 2, view.position().page)
+            assertEquals("Page 3 of 6", view.contentDescription)
+            assertEquals(listOf(2), visibleHistory.last())
+
+            view.scrubTo(5)
+            assertEquals("Viewport should move to last page during scrub ($mode)", 5, view.position().page)
+            assertEquals("Page 6 of 6", view.contentDescription)
+
+            view.scrubTo(1)
+            assertEquals("Viewport should move back to page 1 during scrub ($mode)", 1, view.position().page)
+            assertTrue("Scrubbing must not prematurely fire onPosition/persist ($mode)", persistedPages.isEmpty())
+
+            // Releasing on page 1 persists once and does NOT mark finished.
+            view.finishScrub(1)
+            assertEquals("finishScrub should persist exactly once ($mode)", 1, persistedPages.size)
+            assertEquals(1, persistedPages.single().first)
+            assertFalse("Brushing last page mid-scrub must not mark book finished ($mode)", persistedPages.single().third)
+        }
+    }
 }
