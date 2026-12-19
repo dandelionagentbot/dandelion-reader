@@ -243,7 +243,9 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             pendingOpen.flatMapLatest { id -> if (id == null) flowOf(null) else repository.dao.observeBook(id) }
                 .collect { selected ->
                     if (selected?.download?.state == DownloadEntity.READY && repository.localPdf(selected.book.id) != null) {
-                        saved["pendingOpen"] = null; saved["downloadFocus"] = null; openReader.value = selected.book.id
+                        saved["pendingOpen"] = null; saved["downloadFocus"] = null
+                        app.pdfPrewarmer.prewarm(selected.book.id)
+                        openReader.value = selected.book.id
                     }
                 }
         }
@@ -360,9 +362,18 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     }
     fun open(item: LibraryBook) {
         if (item.book.pdfUrl == null && item.download?.state != DownloadEntity.READY) return
+        if (item.download?.state == DownloadEntity.READY) {
+            // Start opening & rendering page 1 immediately while Activity transition begins.
+            app.pdfPrewarmer.prewarm(item.book.id)
+        }
         viewModelScope.launch {
-            if (repository.localPdf(item.book.id) != null) openReader.value = item.book.id
-            else { saved["pendingOpen"] = item.book.id; download(item) }
+            if (repository.localPdf(item.book.id) != null) {
+                app.pdfPrewarmer.prewarm(item.book.id)
+                openReader.value = item.book.id
+            } else {
+                saved["pendingOpen"] = item.book.id
+                download(item)
+            }
         }
     }
     fun download(item: LibraryBook) {
@@ -419,6 +430,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                 hasLocalBooks.value = true
                 editConnection(false)
                 addServer(false)
+                app.pdfPrewarmer.prewarm(book.id)
                 openReader.value = book.id
             } catch (e: CancellationException) {
                 throw e

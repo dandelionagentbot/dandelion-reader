@@ -141,40 +141,85 @@ object MarginCropDetector {
     private const val MIN_TRIM = 0.02f
     private const val MIN_WIDTH = 0.50f
     private const val MIN_HEIGHT = 0.45f
+    private val pixelBuffer = ThreadLocal<IntArray>()
 
     fun detect(bitmap: Bitmap): PageCrop {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 8 || h < 8) return PageCrop()
-        val pixels = IntArray(w * h)
+        val needed = w * h
+        var pixels = pixelBuffer.get()
+        if (pixels == null || pixels.size < needed) {
+            pixels = IntArray(needed)
+            pixelBuffer.set(pixels)
+        }
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         return detect(w, h, pixels)
+    }
+
+    private fun isInkPixel(color: Int): Boolean {
+        val r = (color ushr 16) and 0xFF
+        val g = (color ushr 8) and 0xFF
+        val b = color and 0xFF
+        return r < WHITE_THRESHOLD || g < WHITE_THRESHOLD || b < WHITE_THRESHOLD
     }
 
     fun detect(width: Int, height: Int, pixels: IntArray): PageCrop {
         if (width < 8 || height < 8 || pixels.size < width * height) return PageCrop()
         val insetX = if (width > 16) 1 else 0
         val insetY = if (height > 16) 1 else 0
-        var minX = width
-        var maxX = -1
-        var minY = height
-        var maxY = -1
-        for (y in insetY until height - insetY) {
+        val startX = insetX
+        val endX = width - insetX - 1
+        val startY = insetY
+        val endY = height - insetY - 1
+
+        // 4-edge inward scan finds the exact same ink bounding box while skipping the dense page interior.
+        var minY = -1
+        topScan@ for (y in startY..endY) {
             val rowOffset = y * width
-            for (x in insetX until width - insetX) {
-                val color = pixels[rowOffset + x]
-                val r = (color ushr 16) and 0xFF
-                val g = (color ushr 8) and 0xFF
-                val b = color and 0xFF
-                if (r < WHITE_THRESHOLD || g < WHITE_THRESHOLD || b < WHITE_THRESHOLD) {
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
+            for (x in startX..endX) {
+                if (isInkPixel(pixels[rowOffset + x])) {
+                    minY = y
+                    break@topScan
                 }
             }
         }
-        if (maxX < minX || maxY < minY) return PageCrop()
+        if (minY < 0) return PageCrop()
+
+        var maxY = minY
+        bottomScan@ for (y in endY downTo minY + 1) {
+            val rowOffset = y * width
+            for (x in startX..endX) {
+                if (isInkPixel(pixels[rowOffset + x])) {
+                    maxY = y
+                    break@bottomScan
+                }
+            }
+        }
+
+        var minX = endX
+        leftScan@ for (x in startX..endX) {
+            var y = minY
+            while (y <= maxY) {
+                if (isInkPixel(pixels[y * width + x])) {
+                    minX = x
+                    break@leftScan
+                }
+                y++
+            }
+        }
+
+        var maxX = minX
+        rightScan@ for (x in endX downTo minX + 1) {
+            var y = minY
+            while (y <= maxY) {
+                if (isInkPixel(pixels[y * width + x])) {
+                    maxX = x
+                    break@rightScan
+                }
+                y++
+            }
+        }
 
         var left = (minX.toFloat() / width - PADDING).coerceIn(0f, 1f)
         var right = ((maxX + 1).toFloat() / width + PADDING).coerceIn(0f, 1f)
@@ -220,6 +265,9 @@ object PdfDocumentTools {
     private val initialized = AtomicBoolean(false)
     private val pageTextCache = object : LruCache<String, ExtractedPageText>(12) {}
     private val plainTextCache = object : LruCache<String, Array<String?>>(3) {}
+    private val outlineCache = object : LruCache<String, List<TocEntry>>(16) {}
+
+    private fun docCacheKey(file: File): String = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
 
     fun ensureInitialized(context: Context?) {
         if (context != null && initialized.compareAndSet(false, true)) {
@@ -230,7 +278,10 @@ object PdfDocumentTools {
     internal fun clearSearchCaches() {
         pageTextCache.evictAll()
         plainTextCache.evictAll()
+        outlineCache.evictAll()
     }
+
+    fun cachedOutline(file: File): List<TocEntry>? = outlineCache.get(docCacheKey(file))
 
     fun readInfo(file: File, context: Context? = null): PdfInfo {
         ensureInitialized(context)
@@ -246,36 +297,97 @@ object PdfDocumentTools {
     }
 
     fun readOutline(file: File, pageCount: Int, context: Context? = null): List<TocEntry> {
+        val key = docCacheKey(file)
+        outlineCache.get(key)?.let { return it }
         ensureInitialized(context)
         return runCatching {
             PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-                val outline = doc.documentCatalog?.documentOutline ?: return@use emptyList()
                 val pageMap = buildPageMap(doc)
-                val entries = ArrayList<TocEntry>()
-                val visited = IdentityHashMap<COSBase, Boolean>()
-
-                fun walk(parent: PDOutlineNode, depth: Int) {
-                    if (depth > 6 || entries.size >= 5_000) return
-                    var child = parent.firstChild
-                    while (child != null && entries.size < 5_000) {
-                        val cos = child.cosObject
-                        if (visited.put(cos, true) != null) break
-                        val title = child.title.orEmpty().replace(Regex("\\s+"), " ").trim()
-                        val dest = runCatching { child.destination }.getOrNull()
-                            ?: runCatching { (child.action as? PDActionGoTo)?.destination }.getOrNull()
-                        val page = resolveDestination(doc, pageMap, dest, pageCount)
-                        if (title.isNotEmpty() && page != null && page in 0 until pageCount) {
-                            entries += TocEntry(title, page, depth)
-                        }
-                        if (child.hasChildren()) walk(child, depth + 1)
-                        child = child.nextSibling
-                    }
-                }
-
-                walk(outline, 0)
-                entries
+                extractOutline(doc, pageMap, pageCount)
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).also { outlineCache.put(key, it) }
+    }
+
+    /**
+     * Reads the outline and link annotations for multiple pages in a single PDDocument.load pass,
+     * avoiding redundant multi-megabyte PDFBox parses on API 28–34 when opening a book.
+     */
+    fun readOutlineAndLinks(
+        file: File,
+        linkPages: List<Int>,
+        pageSizes: List<PageSize>,
+        pageCount: Int,
+        context: Context? = null,
+    ): Pair<List<TocEntry>, Map<Int, List<PdfLink>>> {
+        val key = docCacheKey(file)
+        val cachedToc = outlineCache.get(key)
+        if (cachedToc != null && linkPages.isEmpty()) return cachedToc to emptyMap()
+        ensureInitialized(context)
+        return runCatching {
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                val pageMap = buildPageMap(doc)
+                val toc = cachedToc ?: extractOutline(doc, pageMap, pageCount).also { outlineCache.put(key, it) }
+                val linksByPage = HashMap<Int, List<PdfLink>>(linkPages.size)
+                for (pageIndex in linkPages) {
+                    val size = pageSizes.getOrNull(pageIndex) ?: continue
+                    linksByPage[pageIndex] = extractLinksFromDoc(doc, pageMap, pageIndex, size, pageCount)
+                }
+                toc to linksByPage
+            }
+        }.getOrDefault((cachedToc ?: emptyList()) to emptyMap())
+    }
+
+    fun readLinksBatch(
+        file: File,
+        linkPages: List<Int>,
+        pageSizes: List<PageSize>,
+        pageCount: Int,
+        context: Context? = null,
+    ): Map<Int, List<PdfLink>> {
+        if (linkPages.isEmpty()) return emptyMap()
+        ensureInitialized(context)
+        return runCatching {
+            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                val pageMap = buildPageMap(doc)
+                val out = HashMap<Int, List<PdfLink>>(linkPages.size)
+                for (pageIndex in linkPages) {
+                    val size = pageSizes.getOrNull(pageIndex) ?: continue
+                    out[pageIndex] = extractLinksFromDoc(doc, pageMap, pageIndex, size, pageCount)
+                }
+                out
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun extractOutline(
+        doc: PDDocument,
+        pageMap: IdentityHashMap<COSBase, Int>,
+        pageCount: Int,
+    ): List<TocEntry> {
+        val outline = doc.documentCatalog?.documentOutline ?: return emptyList()
+        val entries = ArrayList<TocEntry>()
+        val visited = IdentityHashMap<COSBase, Boolean>()
+
+        fun walk(parent: PDOutlineNode, depth: Int) {
+            if (depth > 6 || entries.size >= 5_000) return
+            var child = parent.firstChild
+            while (child != null && entries.size < 5_000) {
+                val cos = child.cosObject
+                if (visited.put(cos, true) != null) break
+                val title = child.title.orEmpty().replace(Regex("\\s+"), " ").trim()
+                val dest = runCatching { child.destination }.getOrNull()
+                    ?: runCatching { (child.action as? PDActionGoTo)?.destination }.getOrNull()
+                val page = resolveDestination(doc, pageMap, dest, pageCount)
+                if (title.isNotEmpty() && page != null && page in 0 until pageCount) {
+                    entries += TocEntry(title, page, depth)
+                }
+                if (child.hasChildren()) walk(child, depth + 1)
+                child = child.nextSibling
+            }
+        }
+
+        walk(outline, 0)
+        return entries
     }
 
     fun readLinks(
@@ -288,61 +400,71 @@ object PdfDocumentTools {
         ensureInitialized(context)
         return runCatching {
             PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-                if (pageIndex !in 0 until doc.numberOfPages) return@use emptyList()
-                val pdPage = doc.getPage(pageIndex)
-                val annotations = pdPage.annotations.orEmpty()
-                if (annotations.isEmpty()) return@use emptyList()
                 val pageMap = buildPageMap(doc)
-                val cropBox = pdPage.cropBox ?: pdPage.mediaBox
-                val rotation = ((pdPage.rotation % 360) + 360) % 360
-                val rotated = rotation == 90 || rotation == 270
-                val boxW = (if (rotated) cropBox.height else cropBox.width).coerceAtLeast(1f)
-                val boxH = (if (rotated) cropBox.width else cropBox.height).coerceAtLeast(1f)
-                val scaleX = pageSize.width / boxW
-                val scaleY = pageSize.height / boxH
-
-                val links = ArrayList<PdfLink>()
-                for (annotation in annotations) {
-                    val link = annotation as? PDAnnotationLink ?: continue
-                    val rect = link.rectangle ?: continue
-                    val target: PdfLinkTarget = when (val action = link.action) {
-                        is PDActionURI -> {
-                            val uri = action.uri?.trim().orEmpty()
-                            if (!isSafeExternalLinkUri(uri)) continue
-                            PdfLinkTarget.ExternalUri(uri)
-                        }
-                        is PDActionGoTo -> {
-                            val page = resolveDestination(doc, pageMap, action.destination, pageCount) ?: continue
-                            PdfLinkTarget.InternalPage(page)
-                        }
-                        else -> {
-                            val dest = runCatching { link.destination }.getOrNull() ?: continue
-                            val page = resolveDestination(doc, pageMap, dest, pageCount) ?: continue
-                            PdfLinkTarget.InternalPage(page)
-                        }
-                    }
-                    val viewRect = pdfRectToPageCoords(
-                        llx = rect.lowerLeftX,
-                        lly = rect.lowerLeftY,
-                        urx = rect.upperRightX,
-                        ury = rect.upperRightY,
-                        cropLeft = cropBox.lowerLeftX,
-                        cropBottom = cropBox.lowerLeftY,
-                        cropWidth = cropBox.width,
-                        cropHeight = cropBox.height,
-                        rotation = rotation,
-                        scaleX = scaleX,
-                        scaleY = scaleY,
-                        pageWidth = pageSize.width,
-                        pageHeight = pageSize.height,
-                    )
-                    if (viewRect.width() > 0f && viewRect.height() > 0f) {
-                        links += PdfLink(pageIndex, viewRect, target)
-                    }
-                }
-                links
+                extractLinksFromDoc(doc, pageMap, pageIndex, pageSize, pageCount)
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun extractLinksFromDoc(
+        doc: PDDocument,
+        pageMap: IdentityHashMap<COSBase, Int>,
+        pageIndex: Int,
+        pageSize: PageSize,
+        pageCount: Int,
+    ): List<PdfLink> {
+        if (pageIndex !in 0 until doc.numberOfPages) return emptyList()
+        val pdPage = doc.getPage(pageIndex)
+        val annotations = pdPage.annotations.orEmpty()
+        if (annotations.isEmpty()) return emptyList()
+        val cropBox = pdPage.cropBox ?: pdPage.mediaBox
+        val rotation = ((pdPage.rotation % 360) + 360) % 360
+        val rotated = rotation == 90 || rotation == 270
+        val boxW = (if (rotated) cropBox.height else cropBox.width).coerceAtLeast(1f)
+        val boxH = (if (rotated) cropBox.width else cropBox.height).coerceAtLeast(1f)
+        val scaleX = pageSize.width / boxW
+        val scaleY = pageSize.height / boxH
+
+        val links = ArrayList<PdfLink>()
+        for (annotation in annotations) {
+            val link = annotation as? PDAnnotationLink ?: continue
+            val rect = link.rectangle ?: continue
+            val target: PdfLinkTarget = when (val action = link.action) {
+                is PDActionURI -> {
+                    val uri = action.uri?.trim().orEmpty()
+                    if (!isSafeExternalLinkUri(uri)) continue
+                    PdfLinkTarget.ExternalUri(uri)
+                }
+                is PDActionGoTo -> {
+                    val page = resolveDestination(doc, pageMap, action.destination, pageCount) ?: continue
+                    PdfLinkTarget.InternalPage(page)
+                }
+                else -> {
+                    val dest = runCatching { link.destination }.getOrNull() ?: continue
+                    val page = resolveDestination(doc, pageMap, dest, pageCount) ?: continue
+                    PdfLinkTarget.InternalPage(page)
+                }
+            }
+            val viewRect = pdfRectToPageCoords(
+                llx = rect.lowerLeftX,
+                lly = rect.lowerLeftY,
+                urx = rect.upperRightX,
+                ury = rect.upperRightY,
+                cropLeft = cropBox.lowerLeftX,
+                cropBottom = cropBox.lowerLeftY,
+                cropWidth = cropBox.width,
+                cropHeight = cropBox.height,
+                rotation = rotation,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                pageWidth = pageSize.width,
+                pageHeight = pageSize.height,
+            )
+            if (viewRect.width() > 0f && viewRect.height() > 0f) {
+                links += PdfLink(pageIndex, viewRect, target)
+            }
+        }
+        return links
     }
 
     internal fun pdfRectToPageCoords(

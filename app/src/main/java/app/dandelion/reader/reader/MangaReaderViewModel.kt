@@ -9,7 +9,10 @@ import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class MangaPageEntry(
     val index: Int,
@@ -17,11 +20,10 @@ data class MangaPageEntry(
     val file: File? = null,
     val widthPx: Int = 0,
     val heightPx: Int = 0,
+    val isReady: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
-) {
-    val isReady: Boolean get() = file != null && file.isFile && file.length() > 0L
-}
+)
 
 data class LoadedChapterBlock(
     val chapter: MangaChapterEntity,
@@ -72,8 +74,13 @@ class MangaReaderViewModel(
 
     private var loadJob: Job? = null
     private var preloadNextJob: Job? = null
-    private var prefetchJob: Job? = null
+    private var predecodeJob: Job? = null
     private var progressSyncJob: Job? = null
+    private val pageFetchJobs = ConcurrentHashMap<String, Job>()
+    private val preloadSemaphore = Semaphore(4)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val decodeDispatcher = Dispatchers.Default.limitedParallelism(2)
+    @Volatile private var webtoonTargetWidthPx: Int = application.resources.displayMetrics.widthPixels.coerceAtLeast(360)
 
     // Reading session tracking (shared with reading_sessions table; skipped when Incognito is on).
     private var sessionRowId: Long = 0L
@@ -92,26 +99,32 @@ class MangaReaderViewModel(
         }
     }
 
-    private suspend fun initializeReader() {
-        val series = withContext(Dispatchers.IO) { repo.dao.series(seriesId) }
+    private suspend fun initializeReader() = coroutineScope {
+        val seriesDeferred = async(Dispatchers.IO) { repo.dao.series(seriesId) }
+        val prefsDeferred = async(Dispatchers.IO) { app.preferences.values.first() }
+        val chaptersDeferred = async(Dispatchers.IO) {
+            repo.dao.chapters(seriesId).sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+        }
+        val series = seriesDeferred.await()
         if (series == null) {
+            prefsDeferred.cancel()
+            chaptersDeferred.cancel()
             mutableState.value = mutableState.value.copy(
                 loadingChapter = false,
                 error = "This manga could not be found in your library.",
             )
-            return
+            return@coroutineScope
         }
-        val prefs = app.preferences.values.first()
-        val categories = withContext(Dispatchers.IO) {
+        val categoriesDeferred = async(Dispatchers.IO) {
             val ids = repo.dao.seriesCategoryIds(seriesId).toSet()
             repo.dao.categories(series.serverId).filter { it.id in ids }.map { it.name }
         }
+        val prefs = prefsDeferred.await()
+        val categories = categoriesDeferred.await()
         val effectiveMode = series.readerModeOverride
             ?: defaultMangaReaderModeForShelves(categories, fallback = prefs.mangaReaderMode)
 
-        var chaptersAsc = withContext(Dispatchers.IO) {
-            repo.dao.chapters(seriesId).sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
-        }
+        var chaptersAsc = chaptersDeferred.await()
         if (chaptersAsc.isEmpty()) {
             runCatching { repo.refreshSeriesDetail(seriesId, refreshOnline = false) }
             chaptersAsc = withContext(Dispatchers.IO) {
@@ -130,7 +143,7 @@ class MangaReaderViewModel(
                 loadingChapter = false,
                 error = "No chapters available to read.",
             )
-            return
+            return@coroutineScope
         }
 
         mutableState.value = mutableState.value.copy(
@@ -141,10 +154,25 @@ class MangaReaderViewModel(
         loadChapter(targetChapter.id, startPageOverride = null)
     }
 
+    fun setWebtoonTargetWidthPx(widthPx: Int) {
+        val clamped = widthPx.coerceAtLeast(360)
+        if (webtoonTargetWidthPx != clamped) {
+            webtoonTargetWidthPx = clamped
+        }
+    }
+
+    private fun cancelAllPageFetchJobs() {
+        val keys = pageFetchJobs.keys.toList()
+        for (k in keys) {
+            pageFetchJobs.remove(k)?.cancel()
+        }
+    }
+
     fun loadChapter(chapterId: String, startPageOverride: Int? = 0, startAtEnd: Boolean = false) {
         loadJob?.cancel()
         preloadNextJob?.cancel()
-        prefetchJob?.cancel()
+        predecodeJob?.cancel()
+        cancelAllPageFetchJobs()
         loadJob = viewModelScope.launch {
             val current = mutableState.value
             val chapters = current.chapters
@@ -183,6 +211,14 @@ class MangaReaderViewModel(
                     else -> chapter.lastPageRead
                 }.coerceIn(0, (block.pages.size - 1).coerceAtLeast(0))
 
+                // If the starting page is already on disk (downloaded or cached), warm its bitmap
+                // briefly so Frame 1 renders crisp artwork with zero spinner flash.
+                block.pages.getOrNull(startPage)?.takeIf { it.isReady }?.let { firstReady ->
+                    withTimeoutOrNull(65L) {
+                        withContext(decodeDispatcher) { predecodeEntry(chapter.id, firstReady) }
+                    }
+                }
+
                 val nextGen = mutableState.value.streamGeneration + 1
                 mutableState.value = mutableState.value.copy(
                     loadedChapters = listOf(block),
@@ -202,7 +238,8 @@ class MangaReaderViewModel(
                 if (!block.offline) {
                     ensurePagesLoadedAround(chapter.id, startPage)
                 }
-                if (block.pages.size <= 4 && nextChapter != null) {
+                schedulePredecodeAround(chapter.id, startPage, startPage)
+                if (block.pages.size <= 6 && nextChapter != null) {
                     preloadNextChapterInStream()
                 }
                 // Check if single-page chapter is already finished on open.
@@ -223,17 +260,11 @@ class MangaReaderViewModel(
     private suspend fun resolveChapterBlock(chapter: MangaChapterEntity): LoadedChapterBlock {
         val source = repo.resolveChapterPages(chapter)
         val initialPages = when (source) {
-            is MangaPageSource.Local -> source.files.mapIndexed { idx, file ->
-                val dims = withContext(Dispatchers.IO) { MangaImageTiling.measureImage(file) }
-                MangaPageEntry(
-                    index = idx,
-                    file = file,
-                    widthPx = dims?.first ?: 0,
-                    heightPx = dims?.second ?: 0,
-                )
+            is MangaPageSource.Local -> withContext(Dispatchers.IO) {
+                measureLocalFilesFast(source.files)
             }
-            is MangaPageSource.Remote -> source.urls.mapIndexed { idx, url ->
-                MangaPageEntry(index = idx, remoteUrl = url, loading = false)
+            is MangaPageSource.Remote -> withContext(Dispatchers.IO) {
+                hydrateRemoteEntriesFromDiskCache(chapter.id, source.urls)
             }
         }
         return LoadedChapterBlock(
@@ -243,6 +274,98 @@ class MangaReaderViewModel(
             loading = false,
             error = null,
         )
+    }
+
+    private suspend fun measureLocalFilesFast(files: List<File>): List<MangaPageEntry> {
+        if (files.size <= 12) {
+            return files.mapIndexed { idx, file ->
+                val dims = MangaImageTiling.measureImage(file)
+                MangaPageEntry(
+                    index = idx,
+                    file = file,
+                    widthPx = dims?.first ?: 0,
+                    heightPx = dims?.second ?: 0,
+                    isReady = dims != null || (file.isFile && file.length() > 0L),
+                )
+            }
+        }
+        val out = arrayOfNulls<MangaPageEntry>(files.size)
+        val chunkSize = (files.size + 3) / 4
+        coroutineScope {
+            var start = 0
+            while (start < files.size) {
+                val from = start
+                val to = (start + chunkSize).coerceAtMost(files.size)
+                launch(Dispatchers.IO) {
+                    for (idx in from until to) {
+                        val file = files[idx]
+                        val dims = MangaImageTiling.measureImage(file)
+                        out[idx] = MangaPageEntry(
+                            index = idx,
+                            file = file,
+                            widthPx = dims?.first ?: 0,
+                            heightPx = dims?.second ?: 0,
+                            isReady = dims != null || (file.isFile && file.length() > 0L),
+                        )
+                    }
+                }
+                start = to
+            }
+        }
+        return out.map { it!! }
+    }
+
+    private suspend fun hydrateRemoteEntriesFromDiskCache(chapterId: String, urls: List<String>): List<MangaPageEntry> {
+        if (urls.size <= 16) {
+            return urls.mapIndexed { idx, url ->
+                val cached = repo.cachedRemotePage(chapterId, idx)
+                if (cached != null) {
+                    val dims = MangaImageTiling.measureImage(cached)
+                    MangaPageEntry(
+                        index = idx,
+                        remoteUrl = url,
+                        file = cached,
+                        widthPx = dims?.first ?: 0,
+                        heightPx = dims?.second ?: 0,
+                        isReady = true,
+                        loading = false,
+                    )
+                } else {
+                    MangaPageEntry(index = idx, remoteUrl = url, isReady = false, loading = false)
+                }
+            }
+        }
+        val out = arrayOfNulls<MangaPageEntry>(urls.size)
+        val chunkSize = (urls.size + 3) / 4
+        coroutineScope {
+            var start = 0
+            while (start < urls.size) {
+                val from = start
+                val to = (start + chunkSize).coerceAtMost(urls.size)
+                launch(Dispatchers.IO) {
+                    for (idx in from until to) {
+                        val url = urls[idx]
+                        val cached = repo.cachedRemotePage(chapterId, idx)
+                        out[idx] = if (cached != null) {
+                            val dims = MangaImageTiling.measureImage(cached)
+                            MangaPageEntry(
+                                index = idx,
+                                remoteUrl = url,
+                                file = cached,
+                                widthPx = dims?.first ?: 0,
+                                heightPx = dims?.second ?: 0,
+                                isReady = true,
+                                loading = false,
+                            )
+                        } else {
+                            MangaPageEntry(index = idx, remoteUrl = url, isReady = false, loading = false)
+                        }
+                    }
+                }
+                start = to
+            }
+        }
+        return out.map { it!! }
     }
 
     fun preloadNextChapterInStream() {
@@ -275,11 +398,25 @@ class MangaReaderViewModel(
                         streamNextChapter = afterNext,
                     )
                 }
-                if (!block.offline && block.pages.isNotEmpty()) {
-                    // Warm up the first few pages of the newly appended chapter so crossing is instant.
-                    val warmCount = preferences.value.mangaPreloadPages.coerceIn(1, 4).coerceAtMost(block.pages.size)
-                    for (idx in 0 until warmCount) {
-                        launch(Dispatchers.IO) { fetchSinglePage(block.chapter.id, idx) }
+                if (block.pages.isNotEmpty()) {
+                    if (!block.offline) {
+                        // Warm up the first pages of the newly appended chapter so crossing is instant.
+                        val warmCount = preferences.value.mangaPreloadPages.coerceIn(2, 5).coerceAtMost(block.pages.size)
+                        for (idx in 0 until warmCount) {
+                            val entry = block.pages[idx]
+                            if (!entry.isReady) {
+                                launchPageFetch(block.chapter.id, idx, highPriority = false)
+                            } else if (idx == 0) {
+                                viewModelScope.launch(decodeDispatcher) { predecodeEntry(block.chapter.id, entry) }
+                            }
+                        }
+                    } else {
+                        // Pre-decode first 2 pages of offline next chapter into bitmap cache.
+                        viewModelScope.launch(decodeDispatcher) {
+                            for (idx in 0 until minOf(2, block.pages.size)) {
+                                predecodeEntry(block.chapter.id, block.pages[idx])
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -389,7 +526,14 @@ class MangaReaderViewModel(
             val updatedChapters = if (!incognito) {
                 st.chapters.map { if (it.id == updatedChapter.id) updatedChapter else it }
             } else st.chapters
-            val updatedBlocks = if (!incognito) {
+            // Preserve loadedChapters reference identity when only lastPageRead/lastReadAt changed so
+            // Webtoon/Paged canvases don't rebuild rowItems/slots or restart scroll collectors on every turn.
+            val existingBlock = st.loadedChapters.firstOrNull { it.chapter.id == updatedChapter.id }
+            val blockMetaChanged = !incognito && existingBlock != null && (
+                existingBlock.chapter.isRead != updatedChapter.isRead ||
+                    existingBlock.chapter.isBookmarked != updatedChapter.isBookmarked
+                )
+            val updatedBlocks = if (blockMetaChanged) {
                 st.loadedChapters.map { if (it.chapter.id == updatedChapter.id) it.copy(chapter = updatedChapter) else it }
             } else st.loadedChapters
             val activeBlock = updatedBlocks.firstOrNull { it.chapter.id == updatedChapter.id }
@@ -416,12 +560,14 @@ class MangaReaderViewModel(
         if (!block.offline) {
             ensurePagesLoadedAround(chapter.id, clamped, clampedEnd)
         }
+        schedulePredecodeAround(chapter.id, clamped, clampedEnd)
 
-        // Seamless preloading: when approaching the end of the last loaded chapter, queue the next chapter.
+        // Seamless preloading: when approaching the end of the last loaded chapter, queue the next chapter early.
         val lastLoaded = mutableState.value.loadedChapters.lastOrNull()
         if (lastLoaded != null && lastLoaded.chapter.id == chapterId) {
             val pagesRemaining = (total - 1) - clampedEnd
-            if (pagesRemaining <= 3 && mutableState.value.streamNextChapter != null) {
+            val triggerWindow = maxOf(5, preferences.value.mangaPreloadPages)
+            if (pagesRemaining <= triggerWindow && mutableState.value.streamNextChapter != null) {
                 preloadNextChapterInStream()
             }
         }
@@ -524,41 +670,143 @@ class MangaReaderViewModel(
 
     fun ensurePagesLoadedAround(chapterId: String, startIndex: Int, endIndex: Int = startIndex) {
         val preload = preferences.value.mangaPreloadPages.coerceIn(1, 8)
-        prefetchJob?.cancel()
-        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            val block = mutableState.value.loadedChapters.firstOrNull { it.chapter.id == chapterId } ?: return@launch
+        val block = mutableState.value.loadedChapters.firstOrNull { it.chapter.id == chapterId } ?: return
+        val pages = block.pages
+        if (pages.isEmpty()) return
+        val lo = startIndex.coerceIn(0, pages.lastIndex)
+        val hi = endIndex.coerceIn(lo, pages.lastIndex)
+
+        // Visible pages + immediate next page get unthrottled top priority; lookahead uses bounded concurrency.
+        val highPrioritySet = HashSet<Int>((hi - lo) + 2)
+        for (idx in lo..hi) highPrioritySet += idx
+        if (hi + 1 in pages.indices) highPrioritySet += (hi + 1)
+
+        val keepSet = HashSet<String>(preload + (hi - lo) + 6)
+        val order = buildList {
+            for (idx in lo..hi) add(idx)
+            for (offset in 1..preload) {
+                if (hi + offset in pages.indices) add(hi + offset)
+            }
+            if (lo - 1 in pages.indices) add(lo - 1)
+        }.distinct()
+        for (idx in order) keepSet += "$chapterId:$idx"
+
+        val loaded = mutableState.value.loadedChapters
+        val blockIdx = loaded.indexOfFirst { it.chapter.id == chapterId }
+        val nextBlock = if (blockIdx >= 0 && blockIdx < loaded.lastIndex) loaded[blockIdx + 1] else null
+        val nextWarmIndices = if (nextBlock != null && !nextBlock.offline && hi >= (pages.size - preload - 2).coerceAtLeast(0)) {
+            val warm = preload.coerceIn(2, 4).coerceAtMost(nextBlock.pages.size)
+            (0 until warm).toList().also { list -> list.forEach { keepSet += "${nextBlock.chapter.id}:$it" } }
+        } else emptyList()
+
+        // Cancel only stale fetch jobs far outside the active window; never cancel in-window fetches!
+        val keepLo = (lo - 2).coerceAtLeast(0)
+        val keepHi = (hi + preload + 2).coerceAtMost(pages.lastIndex)
+        for ((key, job) in pageFetchJobs) {
+            if (key in keepSet) continue
+            val sameChapter = key.startsWith("$chapterId:")
+            val idx = if (sameChapter) key.substringAfterLast(':').toIntOrNull() else null
+            if (!sameChapter || idx == null || idx !in keepLo..keepHi) {
+                if (pageFetchJobs.remove(key, job)) job.cancel()
+            }
+        }
+
+        for (idx in order) {
+            val entry = pages.getOrNull(idx) ?: continue
+            if (!entry.isReady && !entry.loading && entry.remoteUrl != null) {
+                launchPageFetch(chapterId, idx, highPriority = idx in highPrioritySet)
+            }
+        }
+        if (nextBlock != null) {
+            for (nextIdx in nextWarmIndices) {
+                val entry = nextBlock.pages.getOrNull(nextIdx) ?: continue
+                if (!entry.isReady && !entry.loading && entry.remoteUrl != null) {
+                    launchPageFetch(nextBlock.chapter.id, nextIdx, highPriority = false)
+                }
+            }
+        }
+    }
+
+    private fun launchPageFetch(chapterId: String, pageIndex: Int, highPriority: Boolean) {
+        val jobKey = "$chapterId:$pageIndex"
+        if (pageFetchJobs[jobKey]?.isActive == true) return
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (highPriority) {
+                    fetchSinglePage(chapterId, pageIndex)
+                } else {
+                    preloadSemaphore.withPermit {
+                        fetchSinglePage(chapterId, pageIndex)
+                    }
+                }
+            } finally {
+                pageFetchJobs.remove(jobKey)
+            }
+        }
+        val prev = pageFetchJobs.putIfAbsent(jobKey, job)
+        if (prev != null && prev.isActive) {
+            job.cancel()
+        }
+    }
+
+    private fun schedulePredecodeAround(chapterId: String, startIndex: Int, endIndex: Int) {
+        predecodeJob?.cancel()
+        predecodeJob = viewModelScope.launch(decodeDispatcher) {
+            val st = mutableState.value
+            val block = st.loadedChapters.firstOrNull { it.chapter.id == chapterId } ?: return@launch
             val pages = block.pages
             if (pages.isEmpty()) return@launch
             val lo = startIndex.coerceIn(0, pages.lastIndex)
             val hi = endIndex.coerceIn(lo, pages.lastIndex)
             val order = buildList {
-                // Prioritize every page currently visible in the viewport (critical for chapters with many small images).
                 for (idx in lo..hi) add(idx)
-                for (offset in 1..preload) {
+                for (offset in 1..3) {
                     if (hi + offset in pages.indices) add(hi + offset)
                 }
                 if (lo - 1 in pages.indices) add(lo - 1)
             }.distinct()
             for (idx in order) {
                 ensureActive()
-                val latestBlock = mutableState.value.loadedChapters.firstOrNull { it.chapter.id == chapterId } ?: return@launch
-                val entry = latestBlock.pages.getOrNull(idx) ?: continue
-                if (!entry.isReady && !entry.loading && entry.remoteUrl != null) {
-                    launch { fetchSinglePage(chapterId, idx) }
+                val entry = mutableState.value.loadedChapters
+                    .firstOrNull { it.chapter.id == chapterId }
+                    ?.pages
+                    ?.getOrNull(idx)
+                    ?: continue
+                if (entry.isReady) {
+                    predecodeEntry(chapterId, entry)
                 }
             }
-            // Also prefetch the first pages of the following loaded block when near the end.
-            val loaded = mutableState.value.loadedChapters
-            val blockIdx = loaded.indexOfFirst { it.chapter.id == chapterId }
-            val nextBlock = if (blockIdx >= 0 && blockIdx < loaded.lastIndex) loaded[blockIdx + 1] else null
-            if (nextBlock != null && !nextBlock.offline && hi >= (pages.size - preload - 1).coerceAtLeast(0)) {
-                val warm = preload.coerceAtMost(3).coerceAtMost(nextBlock.pages.size)
-                for (nextIdx in 0 until warm) {
-                    val entry = nextBlock.pages.getOrNull(nextIdx) ?: continue
-                    if (!entry.isReady && !entry.loading && entry.remoteUrl != null) {
-                        launch { fetchSinglePage(nextBlock.chapter.id, nextIdx) }
-                    }
+        }
+    }
+
+    private suspend fun predecodeEntry(chapterId: String, page: MangaPageEntry) {
+        val file = page.file ?: return
+        if (!page.isReady) return
+        val mode = mutableState.value.readerMode
+        val cropBorders = preferences.value.mangaCropBorders
+        if (mode == MangaReaderMode.WEBTOON) {
+            if (page.widthPx <= 0 || page.heightPx <= 0) return
+            val targetW = webtoonTargetWidthPx
+            val slices = MangaImageTiling.computeStripSlices(page.index, page.widthPx, page.heightPx)
+            // Pre-decode up to the first 3 slices of tall strips immediately; remaining slices decode on demand.
+            val count = minOf(slices.size, 3)
+            for (i in 0 until count) {
+                val slice = slices[i]
+                val key = MangaBitmapCache.sliceKey(chapterId, slice.key, targetW, cropBorders)
+                bitmapCache.getOrDecode(key, decodeDispatcher) {
+                    MangaImageTiling.decodeSliceBitmap(file, slice, targetW, cropBorders)
                 }
+            }
+        } else {
+            val key = MangaBitmapCache.pageKey(chapterId, page.index, cropBorders)
+            bitmapCache.getOrDecode(key, decodeDispatcher) {
+                MangaImageTiling.decodePageBitmap(
+                    file = file,
+                    maxSidePx = 2400,
+                    cropBorders = cropBorders,
+                    knownWidthPx = page.widthPx,
+                    knownHeightPx = page.heightPx,
+                )
             }
         }
     }
@@ -573,11 +821,27 @@ class MangaReaderViewModel(
         try {
             val file = repo.loadRemotePageToCache(chapterId, pageIndex, url)
             val dims = withContext(Dispatchers.IO) { MangaImageTiling.measureImage(file) }
+            val readyEntry = entry.copy(
+                file = file,
+                widthPx = dims?.first ?: 0,
+                heightPx = dims?.second ?: 0,
+                isReady = true,
+                loading = false,
+                error = null,
+            )
+            // Pre-decode into bitmapCache before/alongside UI emission when near the current page so
+            // Compose hits memory cache synchronously without a second decode-spinner frame.
+            val st = mutableState.value
+            val nearCurrent = st.currentChapter?.id == chapterId && pageIndex in (st.currentPage - 1)..(st.currentPage + 3)
+            if (nearCurrent) {
+                viewModelScope.launch(decodeDispatcher) { predecodeEntry(chapterId, readyEntry) }
+            }
             updatePageEntry(chapterId, pageIndex) {
                 it.copy(
                     file = file,
-                    widthPx = dims?.first ?: 0,
-                    heightPx = dims?.second ?: 0,
+                    widthPx = readyEntry.widthPx,
+                    heightPx = readyEntry.heightPx,
+                    isReady = true,
                     loading = false,
                     error = null,
                 )
@@ -586,6 +850,9 @@ class MangaReaderViewModel(
             updatePageEntry(chapterId, pageIndex) { it.copy(loading = false) }
             throw e
         } catch (e: Exception) {
+            if (e.message?.contains("HTTP 404") == true || e.message?.contains("HTTP 410") == true) {
+                repo.invalidateChapterPageUrls(block.chapter)
+            }
             updatePageEntry(chapterId, pageIndex) {
                 it.copy(loading = false, error = LibraryRepository.userMessage(e))
             }
@@ -674,8 +941,10 @@ class MangaReaderViewModel(
     override fun onCleared() {
         loadJob?.cancel()
         preloadNextJob?.cancel()
-        prefetchJob?.cancel()
+        predecodeJob?.cancel()
+        cancelAllPageFetchJobs()
         onBackground()
         bitmapCache.clear()
+        MangaImageTiling.clearDecoderPool()
     }
 }

@@ -569,7 +569,7 @@ class SuwayomiClient(
                         var total = 0L
                         body.byteStream().use { input ->
                             temp.outputStream().use { output ->
-                                val buf = ByteArray(16 * 1024)
+                                val buf = ByteArray(64 * 1024)
                                 while (true) {
                                     currentCoroutineContext().ensureActive()
                                     val n = input.read(buf)

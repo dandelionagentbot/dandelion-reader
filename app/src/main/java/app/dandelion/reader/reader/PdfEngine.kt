@@ -35,15 +35,17 @@ class PdfEngine private constructor(
 ) : AutoCloseable {
     private val pageList = CopyOnWriteArrayList(initialPages)
     val pages: List<PageSize> get() = pageList
-    private val budget = (Runtime.getRuntime().maxMemory() / 5).coerceIn(20L * 1024 * 1024, 64L * 1024 * 1024).toInt()
-    val tileBudget = budget * 2 / 3
+    private val budget = (Runtime.getRuntime().maxMemory() / 4).coerceIn(24L * 1024 * 1024, 96L * 1024 * 1024).toInt()
+    private val previewBudget = budget * 22 / 100
+    val tileBudget = budget - previewBudget
     private fun cache(bytes: Int) = object : LruCache<RenderKey, Bitmap>(bytes) {
         override fun sizeOf(key: RenderKey, value: Bitmap) = value.allocationByteCount
         // Do not recycle an evicted bitmap: Android's render thread may still reference it.
     }
-    private val previews = cache(budget / 3)
+    private val previews = cache(previewBudget)
     private val tiles = cache(tileBudget)
-    private val linksCache = LruCache<Int, List<PdfLink>>(24)
+    private val latestFullPageKey = ConcurrentHashMap<Int, RenderKey>()
+    private val linksCache = LruCache<Int, List<PdfLink>>(32)
     private val crops = ConcurrentHashMap<Int, PageCrop>(initialCrops)
     private val requests = Channel<List<RenderKey>>(Channel.CONFLATED)
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -54,6 +56,7 @@ class PdfEngine private constructor(
     @Volatile private var cropsDirty = false
     private var lastCropFlushAt = 0L
     private val failed = java.util.Collections.synchronizedSet(HashSet<RenderKey>())
+    val firstRenderDone = CompletableDeferred<Unit>()
     @Volatile var cropEnabled: Boolean = initialCropEnabled; private set
     @Volatile var onRendered: (() -> Unit)? = null
     @Volatile var onCropUpdated: (() -> Unit)? = null
@@ -73,9 +76,17 @@ class PdfEngine private constructor(
                         measureNextChunk()
                         continue
                     } else {
-                        closeRenderPage()
                         maybeFlushCrops(force = true)
-                        requests.receive()
+                        // Keep the active native PdfRenderer.Page warm briefly so pinch-zoom and
+                        // incremental tile batches reuse PDFium's parsed page & decoded-image cache.
+                        if (renderPage != null) {
+                            withTimeoutOrNull(PAGE_IDLE_KEEPALIVE_MS) { requests.receive() } ?: run {
+                                closeRenderPage()
+                                requests.receive()
+                            }
+                        } else {
+                            requests.receive()
+                        }
                     }
                     var index = 0
                     while (index < work.size && isActive) {
@@ -90,22 +101,27 @@ class PdfEngine private constructor(
                                 recordCrop(key.page, result)
                             } else {
                                 tiles.put(key, result)
+                                if (key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE) {
+                                    latestFullPageKey[key.page] = key
+                                }
                             }
+                            if (!firstRenderDone.isCompleted) firstRenderDone.complete(Unit)
                         } catch (_: OutOfMemoryError) {
                             closeRenderPage()
-                            tiles.evictAll(); previews.evictAll(); lastRequest = emptyList(); failed += key; onError?.invoke()
+                            tiles.evictAll(); previews.evictAll(); latestFullPageKey.clear()
+                            lastRequest = emptyList(); failed += key; onError?.invoke()
                         } catch (_: Exception) { closeRenderPage(); failed += key; onError?.invoke() }
                         onRendered?.invoke()
                         maybeFlushCrops(force = false)
                     }
-                    closeRenderPage()
                 }
             } finally {
+                if (!firstRenderDone.isCompleted) firstRenderDone.complete(Unit)
                 maybeFlushCrops(force = true)
                 try { closeRenderPage() }
                 finally {
                     try { renderer.close() }
-                    finally { previews.evictAll(); tiles.evictAll(); linksCache.evictAll(); dispatcher.close() }
+                    finally { previews.evictAll(); tiles.evictAll(); latestFullPageKey.clear(); linksCache.evictAll(); dispatcher.close() }
                 }
             }
         }
@@ -142,6 +158,7 @@ class PdfEngine private constructor(
     }
 
     fun cropFor(page: Int): PageCrop = if (cropEnabled) crops[page] ?: PageCrop() else PageCrop()
+    fun hasCrop(page: Int): Boolean = crops.containsKey(page)
 
     fun effectivePages(): List<PageSize> {
         val snapshot = ArrayList(pageList)
@@ -157,6 +174,7 @@ class PdfEngine private constructor(
         if (cropEnabled == enabled) return
         cropEnabled = enabled
         tiles.evictAll()
+        latestFullPageKey.clear()
         lastRequest = emptyList()
     }
 
@@ -167,6 +185,7 @@ class PdfEngine private constructor(
         cropsDirty = true
         if (cropEnabled && detected.isCropped) {
             tiles.snapshot().keys.filter { it.page == page }.forEach { tiles.remove(it) }
+            latestFullPageKey.remove(page)
             lastRequest = emptyList()
             onCropUpdated?.invoke()
         }
@@ -194,7 +213,24 @@ class PdfEngine private constructor(
     }
 
     fun bitmap(key: RenderKey): Bitmap? = if (key.level == 0) previews.get(key) else tiles.get(key)
+
+    fun bestFullPageBitmap(page: Int): Bitmap? {
+        val key = latestFullPageKey[page] ?: return null
+        val bmp = tiles.get(key)
+        if (bmp == null) latestFullPageKey.remove(page, key)
+        return bmp
+    }
+
+    fun canUseFullPage(fullWidth: Int, fullHeight: Int): Boolean =
+        fullWidth <= MAX_SINGLE_PASS_WIDTH &&
+            fullHeight <= MAX_SINGLE_PASS_HEIGHT &&
+            fullWidth.toLong() * fullHeight * 4L <= (tileBudget / 3L)
+
     fun cachedLinks(page: Int): List<PdfLink>? = linksCache.get(page)
+
+    fun putCachedLinks(page: Int, links: List<PdfLink>) {
+        if (!closed && page in pageList.indices) linksCache.put(page, links)
+    }
 
     fun request(keys: List<RenderKey>) {
         if (!closed && keys != lastRequest) {
@@ -204,15 +240,74 @@ class PdfEngine private constructor(
         }
     }
 
+    /**
+     * Immediately enqueues the initial page (and next page) at screen-fitted resolution so the
+     * render thread starts producing sharp bitmaps while ReaderActivity is still inflating.
+     */
+    fun prewarmViewport(page: Int, viewportWidthPx: Int, viewportHeightPx: Int, continuous: Boolean) {
+        if (closed || page !in pageList.indices || viewportWidthPx <= 0 || viewportHeightPx <= 0) return
+        val keys = ArrayList<RenderKey>(6)
+        val targets = listOfNotNull(
+            page,
+            (page + 1).takeIf { it in pageList.indices },
+        )
+        for (p in targets) {
+            if (cropEnabled && !crops.containsKey(p)) {
+                keys += RenderKey(p)
+            }
+            val source = pageList[p]
+            val crop = cropFor(p)
+            val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
+            val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
+            val fittedScale = if (continuous) {
+                viewportWidthPx.toFloat() / croppedW
+            } else {
+                min(viewportWidthPx.toFloat() / croppedW, viewportHeightPx.toFloat() / croppedH)
+            }
+            val quality = min(1f, sqrt(tileBudget / (viewportWidthPx.toFloat() * viewportHeightPx * 4f * 1.8f)))
+            val level = levelForScale(fittedScale * quality)
+            val renderScale = scaleForLevel(level)
+            val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
+            val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
+            if (canUseFullPage(fullW, fullH)) {
+                keys += RenderKey(p, level, FULL_PAGE_TILE, FULL_PAGE_TILE)
+            } else {
+                keys += RenderKey(p)
+            }
+        }
+        if (keys.isNotEmpty()) request(keys)
+    }
+
     fun pageFailed(page: Int) = failed.contains(RenderKey(page))
 
     fun previewScale(page: Int): Float {
         val p = pageList[page]
         return minOf(
-            480f / p.width,
-            sqrt(400_000f / (p.width * p.height)),
+            360f / p.width,
+            sqrt(240_000f / (p.width * p.height)),
             4096f / max(p.width, p.height),
         )
+    }
+
+    suspend fun prefetchLinksBatch(pagesToLoad: List<Int>) {
+        if (closed) return
+        val missing = pagesToLoad.distinct().filter { it in pageList.indices && linksCache.get(it) == null }
+        if (missing.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 35) {
+            for (idx in missing) {
+                currentCoroutineContext().ensureActive()
+                if (closed) break
+                val loaded = linksNative(idx)
+                linksCache.put(idx, loaded)
+            }
+        } else {
+            val loadedMap = withContext(Dispatchers.IO) {
+                PdfDocumentTools.readLinksBatch(file, missing, ArrayList(pageList), pageList.size, appContext)
+            }
+            for ((idx, links) in loadedMap) {
+                linksCache.put(idx, links)
+            }
+        }
     }
 
     suspend fun linksForPage(page: Int): List<PdfLink> {
@@ -369,18 +464,20 @@ class PdfEngine private constructor(
     private fun render(key: RenderKey): Bitmap {
         val openedPage = pageFor(key.page)
         val size = pageList[key.page]
-        val scale = if (key.level == 0) previewScale(key.page) else scaleForLevel(key.level)
-        val crop = if (key.level == 0) PageCrop() else cropFor(key.page)
+        val isPreview = key.level == 0
+        val isFullPage = !isPreview && key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE
+        val scale = if (isPreview) previewScale(key.page) else scaleForLevel(key.level)
+        val crop = if (isPreview) PageCrop() else cropFor(key.page)
         val sourceW = size.width * crop.widthFraction
         val sourceH = size.height * crop.heightFraction
         val originX = size.width * crop.left
         val originY = size.height * crop.top
         val fullWidth = ceil(sourceW * scale).toInt().coerceAtLeast(1)
         val fullHeight = ceil(sourceH * scale).toInt().coerceAtLeast(1)
-        val x = if (key.level == 0) 0 else key.x * TILE
-        val y = if (key.level == 0) 0 else key.y * TILE
-        val width = if (key.level == 0) fullWidth else min(TILE, fullWidth - x)
-        val height = if (key.level == 0) fullHeight else min(TILE, fullHeight - y)
+        val x = if (isPreview || isFullPage) 0 else key.x * TILE
+        val y = if (isPreview || isFullPage) 0 else key.y * TILE
+        val width = if (isPreview || isFullPage) fullWidth else min(TILE, fullWidth - x)
+        val height = if (isPreview || isFullPage) fullHeight else min(TILE, fullHeight - y)
         require(width > 0 && height > 0)
         val bitmap = createBitmap(width, height)
         bitmap.eraseColor(Color.WHITE)
@@ -403,8 +500,12 @@ class PdfEngine private constructor(
     }
 
     companion object {
-        const val TILE = 512
-        const val LAZY_OPEN_THRESHOLD = 40
+        const val TILE = 768
+        const val FULL_PAGE_TILE = -1
+        const val MAX_SINGLE_PASS_WIDTH = 1600
+        const val MAX_SINGLE_PASS_HEIGHT = 2400
+        const val LAZY_OPEN_THRESHOLD = 24
+        private const val PAGE_IDLE_KEEPALIVE_MS = 1500L
         // Relative density buckets also work for very large engineering sheets at fitted scales < .25.
         fun levelForScale(scale: Float): Int = (ceil(log2(scale.toDouble().coerceAtLeast(1e-9)) * 4).toInt() + 128).coerceAtLeast(1)
         fun scaleForLevel(level: Int): Float = 2.0.pow((level - 128) / 4.0).toFloat()
@@ -419,7 +520,9 @@ class PdfEngine private constructor(
             onPagesMeasured: ((List<PageSize>) -> Unit)? = null,
             onCropsChanged: ((Map<Int, PageCrop>) -> Unit)? = null,
         ): PdfEngine {
-            val dispatcher = Executors.newSingleThreadExecutor { task -> Thread(task, "pdf-render").apply { priority = Thread.NORM_PRIORITY - 1 } }.asCoroutineDispatcher()
+            val dispatcher = Executors.newSingleThreadExecutor { task ->
+                Thread(task, "pdf-render").apply { priority = (Thread.NORM_PRIORITY + 1).coerceAtMost(Thread.MAX_PRIORITY) }
+            }.asCoroutineDispatcher()
             var created: PdfEngine? = null
             try {
                 val result = withContext(dispatcher) {
@@ -447,10 +550,10 @@ class PdfEngine private constructor(
                                 measured
                             }
                             else -> {
-                                // Fast open for large books: measure only a tiny window around initialPage
+                                // Instant open for large books: measure only initialPage and immediate neighbors
                                 // and let the background render loop refine the rest when idle.
                                 val window = linkedSetOf(safeInitial, 0)
-                                for (delta in -2..2) {
+                                for (delta in -1..1) {
                                     val idx = (safeInitial + delta).coerceIn(0, count - 1)
                                     window += idx
                                 }

@@ -248,6 +248,7 @@ private fun MangaReaderScreen(
                     onRetryPage = vm::retryPage,
                     onToggleControls = { controls = !controls },
                     onLoadPreviousAtEnd = { vm.loadPreviousChapter(startAtEnd = true) },
+                    onTargetWidthChanged = vm::setWebtoonTargetWidthPx,
                     jumpRequests = jumpRequests,
                     volumeKeyEvents = activity.volumeKeyEvents,
                 )
@@ -588,6 +589,7 @@ private fun WebtoonReaderCanvas(
     onRetryPage: (String, Int) -> Unit,
     onToggleControls: () -> Unit,
     onLoadPreviousAtEnd: () -> Unit,
+    onTargetWidthChanged: (Int) -> Unit,
     jumpRequests: MutableSharedFlow<Pair<String, Int>>,
     volumeKeyEvents: MutableSharedFlow<Int>,
 ) {
@@ -596,6 +598,8 @@ private fun WebtoonReaderCanvas(
     val containerSize = LocalWindowInfo.current.containerSize
     val screenWidthPx = containerSize.width.coerceAtLeast(360)
     val screenHeightPx = containerSize.height.coerceAtLeast(640)
+    val effectiveTargetWidthPx = (screenWidthPx - with(density) { (sidePaddingDp * 2).dp.roundToPx() }).coerceAtLeast(360)
+    LaunchedEffect(effectiveTargetWidthPx) { onTargetWidthChanged(effectiveTargetWidthPx) }
 
     // Build continuous multi-chapter vertical stream with minimalist dividers between chapters.
     val rowItems = remember(loadedChapters, streamPrevChapter, streamNextChapter, loadingNextChapter, nextChapterError) {
@@ -1033,7 +1037,7 @@ private fun WebtoonReaderCanvas(
                             chapterId = row.chapterId,
                             page = row.page,
                             slice = row.slice,
-                            targetWidthPx = (screenWidthPx - with(density) { (sidePaddingDp * 2).dp.roundToPx() }).coerceAtLeast(360),
+                            targetWidthPx = effectiveTargetWidthPx,
                             cropBorders = cropBorders,
                             bitmapCache = bitmapCache,
                         )
@@ -1095,16 +1099,15 @@ private fun WebtoonSliceTile(
     bitmapCache: MangaBitmapCache,
 ) {
     val file = page.file ?: return
-    val cacheKey = "$chapterId:${slice.key}:$targetWidthPx:$cropBorders"
+    val cacheKey = MangaBitmapCache.sliceKey(chapterId, slice.key, targetWidthPx, cropBorders)
     var bitmap by remember(cacheKey) { mutableStateOf(bitmapCache.get(cacheKey)) }
 
     LaunchedEffect(cacheKey, file.path) {
         if (bitmap == null) {
-            val decoded = withContext(Dispatchers.IO) {
+            val decoded = bitmapCache.getOrDecode(cacheKey, Dispatchers.IO) {
                 MangaImageTiling.decodeSliceBitmap(file, slice, targetWidthPx, cropBorders)
             }
             if (decoded != null) {
-                bitmapCache.put(cacheKey, decoded)
                 bitmap = decoded
             }
         }
@@ -1825,16 +1828,21 @@ private fun DecodedPageImage(
     bitmapCache: MangaBitmapCache,
 ) {
     val file = page.file ?: return
-    val cacheKey = "$chapterId:page:${page.index}:$cropBorders"
+    val cacheKey = MangaBitmapCache.pageKey(chapterId, page.index, cropBorders)
     var bitmap by remember(cacheKey) { mutableStateOf(bitmapCache.get(cacheKey)) }
 
     LaunchedEffect(cacheKey, file.path) {
         if (bitmap == null) {
-            val decoded = withContext(Dispatchers.IO) {
-                MangaImageTiling.decodePageBitmap(file, maxSidePx = 2400, cropBorders = cropBorders)
+            val decoded = bitmapCache.getOrDecode(cacheKey, Dispatchers.IO) {
+                MangaImageTiling.decodePageBitmap(
+                    file = file,
+                    maxSidePx = 2400,
+                    cropBorders = cropBorders,
+                    knownWidthPx = page.widthPx,
+                    knownHeightPx = page.heightPx,
+                )
             }
             if (decoded != null) {
-                bitmapCache.put(cacheKey, decoded)
                 bitmap = decoded
             }
         }

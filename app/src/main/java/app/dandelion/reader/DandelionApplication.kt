@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import app.dandelion.reader.data.*
+import app.dandelion.reader.reader.PdfPrewarmer
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import coil3.ImageLoader
@@ -44,10 +45,11 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     val mangaRepository by lazy {
         MangaRepository(this, database.manga(), database.library(), suwayomiConnections, preferences, applicationScope)
     }
+    val pdfPrewarmer by lazy { PdfPrewarmer(this) }
     val initialized = CompletableDeferred<Unit>()
 
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
-        .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.10).build() }.build()
+        .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }.build()
 
     override fun onCreate() {
         super.onCreate()

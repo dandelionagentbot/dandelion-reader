@@ -42,6 +42,8 @@ class LibraryRepository(
     private var refreshJob: Job? = null
     private var coverSyncJob: Job? = null
     private val coversInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val reconcileMutex = Mutex()
+    @Volatile private var lastReconcileAt = 0L
     private val mutableSync = MutableStateFlow(SyncStatus())
     val sync = mutableSync.asStateFlow()
     private val pdfDirectory = File(context.filesDir, "pdfs").apply { mkdirs() }
@@ -323,6 +325,14 @@ class LibraryRepository(
     }
 
     suspend fun localPdf(id: String): File? = withContext(Dispatchers.IO) {
+        // Fast path: avoid acquiring downloadMutation when an already-READY local PDF is intact on disk.
+        val fastDownload = dao.download(id)
+        if (fastDownload != null && fastDownload.state == DownloadEntity.READY) {
+            val file = pdfFile(id)
+            if (fastDownload.path == file.path && file.isFile && file.length() > 0L) {
+                return@withContext file
+            }
+        }
         downloadMutation.withLock { localPdfLocked(id) }
     }
 
@@ -544,7 +554,20 @@ class LibraryRepository(
         }
     }
 
-    suspend fun reconcileDownloads() = withContext(Dispatchers.IO) {
+    suspend fun reconcileDownloads(force: Boolean = false) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!force && lastReconcileAt > 0L && now - lastReconcileAt < 60_000L) return@withContext
+        if (!reconcileMutex.tryLock()) return@withContext
+        try {
+            if (!force && lastReconcileAt > 0L && System.currentTimeMillis() - lastReconcileAt < 60_000L) return@withContext
+            reconcileDownloadsInternal()
+            lastReconcileAt = System.currentTimeMillis()
+        } finally {
+            reconcileMutex.unlock()
+        }
+    }
+
+    private suspend fun reconcileDownloadsInternal() {
         pdfDirectory.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { partial ->
             val meta = File(partial.path + ".meta")
             val owner = PdfDownload.readOwner(meta)

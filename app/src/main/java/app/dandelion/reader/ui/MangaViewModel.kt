@@ -909,6 +909,15 @@ class MangaViewModel(
         detailChapterFilter.value = ChapterFilterMode.ALL
         detailError.value = null
         refreshActiveSeriesDetail(refreshOnline = refreshOnline)
+        // Speculatively prewarm the likely-next chapter while the user inspects the series sheet.
+        viewModelScope.launch(Dispatchers.IO) {
+            val chapters = repository.dao.chapters(seriesId)
+                .sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+            val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
+            if (next != null) {
+                repository.prewarmChapter(next.id, warmPageCount = 2)
+            }
+        }
     }
 
     fun openRemoteSeriesDetail(remote: RemoteMangaSeries) {
@@ -984,6 +993,7 @@ class MangaViewModel(
             }
             val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
             if (next != null) {
+                repository.prewarmChapter(next.id, warmPageCount = 3)
                 openChapter.value = seriesId to next.id
             } else {
                 openSeriesDetail(seriesId)
@@ -992,6 +1002,7 @@ class MangaViewModel(
     }
 
     fun openChapterInReader(seriesId: String, chapterId: String) {
+        repository.prewarmChapter(chapterId, warmPageCount = 3)
         openChapter.value = seriesId to chapterId
     }
 

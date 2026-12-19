@@ -549,6 +549,28 @@ class PdfReaderView(context: Context) : View(context) {
         return PointF(px, py)
     }
 
+    private fun enqueueSharpNeighbor(document: PdfEngine, g: ReadingGeometry, page: Int, quality: Float) {
+        if (page !in g.rects.indices) return
+        if (cropMargins && !document.hasCrop(page)) {
+            enqueueRender(RenderKey(page))
+        }
+        val rect = g.rects[page]
+        val crop = document.cropFor(page)
+        val source = document.pages[page]
+        val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
+        val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
+        val fittedScale = rect.width / croppedW
+        val level = PdfEngine.levelForScale(fittedScale * quality)
+        val renderScale = PdfEngine.scaleForLevel(level)
+        val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
+        val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
+        if (document.canUseFullPage(fullW, fullH)) {
+            enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE))
+        } else {
+            enqueueRender(RenderKey(page))
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val document = engine ?: return
@@ -570,8 +592,14 @@ class PdfReaderView(context: Context) : View(context) {
         }
         drawRequests.clear()
         seenRequests.clear()
-        // Paint previews first so a newly visible page immediately has content while sharp tiles finish.
-        for (i in visiblePageBuffer.indices) enqueueRender(RenderKey(visiblePageBuffer[i]))
+        val quality = min(1f, sqrt(document.tileBudget / (width.toFloat().coerceAtLeast(1f) * height.toFloat().coerceAtLeast(1f) * 4f * 1.8f)))
+        // During active scrubbing or when margin crops are still undetected, prioritize fast previews first.
+        for (i in visiblePageBuffer.indices) {
+            val p = visiblePageBuffer[i]
+            if (scrubbing || (cropMargins && !document.hasCrop(p))) {
+                enqueueRender(RenderKey(p))
+            }
+        }
         val cornerRadius = 2f * resources.displayMetrics.density
         for (idx in visiblePageBuffer.indices) {
             val page = visiblePageBuffer[idx]
@@ -584,40 +612,58 @@ class PdfReaderView(context: Context) : View(context) {
             destination.set(left, top, left + w, top + h)
             canvas.drawRect(destination, pagePaint)
             val crop = document.cropFor(page)
-            document.bitmap(RenderKey(page))?.let { preview ->
-                previewSrc.set(
-                    floor(preview.width * crop.left).toInt().coerceIn(0, preview.width - 1),
-                    floor(preview.height * crop.top).toInt().coerceIn(0, preview.height - 1),
-                    ceil(preview.width * crop.right).toInt().coerceIn(1, preview.width),
-                    ceil(preview.height * crop.bottom).toInt().coerceIn(1, preview.height),
-                )
-                canvas.drawBitmap(preview, previewSrc, destination, paint)
-            }
-            if (document.pageFailed(page)) canvas.drawText("Unable to render page ${page + 1}", left + w / 2, top + min(h / 2, height / 2f), errorPaint)
             val source = document.pages[page]
             val croppedSourceW = (source.width * crop.widthFraction).coerceAtLeast(1f)
             val croppedSourceH = (source.height * crop.heightFraction).coerceAtLeast(1f)
             val actualScale = w / croppedSourceW
-            val quality = min(1f, sqrt(document.tileBudget / (width.toFloat() * height * 4f * 1.8f)))
             val level = PdfEngine.levelForScale(actualScale * quality)
             val renderScale = PdfEngine.scaleForLevel(level)
             val fullW = ceil(croppedSourceW * renderScale).toInt().coerceAtLeast(1)
             val fullH = ceil(croppedSourceH * renderScale).toInt().coerceAtLeast(1)
-            val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
-            val startX = floor(max(0f, -left) / tileDisplaySize).toInt()
-            val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullW - 1) / PdfEngine.TILE)
-            val startY = floor(max(0f, -top) / tileDisplaySize).toInt()
-            val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullH - 1) / PdfEngine.TILE)
-            for (ty in startY..endY) for (tx in startX..endX) {
-                val key = RenderKey(page, level, tx, ty)
-                if (!scrubbing) enqueueRender(key)
-                document.bitmap(key)?.let { bitmap ->
-                    val tileLeft = left + tx * tileDisplaySize
-                    val tileTop = top + ty * tileDisplaySize
-                    destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / renderScale, tileTop + bitmap.height * actualScale / renderScale)
-                    canvas.drawBitmap(bitmap, null, destination, paint)
+            val useFullPage = document.canUseFullPage(fullW, fullH)
+            val fullPageKey = if (useFullPage) RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE) else null
+            val exactFullPage = fullPageKey?.let { document.bitmap(it) }
+
+            if (exactFullPage != null) {
+                canvas.drawBitmap(exactFullPage, null, destination, paint)
+            } else {
+                // Draw preview and/or best cached sharp full-page bitmap so zooming and page turns stay crisp.
+                val cachedSharp = document.bestFullPageBitmap(page)
+                if (cachedSharp != null) {
+                    canvas.drawBitmap(cachedSharp, null, destination, paint)
+                } else {
+                    document.bitmap(RenderKey(page))?.let { preview ->
+                        previewSrc.set(
+                            floor(preview.width * crop.left).toInt().coerceIn(0, preview.width - 1),
+                            floor(preview.height * crop.top).toInt().coerceIn(0, preview.height - 1),
+                            ceil(preview.width * crop.right).toInt().coerceIn(1, preview.width),
+                            ceil(preview.height * crop.bottom).toInt().coerceIn(1, preview.height),
+                        )
+                        canvas.drawBitmap(preview, previewSrc, destination, paint)
+                    }
+                }
+                if (fullPageKey != null) {
+                    if (!scrubbing) enqueueRender(fullPageKey)
+                } else {
+                    if (!scrubbing && cachedSharp == null) enqueueRender(RenderKey(page))
+                    val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
+                    val startX = floor(max(0f, -left) / tileDisplaySize).toInt()
+                    val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullW - 1) / PdfEngine.TILE)
+                    val startY = floor(max(0f, -top) / tileDisplaySize).toInt()
+                    val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullH - 1) / PdfEngine.TILE)
+                    for (ty in startY..endY) for (tx in startX..endX) {
+                        val key = RenderKey(page, level, tx, ty)
+                        if (!scrubbing) enqueueRender(key)
+                        document.bitmap(key)?.let { bitmap ->
+                            val tileLeft = left + tx * tileDisplaySize
+                            val tileTop = top + ty * tileDisplaySize
+                            destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / renderScale, tileTop + bitmap.height * actualScale / renderScale)
+                            canvas.drawBitmap(bitmap, null, destination, paint)
+                        }
+                    }
                 }
             }
+            if (document.pageFailed(page)) canvas.drawText("Unable to render page ${page + 1}", left + w / 2, top + min(h / 2, height / 2f), errorPaint)
             // Draw search highlights for this page.
             if (searchMatches.isNotEmpty()) {
                 for (i in searchMatches.indices) {
@@ -652,17 +698,36 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
         }
-        // Nearby low-cost page previews bridge even fast flings; skip neighbor prefetch during active slider scrubs
-        // so the renderer prioritizes the exact page under the user's finger.
+        // Prefetch sharp full-page renders for immediate neighbors (and previews slightly further out)
+        // so turning pages or scrolling delivers razor-sharp frames immediately. Skip during active scrubs.
         if (!scrubbing && mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
             val first = visiblePageBuffer.first()
             val last = visiblePageBuffer.last()
-            for (distance in 1..3) {
+            if (zoom <= 1.001f) {
+                enqueueSharpNeighbor(document, g, last + 1, quality)
+                enqueueSharpNeighbor(document, g, first - 1, quality)
+                enqueueSharpNeighbor(document, g, last + 2, quality)
+            }
+            for (distance in 2..4) {
                 if (last + distance < g.rects.size) enqueueRender(RenderKey(last + distance))
                 if (first - distance >= 0) enqueueRender(RenderKey(first - distance))
             }
         } else if (!scrubbing && mode.isPaged && g.spreads.isNotEmpty()) {
-            for (distance in 1..2) {
+            if (zoom <= 1.001f) {
+                val ahead1 = bookSlot + 1
+                if (ahead1 in g.spreads.indices) {
+                    g.spreads[ahead1].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                }
+                val behind1 = bookSlot - 1
+                if (behind1 in g.spreads.indices) {
+                    g.spreads[behind1].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                }
+                val ahead2 = bookSlot + 2
+                if (ahead2 in g.spreads.indices) {
+                    g.spreads[ahead2].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                }
+            }
+            for (distance in 2..3) {
                 val ahead = bookSlot + distance
                 if (ahead in g.spreads.indices) {
                     g.spreads[ahead].pageIndices.forEach { enqueueRender(RenderKey(it)) }
