@@ -81,7 +81,7 @@ fun ShelfmarkBrowseTab(
                     start = 20.dp,
                     end = 20.dp,
                     top = insets.calculateTopPadding() + 14.dp,
-                    bottom = insets.calculateBottomPadding() + 28.dp,
+                    bottom = insets.calculateBottomPadding() + 24.dp,
                 ),
         ) {
             AppScreenHeader(
@@ -127,7 +127,7 @@ fun ShelfmarkBrowseTab(
                 start = 20.dp,
                 end = 20.dp,
                 top = insets.calculateTopPadding() + 14.dp,
-                bottom = insets.calculateBottomPadding() + 28.dp,
+                bottom = insets.calculateBottomPadding() + 24.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -642,7 +642,9 @@ private fun ShelfmarkBookTile(
                         "In library",
                         color = Ink.Accent,
                         fontSize = 9.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
@@ -733,9 +735,9 @@ fun ShelfmarkCover(
     }
     Box(
         modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(Ink.Raised)
-            .border(.5.dp, Ink.Line.copy(alpha = .55f), RoundedCornerShape(5.dp)),
+            .border(.5.dp, Ink.Line.copy(alpha = .55f), RoundedCornerShape(6.dp)),
     ) {
         if (!loaded) {
             Column(

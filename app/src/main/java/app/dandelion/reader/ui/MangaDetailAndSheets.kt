@@ -781,7 +781,7 @@ fun MangaDisplayFilterSheet(
                 }
             }
 
-            Text("Sort by", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+            Text("Sort by", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
             MangaSort.entries.forEach { sort ->
                 val active = ui.filter.sort == sort
                 Row(
@@ -791,7 +791,7 @@ fun MangaDisplayFilterSheet(
                             if (active) vm.setSort(sort, !ui.filter.ascending)
                             else vm.setSort(sort, sort == MangaSort.ALPHABETICAL)
                         }
-                        .padding(vertical = 11.dp),
+                        .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(sort.label, Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
@@ -802,7 +802,7 @@ fun MangaDisplayFilterSheet(
                 }
             }
 
-            Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = ui.filter.unreadOnly, onClick = { vm.setUnreadOnly(!ui.filter.unreadOnly) }, label = { Text("Unread only") })
                 FilterChip(selected = ui.filter.downloadedOnly, onClick = { vm.setDownloadedOnly(!ui.filter.downloadedOnly) }, label = { Text("Downloaded only") })
@@ -818,7 +818,7 @@ fun MangaDisplayFilterSheet(
 
             if (ui.availableSources.isNotEmpty()) {
                 Text("By source", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ui.availableSources.forEach { src ->
                         FilterChip(
                             selected = ui.filter.sourceName == src,
@@ -1003,11 +1003,12 @@ fun MangaSettingsSheet(
     ReaderSheet(dismiss) {
         Text("Manga settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+            SectionLabel("Reading", topPadding = 16.dp)
             Row(
                 Modifier
                     .fillMaxWidth()
                     .toggleable(prefs.mangaIncognito, role = Role.Switch, onValueChange = vm::setIncognito)
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Symbols.Incognito, null, Modifier.size(20.dp), tint = if (prefs.mangaIncognito) Ink.Warm else Ink.Muted)
@@ -1023,7 +1024,7 @@ fun MangaSettingsSheet(
                 Modifier
                     .fillMaxWidth()
                     .toggleable(prefs.mangaNotifyNewChapters, role = Role.Switch, onValueChange = toggleNotifications)
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Symbols.Bell, null, Modifier.size(20.dp), tint = if (prefs.mangaNotifyNewChapters) Ink.Accent else Ink.Muted)
@@ -1061,7 +1062,7 @@ fun MangaSettingsSheet(
                 }
             }
 
-            Text("Suwayomi-Server", Modifier.padding(top = 24.dp, bottom = 10.dp), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+            SectionLabel("Suwayomi-Server")
             if (servers.size > 1) {
                 servers.forEach { server ->
                     val active = server.id == connection?.id

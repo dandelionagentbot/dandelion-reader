@@ -83,6 +83,7 @@ class MangaReaderViewModel(
     private var sessionStartPage: Int = -1
     private var sessionLastPage: Int = -1
     private val visitedPages = HashSet<String>()
+    private val completedInSession = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -333,12 +334,26 @@ class MangaReaderViewModel(
         onStreamPageVisible(chapterId, pageIndex)
     }
 
-    fun onStreamPageVisible(chapterId: String, pageIndex: Int) {
+    fun markChapterCompleted(chapterId: String) {
+        val current = mutableState.value
+        val block = current.loadedChapters.firstOrNull { it.chapter.id == chapterId }
+        val chapter = current.chapters.firstOrNull { it.id == chapterId } ?: block?.chapter ?: return
+        val lastPageIndex = ((block?.pages?.size ?: chapter.pageCount.coerceAtLeast(1)) - 1).coerceAtLeast(0)
+        markChapterCompletedIfNeeded(chapter, lastPageIndex)
+    }
+
+    fun onStreamPageVisible(
+        chapterId: String,
+        pageIndex: Int,
+        prefetchEndIndex: Int = pageIndex,
+        reachedEndOverride: Boolean? = null,
+    ) {
         val current = mutableState.value
         val block = current.loadedChapters.firstOrNull { it.chapter.id == chapterId } ?: return
         val total = block.pages.size
         if (total <= 0) return
         val clamped = pageIndex.coerceIn(0, total - 1)
+        val clampedEnd = prefetchEndIndex.coerceIn(clamped, total - 1)
         val previousChapter = current.currentChapter
         val chapterSwitched = previousChapter != null && previousChapter.id != chapterId
 
@@ -357,11 +372,12 @@ class MangaReaderViewModel(
         val nextCh = if (chapterIdx >= 0 && chapterIdx < current.chapters.lastIndex) current.chapters[chapterIdx + 1] else null
         val chapter = if (chapterIdx >= 0) current.chapters[chapterIdx] else block.chapter
 
-        val reachedEnd = clamped >= total - 1
+        val reachedEnd = reachedEndOverride ?: (clamped >= total - 1)
         val incognito = preferences.value.mangaIncognito
+        val effectiveSavedPage = if (reachedEnd) total - 1 else clamped
         val updatedChapter = if (!incognito) {
             chapter.copy(
-                lastPageRead = clamped,
+                lastPageRead = effectiveSavedPage,
                 isRead = reachedEnd || chapter.isRead,
                 lastReadAt = System.currentTimeMillis(),
             )
@@ -392,42 +408,65 @@ class MangaReaderViewModel(
         }
 
         if (sessionStartPage < 0) sessionStartPage = clamped
-        sessionLastPage = clamped
-        visitedPages += "${chapter.id}:$clamped"
+        sessionLastPage = clampedEnd
+        for (p in clamped..clampedEnd) {
+            visitedPages += "${chapter.id}:$p"
+        }
 
         if (!block.offline) {
-            ensurePagesLoadedAround(chapter.id, clamped)
+            ensurePagesLoadedAround(chapter.id, clamped, clampedEnd)
         }
 
         // Seamless preloading: when approaching the end of the last loaded chapter, queue the next chapter.
         val lastLoaded = mutableState.value.loadedChapters.lastOrNull()
         if (lastLoaded != null && lastLoaded.chapter.id == chapterId) {
-            val pagesRemaining = (total - 1) - clamped
+            val pagesRemaining = (total - 1) - clampedEnd
             if (pagesRemaining <= 3 && mutableState.value.streamNextChapter != null) {
                 preloadNextChapterInStream()
             }
         }
 
         if (!incognito) {
-            progressSyncJob?.cancel()
-            progressSyncJob = app.applicationScope.launch {
-                if (!reachedEnd) delay(600)
-                repo.updateChapterProgress(
-                    chapterId = chapter.id,
-                    isRead = if (reachedEnd) true else null,
-                    lastPageRead = clamped,
-                    incognito = false,
-                )
+            if (reachedEnd) {
+                // Cancel any pending debounced mid-chapter sync so it cannot overwrite the completed page,
+                // then fire an uncancellable completion write on applicationScope.
+                progressSyncJob?.cancel()
+                progressSyncJob = null
+                if (completedInSession.add(chapter.id) || !chapter.isRead) {
+                    app.applicationScope.launch {
+                        repo.updateChapterProgress(
+                            chapterId = chapter.id,
+                            isRead = true,
+                            lastPageRead = total - 1,
+                            incognito = false,
+                        )
+                    }
+                }
+            } else if (chapter.id !in completedInSession) {
+                progressSyncJob?.cancel()
+                progressSyncJob = app.applicationScope.launch {
+                    delay(600)
+                    repo.updateChapterProgress(
+                        chapterId = chapter.id,
+                        isRead = null,
+                        lastPageRead = clamped,
+                        incognito = false,
+                    )
+                }
             }
         }
     }
 
     private fun markChapterCompletedIfNeeded(chapter: MangaChapterEntity, lastPageIndex: Int) {
         if (preferences.value.mangaIncognito) return
-        if (chapter.isRead) return
+        val firstCompletionInSession = completedInSession.add(chapter.id)
+        if (chapter.isRead && !firstCompletionInSession) return
+        progressSyncJob?.cancel()
+        progressSyncJob = null
         val completed = chapter.copy(isRead = true, lastPageRead = lastPageIndex, lastReadAt = System.currentTimeMillis())
         mutableState.update { st ->
             st.copy(
+                currentChapter = if (st.currentChapter?.id == completed.id) completed else st.currentChapter,
                 chapters = st.chapters.map { if (it.id == completed.id) completed else it },
                 loadedChapters = st.loadedChapters.map { if (it.chapter.id == completed.id) it.copy(chapter = completed) else it },
             )
@@ -483,19 +522,22 @@ class MangaReaderViewModel(
     fun setDoublePageLandscape(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaDoublePageLandscape(enabled) } }
     fun setIncognito(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaIncognito(enabled) } }
 
-    fun ensurePagesLoadedAround(chapterId: String, centerIndex: Int) {
+    fun ensurePagesLoadedAround(chapterId: String, startIndex: Int, endIndex: Int = startIndex) {
         val preload = preferences.value.mangaPreloadPages.coerceIn(1, 8)
         prefetchJob?.cancel()
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             val block = mutableState.value.loadedChapters.firstOrNull { it.chapter.id == chapterId } ?: return@launch
             val pages = block.pages
             if (pages.isEmpty()) return@launch
+            val lo = startIndex.coerceIn(0, pages.lastIndex)
+            val hi = endIndex.coerceIn(lo, pages.lastIndex)
             val order = buildList {
-                add(centerIndex)
+                // Prioritize every page currently visible in the viewport (critical for chapters with many small images).
+                for (idx in lo..hi) add(idx)
                 for (offset in 1..preload) {
-                    if (centerIndex + offset in pages.indices) add(centerIndex + offset)
+                    if (hi + offset in pages.indices) add(hi + offset)
                 }
-                if (centerIndex - 1 in pages.indices) add(centerIndex - 1)
+                if (lo - 1 in pages.indices) add(lo - 1)
             }.distinct()
             for (idx in order) {
                 ensureActive()
@@ -509,7 +551,7 @@ class MangaReaderViewModel(
             val loaded = mutableState.value.loadedChapters
             val blockIdx = loaded.indexOfFirst { it.chapter.id == chapterId }
             val nextBlock = if (blockIdx >= 0 && blockIdx < loaded.lastIndex) loaded[blockIdx + 1] else null
-            if (nextBlock != null && !nextBlock.offline && centerIndex >= (pages.size - preload - 1).coerceAtLeast(0)) {
+            if (nextBlock != null && !nextBlock.offline && hi >= (pages.size - preload - 1).coerceAtLeast(0)) {
                 val warm = preload.coerceAtMost(3).coerceAtMost(nextBlock.pages.size)
                 for (nextIdx in 0 until warm) {
                     val entry = nextBlock.pages.getOrNull(nextIdx) ?: continue

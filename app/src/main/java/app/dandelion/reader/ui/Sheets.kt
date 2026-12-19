@@ -886,6 +886,7 @@ fun FilterSheet(
                     "series" -> "Find a series"
                     else -> "Find a tag"
                 },
+                containerColor = Ink.Raised.copy(alpha = .65f),
             )
             Spacer(Modifier.height(8.dp))
             val selectedFacetValue = when (facet) {
@@ -893,24 +894,28 @@ fun FilterSheet(
                 "series" -> currentQuery.effectiveSeries
                 else -> currentQuery.effectiveTag
             }
-            if (facetEntries.isEmpty()) {
-                Text(
-                    when (facet) {
-                        "author" -> "No matching authors"
-                        "series" -> "No series found in this library"
-                        else -> "No matching tags"
-                    },
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            } else {
-                Surface(
-                    color = Ink.Raised.copy(alpha = .4f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .5f)),
-                ) {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+            Surface(
+                color = Ink.Raised.copy(alpha = .4f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .5f)),
+            ) {
+                if (facetEntries.isEmpty()) {
+                    Box(
+                        Modifier.fillMaxWidth().height(200.dp).padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            when (facet) {
+                                "author" -> "No matching authors"
+                                "series" -> "No series found in this library"
+                                else -> "No matching tags"
+                            },
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().height(200.dp)) {
                         items(facetEntries, key = { "$facet:${it.first}" }) { (value, count) ->
                             val isSelected = selectedFacetValue.equals(value, ignoreCase = true)
                             Row(
