@@ -59,6 +59,7 @@ class MangaRepository(
 ) {
     private val syncMutex = Mutex()
     private val flushMutex = Mutex()
+    private val progressMutex = Mutex()
     private val downloadMutation = Mutex()
     private val pageCacheMutex = Mutex()
     private val downloadOwners = HashMap<String, String>()
@@ -587,18 +588,22 @@ class MangaRepository(
         incognito: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         if (incognito) return@withContext
-        val chapter = dao.chapter(chapterId) ?: return@withContext
-        val series = dao.series(chapter.seriesId) ?: return@withContext
         val now = System.currentTimeMillis()
-        val nextRead = isRead ?: chapter.isRead
-        val nextPage = lastPageRead ?: chapter.lastPageRead
-        val nextBookmarked = isBookmarked ?: chapter.isBookmarked
+        val updatedState = progressMutex.withLock {
+            val chapter = dao.chapter(chapterId) ?: return@withLock null
+            val series = dao.series(chapter.seriesId) ?: return@withLock null
+            val nextRead = isRead ?: chapter.isRead
+            val nextPage = lastPageRead ?: chapter.lastPageRead
+            val nextBookmarked = isBookmarked ?: chapter.isBookmarked
 
-        dao.updateChapterReadProgress(chapterId, nextRead, nextPage, if (isRead != null || lastPageRead != null) now else chapter.lastReadAt)
-        if (isBookmarked != null) {
-            dao.updateChaptersBookmarked(listOf(chapterId), nextBookmarked)
-        }
-        recomputeSeriesCounts(series.id, touchLastReadAt = if (isRead != null || lastPageRead != null) now else null)
+            dao.updateChapterReadProgress(chapterId, nextRead, nextPage, if (isRead != null || lastPageRead != null) now else chapter.lastReadAt)
+            if (isBookmarked != null) {
+                dao.updateChaptersBookmarked(listOf(chapterId), nextBookmarked)
+            }
+            recomputeSeriesCounts(series.id, touchLastReadAt = if (isRead != null || lastPageRead != null) now else null)
+            Triple(chapter, series, nextRead)
+        } ?: return@withContext
+        val (chapter, series, _) = updatedState
 
         val connection = store.servers.value.firstOrNull { it.id == series.serverId } ?: store.connection.value
         val synced = if (connection != null) {

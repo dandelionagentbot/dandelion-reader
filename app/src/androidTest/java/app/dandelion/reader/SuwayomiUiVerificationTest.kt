@@ -1,7 +1,11 @@
 package app.dandelion.reader
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.SystemClock
+import java.io.ByteArrayOutputStream
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,6 +15,7 @@ import androidx.test.uiautomator.Until
 import app.dandelion.reader.data.*
 import app.dandelion.reader.network.RouteDraft
 import app.dandelion.reader.network.SuwayomiAuthMode
+import app.dandelion.reader.reader.MangaReaderActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -480,9 +485,20 @@ class SuwayomiUiVerificationTest {
             SystemClock.sleep(400)
 
             // 6. Browse tab -> Sources (integrated inline Global search) + Extensions (lang="all" MULTI!) + Migrate
+            // Verify zero-jitter switcher height, search bar Y alignment, and uniform entry row height across Sources / Extensions / Migrate!
             device.wait(Until.findObject(By.text("Browse")), 5_000).click()
             assertNotNull("Inline Global search button should be integrated in search bar", device.wait(Until.findObject(By.text("Global")), 5_000))
             assertNull("Separate bulky 'Search across all sources' button must be removed", device.findObject(By.text("Search across all sources")))
+            val srcTabRect = device.wait(Until.findObject(By.text("Sources")), 5_000).visibleBounds
+            val extTabObj = device.wait(Until.findObject(By.text("Extensions")), 5_000)
+            val extTabRect = extTabObj.visibleBounds
+            val migTabRect = device.wait(Until.findObject(By.text("Migrate")), 5_000).visibleBounds
+            assertTrue("Sources and Extensions tab tops must align", abs(srcTabRect.top - extTabRect.top) <= 4)
+            assertTrue("Sources and Migrate tab tops must align", abs(srcTabRect.top - migTabRect.top) <= 4)
+            val srcSearchRect = device.wait(Until.findObject(By.desc("Search sources or titles…")), 5_000).visibleBounds
+            val srcRowObj = device.wait(Until.findObject(By.text("Asura Scans (EN)")), 5_000)
+            assertNotNull("First source row should render", srcRowObj)
+            val srcRowTop = srcRowObj.visibleBounds.top
             capture("10b_browse_sources")
 
             val extTab = device.wait(Until.findObject(By.text("Extensions")), 5_000)
@@ -497,11 +513,17 @@ class SuwayomiUiVerificationTest {
             assertNotNull("Update icon button should exist", device.findObject(By.desc("Update MangaDex Multi")))
             assertNotNull("Uninstall icon button should exist", device.findObject(By.desc("Uninstall MangaK")))
             assertNotNull("Install icon button should exist", device.findObject(By.desc("Install Bato.to")))
+            val extSearchRect = device.wait(Until.findObject(By.desc("Search providers from server repos…")), 5_000).visibleBounds
+            assertTrue(
+                "Browse search bar Y must stay fixed between Sources (${srcSearchRect.top}) and Extensions (${extSearchRect.top})",
+                abs(srcSearchRect.top - extSearchRect.top) <= 6,
+            )
             capture("11_browse_extensions")
 
             // 7. Manage shelves -> New shelf creation
             device.wait(Until.findObject(By.text("Library")), 5_000).click()
-            SystemClock.sleep(900)
+            assertNotNull("Library tab should settle", device.wait(Until.findObject(By.text("Continue reading")), 5_000))
+            SystemClock.sleep(500)
             device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
             assertNotNull("Manga settings should open", device.wait(Until.findObject(By.text("Manga settings")), 5_000))
             SystemClock.sleep(500)
@@ -524,8 +546,141 @@ class SuwayomiUiVerificationTest {
 
             device.wait(Until.findObject(By.text("Browse")), 5_000).click()
             device.wait(Until.findObject(By.text("Migrate")), 5_000).click()
-            assertNotNull("Migrate provider group should show", device.wait(Until.findObject(By.text("MangaK (EN)")), 5_000))
+            val migSearchRect = device.wait(Until.findObject(By.desc("Search library providers or titles…")), 5_000).visibleBounds
+            assertTrue(
+                "Browse search bar Y must stay fixed between Sources (${srcSearchRect.top}) and Migrate (${migSearchRect.top})",
+                abs(srcSearchRect.top - migSearchRect.top) <= 6,
+            )
+            val migRowObj = device.wait(Until.findObject(By.text("MangaK (EN)")), 5_000)
+            assertNotNull("Migrate provider group should show", migRowObj)
+            assertTrue(
+                "First entry row top Y must stay aligned between Sources ($srcRowTop) and Migrate (${migRowObj.visibleBounds.top})",
+                abs(srcRowTop - migRowObj.visibleBounds.top) <= 6,
+            )
             capture("12_browse_migrate")
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun verifyWebtoonLastChapterWithManySmallImagesSavesAsRead() = runBlocking {
+        app.initialized.await()
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        device.executeShellCommand("settings put global hide_error_dialogs 1")
+        device.executeShellCommand("settings put secure immersive_mode_confirmations confirmed")
+
+        // Generate a small 800x160 JPEG strip image (many fit on screen simultaneously at the bottom!)
+        val smallStripBytes = ByteArrayOutputStream().use { out ->
+            val bmp = Bitmap.createBitmap(800, 160, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawColor(Color.rgb(42, 54, 62))
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            bmp.recycle()
+            out.toByteArray()
+        }
+        val pageCount = 18
+        val markedReadIds = mutableListOf<Int>()
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.contains("/page/")) {
+                    return MockResponse().setHeader("Content-Type", "image/jpeg").setBody(Buffer().write(smallStripBytes))
+                }
+                if (path != "/api/graphql") return MockResponse().setResponseCode(404)
+                val body = JSONObject(request.body.readUtf8())
+                val query = body.getString("query")
+                val vars = body.optJSONObject("variables") ?: JSONObject()
+                return when {
+                    query.contains("aboutServer") -> jsonResponse(
+                        """{"data":{"aboutServer":{"name":"Suwayomi-Server","version":"v2.4.2373","revision":"r2373","buildType":"Stable"}}}""",
+                    )
+                    query.contains("FetchChapterPages") -> {
+                        val pages = JSONArray()
+                        for (i in 0 until pageCount) pages.put("/api/v1/manga/30/chapter/301/page/$i")
+                        jsonResponse("""{"data":{"fetchChapterPages":{"pages":$pages}}}""")
+                    }
+                    query.contains("UpdateChapter(") -> {
+                        val input = vars.optJSONObject("input")
+                        if (input != null && input.optJSONObject("patch")?.optBoolean("isRead", false) == true) {
+                            markedReadIds += input.optInt("id")
+                        }
+                        val id = input?.optInt("id") ?: 301
+                        jsonResponse("""{"data":{"updateChapter":{"chapter":{"id":$id,"isRead":true,"lastPageRead":${pageCount - 1},"isBookmarked":false}}}}""")
+                    }
+                    else -> jsonResponse("""{"data":{}}""")
+                }
+            }
+        }
+        server.start()
+        try {
+            val (seriesId, chapterId) = withContext(Dispatchers.IO) {
+                val conn = app.mangaRepository.connect(
+                    routes = listOf(RouteDraft(server.url("/").toString().trimEnd('/'), allowHttp = true)),
+                    authMode = SuwayomiAuthMode.NONE,
+                    username = "",
+                    password = "",
+                    bearerToken = "",
+                    name = "Webtoon Small Slices Test",
+                )
+                val sid = mangaSeriesId(conn.id, 30)
+                val cid = mangaChapterId(conn.id, 301)
+                app.database.manga().upsertSingleSeries(
+                    MangaSeriesEntity(
+                        id = sid,
+                        serverId = conn.id,
+                        remoteId = 30,
+                        title = "Small Slice Webtoon",
+                        inLibrary = true,
+                        unreadCount = 1,
+                        totalChapters = 1,
+                        preferredReaderMode = MangaReaderMode.WEBTOON.name,
+                    ),
+                )
+                app.database.manga().upsertChapters(
+                    listOf(
+                        MangaChapterEntity(
+                            id = cid,
+                            seriesId = sid,
+                            remoteId = 301,
+                            name = "Ch. 1 - Final Chapter",
+                            chapterNumber = 1f,
+                            pageCount = pageCount,
+                            isRead = false,
+                            lastPageRead = 0,
+                        ),
+                    ),
+                )
+                app.preferences.mangaIncognito(false)
+                sid to cid
+            }
+
+            main {
+                app.startActivity(
+                    Intent(app, MangaReaderActivity::class.java)
+                        .putExtra("seriesId", seriesId)
+                        .putExtra("chapterId", chapterId)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                )
+            }
+
+            // Wait for reader to load and scroll all the way to the bottom where many small images are on screen at once.
+            SystemClock.sleep(2500)
+            val w = device.displayWidth
+            val h = device.displayHeight
+            repeat(5) {
+                device.swipe(w / 2, (h * 0.82f).toInt(), w / 2, (h * 0.18f).toInt(), 10)
+                SystemClock.sleep(500)
+            }
+            assertNotNull("End boundary should be visible at bottom of last chapter", device.wait(Until.findObject(By.text("No next chapter")), 8_000))
+            SystemClock.sleep(1200)
+
+            val savedChapter = withContext(Dispatchers.IO) { app.database.manga().chapter(chapterId) }
+            assertNotNull(savedChapter)
+            assertTrue("Last chapter with many small images must be saved as read locally", savedChapter!!.isRead)
+            assertTrue("Last chapter completion must be synced to Suwayomi (markedReadIds=$markedReadIds)", 301 in markedReadIds)
         } finally {
             server.shutdown()
         }

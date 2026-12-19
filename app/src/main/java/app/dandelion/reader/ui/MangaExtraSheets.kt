@@ -481,45 +481,28 @@ fun MangaMigrateScreen(
                 }
             }
 
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .heightIn(min = 50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Ink.Surface)
-                    .padding(start = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Symbols.Search, null, Modifier.size(19.dp), tint = Ink.Muted)
-                Spacer(Modifier.width(10.dp))
-                BasicTextField(
+            Box(Modifier.padding(horizontal = 20.dp)) {
+                SearchField(
                     state = queryState,
-                    modifier = Modifier.weight(1f).padding(vertical = 13.dp),
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
-                    cursorBrush = SolidColor(Ink.Accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    onKeyboardAction = {
+                    placeholder = "Search alternative providers…",
+                    onSearch = {
                         focusManager.clearFocus()
                         val q = queryState.text.toString()
                         if (q.isNotBlank()) vm.runMigrationSearch(q)
                     },
-                    decorator = { field ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (queryState.text.isEmpty()) Text("Search alternative providers…", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            field()
+                    trailing = {
+                        if (queryState.text.isNotEmpty()) {
+                            IconButton({
+                                focusManager.clearFocus()
+                                vm.runMigrationSearch(queryState.text.toString())
+                            }) {
+                                Icon(Symbols.Forward, "Search providers", Modifier.size(18.dp), tint = Ink.Accent)
+                            }
+                        } else {
+                            Spacer(Modifier.width(12.dp))
                         }
                     },
                 )
-                if (queryState.text.isNotEmpty()) {
-                    IconButton({
-                        focusManager.clearFocus()
-                        vm.runMigrationSearch(queryState.text.toString())
-                    }) {
-                        Icon(Symbols.Forward, "Search providers", Modifier.size(18.dp), tint = Ink.Accent)
-                    }
-                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -574,7 +557,7 @@ fun MangaMigrateScreen(
                                                         shape = RoundedCornerShape(6.dp),
                                                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
                                                     ) {
-                                                        Text("In library", color = Ink.Accent, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                                        Text("In library", color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                                                     }
                                                 }
                                             }
@@ -638,7 +621,7 @@ private fun MangaMigrateConfirmSheet(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         MangaCover(state.sourceSeries.id, state.sourceSeries.title, state.sourceSeries.coverPath, context, Modifier.width(44.dp).height(64.dp))
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text("FROM", color = Ink.Muted, fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
+                            Text("FROM", color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
                             Text(state.sourceSeries.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 buildList {
@@ -659,7 +642,7 @@ private fun MangaMigrateConfirmSheet(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BrowseRemoteCover(target, vm, Modifier.width(44.dp).height(64.dp))
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text("TO", color = Ink.Accent, fontSize = 10.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
+                            Text("TO", color = Ink.Accent, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 1.2.sp, fontWeight = FontWeight.Medium)
                             Text(target.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val targetMeta = when {
                                 state.previewLoading -> "Checking chapters on new provider…"

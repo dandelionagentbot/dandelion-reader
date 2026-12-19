@@ -243,6 +243,7 @@ private fun MangaReaderScreen(
                     loadingNextChapter = state.loadingNextChapter,
                     nextChapterError = state.nextChapterError,
                     onPageVisible = vm::onStreamPageVisible,
+                    onChapterCompleted = vm::markChapterCompleted,
                     onPreloadNext = vm::preloadNextChapterInStream,
                     onRetryPage = vm::retryPage,
                     onToggleControls = { controls = !controls },
@@ -267,6 +268,7 @@ private fun MangaReaderScreen(
                     loadingNextChapter = state.loadingNextChapter,
                     nextChapterError = state.nextChapterError,
                     onPageChanged = vm::onStreamPageVisible,
+                    onChapterCompleted = vm::markChapterCompleted,
                     onPreloadNext = vm::preloadNextChapterInStream,
                     onRetryPage = vm::retryPage,
                     onToggleControls = { controls = !controls },
@@ -580,7 +582,8 @@ private fun WebtoonReaderCanvas(
     streamNextChapter: MangaChapterEntity?,
     loadingNextChapter: Boolean,
     nextChapterError: String?,
-    onPageVisible: (String, Int) -> Unit,
+    onPageVisible: (String, Int, Int, Boolean?) -> Unit,
+    onChapterCompleted: (String) -> Unit,
     onPreloadNext: () -> Unit,
     onRetryPage: (String, Int) -> Unit,
     onToggleControls: () -> Unit,
@@ -643,30 +646,85 @@ private fun WebtoonReaderCanvas(
     }
     DisposableEffect(gestureHolder) { onDispose { gestureHolder.cancelAll() } }
 
-    LaunchedEffect(listState, rowItems) {
+    val rowMeta = remember(rowItems, loadedChapters) {
+        val pageCountByChapter = loadedChapters.associate { it.chapter.id to it.pages.size }
+        val lastRowIdxByChapter = HashMap<String, Int>(loadedChapters.size)
+        rowItems.forEachIndexed { idx, item ->
+            when (item) {
+                is WebtoonRowItem.Slice -> lastRowIdxByChapter[item.chapterId] = idx
+                is WebtoonRowItem.Placeholder -> lastRowIdxByChapter[item.chapterId] = idx
+                else -> Unit
+            }
+        }
+        rowItems.mapIndexed { idx, item ->
+            when (item) {
+                is WebtoonRowItem.Slice -> WebtoonRowMeta(
+                    chapterId = item.chapterId,
+                    pageIndex = item.page.index,
+                    chapterPageCount = pageCountByChapter[item.chapterId] ?: 0,
+                    isLastRowOfChapter = lastRowIdxByChapter[item.chapterId] == idx,
+                    isPageReady = item.page.isReady,
+                )
+                is WebtoonRowItem.Placeholder -> WebtoonRowMeta(
+                    chapterId = item.chapterId,
+                    pageIndex = item.page.index,
+                    chapterPageCount = pageCountByChapter[item.chapterId] ?: 0,
+                    isLastRowOfChapter = lastRowIdxByChapter[item.chapterId] == idx,
+                    isPageReady = item.page.isReady,
+                )
+                is WebtoonRowItem.EndBoundary -> WebtoonRowMeta(isEndBoundary = true)
+                is WebtoonRowItem.ChapterDivider -> WebtoonRowMeta(dividerNextChapterId = item.nextChapter.id)
+                is WebtoonRowItem.StartBoundary -> WebtoonRowMeta()
+            }
+        }
+    }
+    val loadedChapterOrder = remember(loadedChapters) { loadedChapters.map { it.chapter.id } }
+
+    var hasUserScrolled by remember(streamGeneration) { mutableStateOf(false) }
+    LaunchedEffect(listState, streamGeneration) {
         snapshotFlow {
-            val first = listState.firstVisibleItemIndex
-            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: first
-            first to last
+            listState.isScrollInProgress ||
+                listState.firstVisibleItemScrollOffset > 0 ||
+                listState.firstVisibleItemIndex != initialRowIndex
+        }.collect { scrolled ->
+            if (scrolled) hasUserScrolled = true
+        }
+    }
+
+    val bottomTolerancePx = remember(density) { with(density) { 12.dp.roundToPx() } }
+
+    LaunchedEffect(listState, rowMeta, loadedChapterOrder, streamNextChapter, loadingNextChapter, nextChapterError) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo.map { VisibleWebtoonRow(it.index, it.offset, it.size) }
+            evaluateWebtoonViewport(
+                rows = rowMeta,
+                loadedChapterOrder = loadedChapterOrder,
+                visibleRows = visible,
+                firstVisibleIndex = listState.firstVisibleItemIndex,
+                viewportStartOffset = info.viewportStartOffset,
+                viewportEndOffset = info.viewportEndOffset,
+                canScrollForward = listState.canScrollForward,
+                hasUserScrolled = hasUserScrolled,
+                hasMoreStreamChapters = streamNextChapter != null,
+                loadingNextChapter = loadingNextChapter,
+                hasNextChapterError = nextChapterError != null,
+                bottomTolerancePx = bottomTolerancePx,
+            )
         }
             .distinctUntilChanged()
-            .collect { (firstIdx, lastIdx) ->
-                // Find the active page starting at or right after firstIdx.
-                for (idx in firstIdx..lastIdx.coerceAtMost(rowItems.lastIndex)) {
-                    when (val item = rowItems.getOrNull(idx)) {
-                        is WebtoonRowItem.Slice -> {
-                            onPageVisible(item.chapterId, item.page.index)
-                            break
-                        }
-                        is WebtoonRowItem.Placeholder -> {
-                            onPageVisible(item.chapterId, item.page.index)
-                            break
-                        }
-                        else -> Unit
+            .collect { progress ->
+                if (progress != null) {
+                    onPageVisible(
+                        progress.activeChapterId,
+                        progress.activePageIndex,
+                        progress.visiblePageRangeEnd,
+                        progress.activeChapterId in progress.completedChapterIds,
+                    )
+                    progress.completedChapterIds.forEach(onChapterCompleted)
+                    if (progress.shouldPreloadNext) {
+                        onPreloadNext()
                     }
-                }
-                if (streamNextChapter != null && !loadingNextChapter && nextChapterError == null && lastIdx >= (rowItems.lastIndex - 2).coerceAtLeast(0)) {
-                    onPreloadNext()
                 }
             }
     }
@@ -1104,7 +1162,8 @@ private fun PagedReaderCanvas(
     streamNextChapter: MangaChapterEntity?,
     loadingNextChapter: Boolean,
     nextChapterError: String?,
-    onPageChanged: (String, Int) -> Unit,
+    onPageChanged: (String, Int, Int, Boolean?) -> Unit,
+    onChapterCompleted: (String) -> Unit,
     onPreloadNext: () -> Unit,
     onRetryPage: (String, Int) -> Unit,
     onToggleControls: () -> Unit,
@@ -1158,13 +1217,24 @@ private fun PagedReaderCanvas(
             }
         }
 
-        LaunchedEffect(pagerState, slots) {
+        LaunchedEffect(pagerState, slots, loadedChapters) {
             snapshotFlow { pagerState.currentPage }
                 .distinctUntilChanged()
                 .collect { slotIdx ->
                     when (val slot = slots.getOrNull(slotIdx)) {
-                        is PagedSlot.Spread -> onPageChanged(slot.chapterId, slot.spread.primaryPage)
+                        is PagedSlot.Spread -> {
+                            val maxPage = slot.spread.pageIndices.lastOrNull() ?: slot.spread.primaryPage
+                            val reachedEnd = slot.pages.isNotEmpty() && maxPage >= slot.pages.lastIndex
+                            onPageChanged(slot.chapterId, slot.spread.primaryPage, maxPage, reachedEnd)
+                        }
+                        is PagedSlot.ChapterDivider -> {
+                            val nextIdx = loadedChapters.indexOfFirst { it.chapter.id == slot.nextChapter.id }
+                            if (nextIdx > 0) {
+                                onChapterCompleted(loadedChapters[nextIdx - 1].chapter.id)
+                            }
+                        }
                         is PagedSlot.EndBoundary -> {
+                            loadedChapters.lastOrNull()?.chapter?.id?.let(onChapterCompleted)
                             if (slot.nextChapter != null && !slot.loading && slot.error == null) {
                                 onPreloadNext()
                             }

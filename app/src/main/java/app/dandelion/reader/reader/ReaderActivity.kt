@@ -751,7 +751,7 @@ private fun PdfContentsSheet(
     var tab by rememberSaveable(entries.isNotEmpty()) { mutableStateOf(if (entries.isNotEmpty()) "toc" else "bookmarks") }
     val activeTocIdx = remember(entries, currentPage) { entries.indexOfLast { it.page <= currentPage } }
 
-    ReaderSheet(onDismiss) {
+    ReaderSheet(onDismiss, fixedHeight = entries.isNotEmpty()) {
         Column(Modifier.padding(horizontal = 24.dp)) {
             Text(
                 if (entries.isEmpty()) "Bookmarks" else "Contents",

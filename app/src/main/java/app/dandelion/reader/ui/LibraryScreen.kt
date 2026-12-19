@@ -444,6 +444,7 @@ fun SearchField(
     filterActive: Boolean = false,
     onSearch: (() -> Unit)? = null,
     onClear: (() -> Unit)? = null,
+    containerColor: androidx.compose.ui.graphics.Color = Ink.Surface,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val focus = LocalFocusManager.current
@@ -452,7 +453,7 @@ fun SearchField(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(15.dp))
-            .background(Ink.Surface)
+            .background(containerColor)
             .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -637,7 +638,7 @@ fun BookCover(book: BookEntity, context: android.content.Context, modifier: Modi
         ImageRequest.Builder(context).data(book.coverPath?.let(::File)).memoryCacheKey("${book.id}:${book.revision}:${book.coverPath}")
             .crossfade(if (ValueAnimator.areAnimatorsEnabled()) 160 else 0).build()
     }
-    Box(modifier.clip(RoundedCornerShape(5.dp)).background(Ink.Raised).border(.5.dp, Ink.Line.copy(alpha = .55f), RoundedCornerShape(5.dp))) {
+    Box(modifier.clip(RoundedCornerShape(6.dp)).background(Ink.Raised).border(.5.dp, Ink.Line.copy(alpha = .55f), RoundedCornerShape(6.dp))) {
         if (!loaded) Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(52.dp))
             if (book.coverPath == null) Text(book.title, color = Ink.Text.copy(alpha = .8f), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, maxLines = 3, overflow = TextOverflow.Ellipsis)
