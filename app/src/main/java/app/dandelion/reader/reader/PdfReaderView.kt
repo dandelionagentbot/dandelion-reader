@@ -93,6 +93,13 @@ class PdfReaderView(context: Context) : View(context) {
     private var flung = false
     private var gestureSlot = 0
     private var draggingHandle = Handle.NONE
+    private val tapClassifier = ReaderTapClassifier(
+        touchSlopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+        doubleTapSlopPx = ReaderGestureConfig.DOUBLE_TAP_SLOP_DP * resources.displayMetrics.density,
+    )
+    private var pendingTapX = 0f
+    private var pendingTapY = 0f
+    private val pendingSingleTapRunnable = Runnable { handleConfirmedSingleTap(pendingTapX, pendingTapY) }
     private var searchMatches: List<PdfSearchMatch> = emptyList()
     private var activeMatchIndex = -1
     private var selection: PdfSelection? = null
@@ -191,6 +198,30 @@ class PdfReaderView(context: Context) : View(context) {
         bookSlot = anchor.page
         contentDescription = "Page ${anchor.page + 1} of ${document.pages.size}"
         rebuild()
+    }
+
+    internal fun bindGeometryForTest(
+        pages: List<PageSize>,
+        readingMode: ReadingMode = ReadingMode.BOOK,
+        isRtl: Boolean = readingMode == ReadingMode.BOOK_RTL,
+        tapZones: Boolean = true,
+    ) {
+        tapZonesEnabled = tapZones
+        mode = readingMode
+        rtl = isRtl
+        anchor = ReadingAnchor(0)
+        bookPage = 0
+        bookSlot = 0
+        zoom = 1f
+        geometry = ReadingGeometry(
+            pages = pages,
+            width = width.toFloat().coerceAtLeast(1f),
+            height = height.toFloat().coerceAtLeast(1f),
+            mode = mode,
+            gap = 4 * resources.displayMetrics.density,
+            rtl = rtl,
+        )
+        restoreAnchor()
     }
 
     fun setTapZonesEnabled(enabled: Boolean) {
@@ -337,7 +368,16 @@ class PdfReaderView(context: Context) : View(context) {
     fun position(): ReadingAnchor = geometry?.anchor(x, y, zoom, bookPage) ?: anchor
     fun savePosition() { report(true) }
 
-    private fun resetMotion() { scroller.forceFinished(true); zoomAnimator?.cancel() }
+    private fun resetMotion() {
+        scroller.forceFinished(true)
+        zoomAnimator?.cancel()
+        zoomAnimator = null
+        cancelPendingSingleTap()
+    }
+
+    private fun cancelPendingSingleTap() {
+        removeCallbacks(pendingSingleTapRunnable)
+    }
 
     private fun applyGeometryUpdate() {
         if (engine == null) return
@@ -685,62 +725,87 @@ class PdfReaderView(context: Context) : View(context) {
     private fun finishPinch() {
         if (!pinching) return
         pinchFirst = -1; pinchSecond = -1
-        if (zoom < 1.025f) applyZoom(1f, pinchFocusX, pinchFocusY)
+        if (zoom < ReaderGestureConfig.PINCH_SNAP_TO_FIT_THRESHOLD) applyZoom(1f, pinchFocusX, pinchFocusY)
         clamp(); report(true); invalidate()
+    }
+
+    private fun cancelGestureDetector(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        try {
+            gestures.onTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
+    private fun handleConfirmedSingleTap(tapX: Float, tapY: Float) {
+        tapClassifier.clearTapHistory()
+        if (selection != null) {
+            selection = null
+            onSelectionCleared?.invoke()
+            invalidate()
+            return
+        }
+        val tappedLink = hitLink(tapX, tapY)
+        if (tappedLink != null) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onLinkTapped?.invoke(tappedLink)
+            return
+        }
+        if (tapZonesEnabled && mode.isPaged && zoom <= ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD && width > 0) {
+            val fracX = tapX / width.toFloat()
+            when {
+                fracX < 0.28f -> {
+                    if (rtl) stepForward() else stepBackward()
+                    return
+                }
+                fracX > 0.72f -> {
+                    if (rtl) stepBackward() else stepForward()
+                    return
+                }
+            }
+        }
+        performClick()
+    }
+
+    private fun handleDoubleTap(tapX: Float, tapY: Float) {
+        zoomAnimator?.cancel()
+        zoomAnimator = null
+        scroller.forceFinished(true)
+        val target = if (zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) 1f else 2.5f
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            applyZoom(target, tapX, tapY)
+            report(true)
+        } else {
+            val start = zoom
+            zoomAnimator = ValueAnimator.ofFloat(start, target).apply {
+                duration = 210
+                interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+                addUpdateListener { applyZoom(it.animatedValue as Float, tapX, tapY) }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (zoomAnimator === animation) zoomAnimator = null
+                        report(true)
+                    }
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        if (zoomAnimator === animation) zoomAnimator = null
+                    }
+                })
+                start()
+            }
+        }
     }
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (selection != null) {
-                selection = null
-                onSelectionCleared?.invoke()
-                invalidate()
-                return true
-            }
-            val tappedLink = hitLink(e.x, e.y)
-            if (tappedLink != null) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                onLinkTapped?.invoke(tappedLink)
-                return true
-            }
-            if (tapZonesEnabled && mode.isPaged && zoom <= 1.025f && width > 0) {
-                val fracX = e.x / width.toFloat()
-                when {
-                    fracX < 0.28f -> {
-                        if (rtl) stepForward() else stepBackward()
-                        return true
-                    }
-                    fracX > 0.72f -> {
-                        if (rtl) stepBackward() else stepForward()
-                        return true
-                    }
-                }
-            }
-            performClick()
-            return true
-        }
         override fun onLongPress(e: MotionEvent) {
-            if (multiTouch || pinching || draggingHandle != Handle.NONE) return
+            if (multiTouch || pinching || draggingHandle != Handle.NONE || tapClassifier.isDragging) return
+            tapClassifier.onSuppress()
+            cancelPendingSingleTap()
             val hit = viewToPage(e.x, e.y) ?: return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             onLongPressPage?.invoke(hit.first, hit.second)
-        }
-        override fun onDoubleTap(e: MotionEvent): Boolean {
-            val target = if (zoom > 1.025f) 1f else 2.5f
-            if (!ValueAnimator.areAnimatorsEnabled()) { applyZoom(target, e.x, e.y); report(true) }
-            else {
-                val start = zoom
-                zoomAnimator = ValueAnimator.ofFloat(start, target).apply {
-                    duration = 180
-                    addUpdateListener { applyZoom(it.animatedValue as Float, e.x, e.y) }
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) { report(true) }
-                    })
-                    start()
-                }
-            }
-            return true
         }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
             if (pinching || multiTouch || draggingHandle != Handle.NONE) return true
@@ -759,6 +824,16 @@ class PdfReaderView(context: Context) : View(context) {
                 val targetVisual = (g.visualSlotFor(gestureSlot) + visualDir).coerceIn(g.spreads.indices)
                 animateToSlot(g.slotForVisual(targetVisual))
             } else {
+                val zoomed = zoom > 1.001f
+                scroller.setFriction(
+                    ViewConfiguration.getScrollFriction() *
+                        if (zoomed) ReaderGestureConfig.PDF_ZOOMED_FRICTION_SCALE else ReaderGestureConfig.PDF_CONTINUOUS_FRICTION_SCALE,
+                )
+                val (flingVx, flingVy) = if (zoomed) {
+                    ZoomPanMath.computeFlingVelocity(velocityX, velocityY)
+                } else {
+                    velocityX to velocityY
+                }
                 val minX: Int; val maxX: Int; val minY: Int; val maxY: Int
                 if (mode == ReadingMode.CONTINUOUS) {
                     minX = 0; maxX = (width * (zoom - 1)).toInt().coerceAtLeast(0)
@@ -770,12 +845,26 @@ class PdfReaderView(context: Context) : View(context) {
                     minY = ReadingGeometry.clampAxis(Double.NEGATIVE_INFINITY, bounds.top * zoom, bounds.height.toDouble() * zoom, height.toFloat()).roundToInt()
                     maxY = ReadingGeometry.clampAxis(Double.POSITIVE_INFINITY, bounds.top * zoom, bounds.height.toDouble() * zoom, height.toFloat()).roundToInt()
                 }
-                scroller.fling(x.toInt(), y.toInt(), -velocityX.toInt(), -velocityY.toInt(), minX, maxX, minY, maxY)
-                postInvalidateOnAnimation()
+                val curX = x.roundToInt().coerceIn(minX, maxX)
+                val curY = y.roundToInt().coerceIn(minY, maxY)
+                val rawVx = -flingVx.roundToInt()
+                val rawVy = -flingVy.roundToInt()
+                val boundedVx = if ((curX <= minX && rawVx < 0) || (curX >= maxX && rawVx > 0)) 0 else rawVx
+                val boundedVy = if ((curY <= minY && rawVy < 0) || (curY >= maxY && rawVy > 0)) 0 else rawVy
+                if (boundedVx != 0 || boundedVy != 0) {
+                    scroller.fling(curX, curY, boundedVx, boundedVy, minX, maxX, minY, maxY)
+                    postInvalidateOnAnimation()
+                } else {
+                    flung = false
+                }
             }
             return true
         }
-    })
+    }).apply {
+        // Double-tap and single-tap are handled strictly on ACTION_UP by ReaderTapClassifier so
+        // starting a drag within the double-tap window never auto-unzooms or triggers the HUD.
+        setOnDoubleTapListener(null)
+    }
 
     private fun applyZoom(value: Float, focusX: Float, focusY: Float, previousFocusX: Float = focusX, previousFocusY: Float = focusY) {
         x = ReadingGeometry.zoomOffset(x, focusX, zoom, value, previousFocusX)
@@ -784,29 +873,46 @@ class PdfReaderView(context: Context) : View(context) {
         clamp(); report(false); invalidate()
     }
 
-    @android.annotation.SuppressLint("ClickableViewAccessibility") // GestureDetector calls performClick in onSingleTapConfirmed.
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // Single-tap confirmation invokes performClick().
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (engine == null) return false
+        if (engine == null && geometry == null) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touching = true
                 finishPinch()
                 draggingHandle = hitHandle(event.x, event.y)
                 if (draggingHandle != Handle.NONE) {
+                    cancelPendingSingleTap()
+                    tapClassifier.onSuppress()
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
+                // Advance the scroller clock before checking whether a pan/scroll fling is still active,
+                // so a fling that already hit an edge or settled doesn't look active with stale velocity.
+                val scrollerStillMoving = !scroller.isFinished && scroller.computeScrollOffset()
                 // Complete an interrupted page turn before a new tap/drag starts. Otherwise a tap
                 // during the snap could be mistaken for a drag back toward the previous page.
                 val g = geometry
-                if (g != null && mode.isPaged && zoom <= 1.001f && !scroller.isFinished) {
+                if (g != null && mode.isPaged && zoom <= 1.001f && scrollerStillMoving) {
                     x = g.visualSlotFor(bookSlot) * width.toDouble(); y = 0.0; invalidate()
                 }
-                resetMotion(); multiTouch = false; flung = false; gestureSlot = bookSlot
+                val wasActivePanFling = flung && scrollerStillMoving &&
+                    (mode == ReadingMode.CONTINUOUS || zoom > 1.001f) &&
+                    scroller.currVelocity > ReaderGestureConfig.FLING_STOP_VELOCITY_THRESHOLD_PX_S
+                scroller.forceFinished(true)
+                multiTouch = false; flung = false; gestureSlot = bookSlot
+                if (tapClassifier.onDown(event.x, event.y, event.eventTime, wasFlinging = wasActivePanFling)) {
+                    cancelPendingSingleTap()
+                }
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (draggingHandle == Handle.NONE) {
+                    if (!multiTouch) {
+                        cancelPendingSingleTap()
+                        tapClassifier.onMultiTouch()
+                        cancelGestureDetector(event)
+                    }
                     multiTouch = true; if (!pinching) beginPinch(event)
                 }
             }
@@ -824,13 +930,28 @@ class PdfReaderView(context: Context) : View(context) {
                     }
                     return true
                 }
-                if (pinching) movePinch(event)
+                if (pinching) {
+                    movePinch(event)
+                } else if (!multiTouch && tapClassifier.onMove(event.x, event.y)) {
+                    cancelPendingSingleTap()
+                }
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 val lifted = event.getPointerId(event.actionIndex)
                 if (lifted == pinchFirst || lifted == pinchSecond) beginPinch(event, event.actionIndex)
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                touching = false
+                if (draggingHandle != Handle.NONE) {
+                    draggingHandle = Handle.NONE
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+                val wasPinching = pinching
+                finishPinch()
+                if (wasPinching) tapClassifier.recordZoomEnd(event.eventTime)
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 touching = false
                 if (draggingHandle != Handle.NONE) {
                     draggingHandle = Handle.NONE
@@ -838,12 +959,35 @@ class PdfReaderView(context: Context) : View(context) {
                     return true
                 }
                 finishPinch()
+                cancelPendingSingleTap()
+                tapClassifier.onCancel(event.eventTime)
             }
         }
-        gestures.onTouchEvent(event)
+        if (!multiTouch) {
+            gestures.onTouchEvent(event)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            when (tapClassifier.onUp(event.x, event.y, event.eventTime, cancelled = flung)) {
+                TapAction.DOUBLE_TAP -> {
+                    cancelPendingSingleTap()
+                    handleDoubleTap(event.x, event.y)
+                }
+                TapAction.PENDING_SINGLE_TAP -> {
+                    cancelPendingSingleTap()
+                    if (selection != null) {
+                        handleConfirmedSingleTap(event.x, event.y)
+                    } else {
+                        pendingTapX = event.x
+                        pendingTapY = event.y
+                        postDelayed(pendingSingleTapRunnable, ReaderGestureConfig.DOUBLE_TAP_TIMEOUT_MS)
+                    }
+                }
+                TapAction.NONE -> Unit
+            }
+        }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             val g = geometry
-            if (g != null && mode.isPaged && zoom <= 1.001f && !flung && width > 0 && g.spreads.isNotEmpty()) {
+            if (g != null && mode.isPaged && zoom <= 1.001f && !flung && zoomAnimator == null && width > 0 && g.spreads.isNotEmpty()) {
                 val gestureVisual = g.visualSlotFor(gestureSlot)
                 val displacement = x / width - gestureVisual
                 val targetVisual = (if (abs(displacement) > .18f) gestureVisual + if (displacement > 0) 1 else -1 else gestureVisual)
@@ -851,7 +995,7 @@ class PdfReaderView(context: Context) : View(context) {
                 animateToSlot(g.slotForVisual(targetVisual))
             }
             report(true)
-            if (pendingGeometryRebuild && scroller.isFinished && zoom <= 1.001f) applyGeometryUpdate()
+            if (pendingGeometryRebuild && scroller.isFinished && zoom <= 1.001f && zoomAnimator == null) applyGeometryUpdate()
             parent?.requestDisallowInterceptTouchEvent(false)
         }
         return true
