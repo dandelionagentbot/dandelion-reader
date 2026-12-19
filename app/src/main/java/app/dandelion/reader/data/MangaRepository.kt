@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.util.LruCache
 import androidx.work.*
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
@@ -19,6 +20,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class MangaSyncStatus(
     val active: Boolean = false,
@@ -62,6 +64,12 @@ class MangaRepository(
     private val progressMutex = Mutex()
     private val downloadMutation = Mutex()
     private val pageCacheMutex = Mutex()
+    private val reconcileMutex = Mutex()
+    @Volatile private var lastReconcileAt = 0L
+    private val pageCacheWrittenSinceTrim = AtomicLong(0L)
+    private val lastPageCacheTrimAt = AtomicLong(0L)
+    private val chapterPageUrlCache = LruCache<String, List<String>>(64)
+    private val chapterPageFetchesInFlight = ConcurrentHashMap<String, Deferred<List<String>>>()
     private val downloadOwners = HashMap<String, String>()
     private var refreshJob: Job? = null
     private var coverSyncJob: Job? = null
@@ -894,21 +902,78 @@ class MangaRepository(
         withFailover(connection) { _, client -> client.fetchSourceManga(sourceId, type, page, query) }
     }
 
-    suspend fun resolveChapterPages(chapter: MangaChapterEntity): MangaPageSource = withContext(Dispatchers.IO) {
-        val localFiles = localChapterPages(chapter)
-        if (localFiles.isNotEmpty()) {
-            return@withContext MangaPageSource.Local(localFiles)
+    private fun pageCacheFile(chapterId: String, pageIndex: Int): File =
+        File(File(pageCacheDirectory, stableHash(chapterId).take(16)), String.format(Locale.US, "%04d.img", pageIndex))
+
+    /** Fast non-network check for an already-cached remote page on disk (call on IO thread). */
+    fun cachedRemotePage(chapterId: String, pageIndex: Int): File? {
+        val target = pageCacheFile(chapterId, pageIndex)
+        return if (target.isFile && target.length() > 0L) target else null
+    }
+
+    fun invalidateChapterPageUrls(chapter: MangaChapterEntity) {
+        val connectionId = store.connection.value?.id ?: return
+        chapterPageUrlCache.remove("$connectionId:${chapter.remoteId}")
+    }
+
+    suspend fun resolveChapterPages(chapter: MangaChapterEntity, forceRefresh: Boolean = false): MangaPageSource =
+        withContext(Dispatchers.IO) {
+            val localFiles = localChapterPages(chapter)
+            if (localFiles.isNotEmpty()) {
+                return@withContext MangaPageSource.Local(localFiles)
+            }
+            val connection = store.connection.value ?: throw CatalogException("Connect to Suwayomi to read online chapters.")
+            val cacheKey = "${connection.id}:${chapter.remoteId}"
+            if (!forceRefresh) {
+                chapterPageUrlCache.get(cacheKey)?.takeIf { it.isNotEmpty() }?.let { cached ->
+                    return@withContext MangaPageSource.Remote(cached)
+                }
+            } else {
+                chapterPageUrlCache.remove(cacheKey)
+            }
+            val deferred = chapterPageFetchesInFlight.computeIfAbsent(cacheKey) {
+                scope.async(Dispatchers.IO) {
+                    try {
+                        val urls = withFailover(connection) { _, client ->
+                            client.fetchChapterPages(chapter.remoteId)
+                        }
+                        if (urls.isNotEmpty()) chapterPageUrlCache.put(cacheKey, urls)
+                        urls
+                    } finally {
+                        chapterPageFetchesInFlight.remove(cacheKey)
+                    }
+                }
+            }
+            val urls = deferred.await()
+            if (urls.isEmpty()) throw CatalogException("This chapter has no pages.")
+            MangaPageSource.Remote(urls)
         }
-        val connection = store.connection.value ?: throw CatalogException("Connect to Suwayomi to read online chapters.")
-        val urls = withFailover(connection) { _, client ->
-            client.fetchChapterPages(chapter.remoteId)
+
+    /**
+     * Speculatively resolves a chapter's page URLs and warms its initial pages into disk cache
+     * in the background (used when opening series detail or tapping Resume/Chapter).
+     */
+    fun prewarmChapter(chapterId: String, warmPageCount: Int = 2) {
+        if (chapterId.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val chapter = dao.chapter(chapterId) ?: return@launch
+                if (localChapterPages(chapter).isNotEmpty()) return@launch
+                val source = resolveChapterPages(chapter) as? MangaPageSource.Remote ?: return@launch
+                if (source.urls.isEmpty()) return@launch
+                val startPage = if (chapter.isRead) 0 else chapter.lastPageRead.coerceIn(0, source.urls.lastIndex)
+                val endPage = (startPage + warmPageCount - 1).coerceAtMost(source.urls.lastIndex)
+                for (idx in startPage..endPage) {
+                    if (cachedRemotePage(chapter.id, idx) == null) {
+                        launch { runCatching { loadRemotePageToCache(chapter.id, idx, source.urls[idx]) } }
+                    }
+                }
+            }
         }
-        if (urls.isEmpty()) throw CatalogException("This chapter has no pages.")
-        MangaPageSource.Remote(urls)
     }
 
     suspend fun loadRemotePageToCache(chapterId: String, pageIndex: Int, url: String): File {
-        val target = File(File(pageCacheDirectory, stableHash(chapterId).take(16)), String.format(Locale.US, "%04d.img", pageIndex))
+        val target = pageCacheFile(chapterId, pageIndex)
         if (target.isFile && target.length() > 0L) {
             target.setLastModified(System.currentTimeMillis())
             return target
@@ -918,10 +983,10 @@ class MangaRepository(
             scope.async(Dispatchers.IO) {
                 try {
                     val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
-                    withFailover(connection) { _, client ->
+                    val downloadedBytes = withFailover(connection) { _, client ->
                         client.downloadMediaToFile(url, target)
                     }
-                    trimPageCacheIfNeeded()
+                    schedulePageCacheTrimIfNeeded(downloadedBytes)
                     target
                 } finally {
                     pageFetchesInFlight.remove(key)
@@ -929,6 +994,17 @@ class MangaRepository(
             }
         }
         return deferred.await()
+    }
+
+    private fun schedulePageCacheTrimIfNeeded(addedBytes: Long) {
+        val written = pageCacheWrittenSinceTrim.addAndGet(addedBytes.coerceAtLeast(0L))
+        val now = System.currentTimeMillis()
+        val last = lastPageCacheTrimAt.get()
+        if (written < PAGE_CACHE_TRIM_THRESHOLD_BYTES && now - last < PAGE_CACHE_TRIM_INTERVAL_MS) return
+        if (lastPageCacheTrimAt.compareAndSet(last, now)) {
+            pageCacheWrittenSinceTrim.set(0L)
+            scope.launch(Dispatchers.IO) { trimPageCacheIfNeeded() }
+        }
     }
 
     suspend fun loadBrowseThumbnail(remoteId: Int, thumbnailUrl: String?): File? {
@@ -1155,7 +1231,20 @@ class MangaRepository(
         }
     }
 
-    suspend fun reconcileDownloads() = withContext(Dispatchers.IO) {
+    suspend fun reconcileDownloads(force: Boolean = false) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!force && lastReconcileAt > 0L && now - lastReconcileAt < 60_000L) return@withContext
+        if (!reconcileMutex.tryLock()) return@withContext
+        try {
+            if (!force && lastReconcileAt > 0L && System.currentTimeMillis() - lastReconcileAt < 60_000L) return@withContext
+            reconcileDownloadsInternal()
+            lastReconcileAt = System.currentTimeMillis()
+        } finally {
+            reconcileMutex.unlock()
+        }
+    }
+
+    private suspend fun reconcileDownloadsInternal() {
         coverDirectory.listFiles()?.filter { it.name.endsWith(".incoming") || it.name.endsWith(".part") }?.forEach { temp ->
             val sid = temp.name.substringBeforeLast('.')
             if (sid !in coversInFlight) temp.delete()
@@ -1310,6 +1399,8 @@ class MangaRepository(
         private const val COVER_WORKERS = 6
         private const val COMPLETE_MARKER = ".complete"
         private const val MAX_PAGE_CACHE_BYTES = 250L * 1024 * 1024
+        private const val PAGE_CACHE_TRIM_THRESHOLD_BYTES = 16L * 1024 * 1024
+        private const val PAGE_CACHE_TRIM_INTERVAL_MS = 60_000L
         const val WORK_TAG = "manga-chapter-download"
         fun chapterWorkName(chapterId: String) = "manga-ch-${stableHash(chapterId).take(24)}"
     }

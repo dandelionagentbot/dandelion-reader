@@ -119,9 +119,18 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
     }
 
     companion object {
-        val baseClient: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-            .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.SECONDS).build()
+        val baseClient: OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            })
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
         val probeClient: OkHttpClient = baseClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     }

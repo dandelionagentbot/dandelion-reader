@@ -64,75 +64,16 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
             app.initialized.await()
             var opened: PdfEngine? = null
             try {
-                val book = app.repository.dao.book(id) ?: throw IllegalArgumentException("This book is no longer in your library.")
-                val file = app.repository.localPdf(id) ?: throw IllegalArgumentException("Download this PDF again to read it.")
-                val old = app.repository.dao.progress(id)
+                val prepared = app.pdfPrewarmer.takeOrOpen(id)
+                val book = prepared.book
+                val file = prepared.file
+                val old = prepared.oldProgress
+                val preferred = prepared.preferredMode
+                val engine = prepared.engine
                 clock = maxOf(clock, old?.lastRead ?: 0)
-                val prefs = app.preferences.values.first()
-                val preferred = old?.mode ?: prefs.mode
-                val initialPage = (old?.page ?: 0).coerceAtLeast(0)
-                val fileLen = file.length()
-                val fileMtime = file.lastModified()
-
-                val cachedPages = withContext(Dispatchers.IO) {
-                    app.repository.dao.pageCache(id)
-                        ?.takeIf { it.fileLength == fileLen && it.lastModified == fileMtime }
-                        ?.let { PdfCacheCodec.decodePageSizes(it.dimensionsJson, it.pageCount) }
-                }
-                val cachedCrops = withContext(Dispatchers.IO) {
-                    app.repository.dao.cropCache(id)
-                        ?.takeIf { it.fileLength == fileLen && it.lastModified == fileMtime }
-                        ?.let { PdfCacheCodec.decodeCrops(it.cropsJson) }
-                        .orEmpty()
-                }
-
-                val engine = try {
-                    PdfEngine.open(
-                        file = file,
-                        context = app,
-                        initialPage = initialPage,
-                        cropMargins = prefs.cropMargins,
-                        cachedPages = cachedPages,
-                        cachedCrops = cachedCrops,
-                        onPagesMeasured = { measured ->
-                            app.applicationScope.launch {
-                                runCatching {
-                                    app.repository.dao.putPageCache(
-                                        PdfPageCacheEntity(
-                                            bookId = id,
-                                            fileLength = fileLen,
-                                            lastModified = fileMtime,
-                                            pageCount = measured.size,
-                                            dimensionsJson = PdfCacheCodec.encodePageSizes(measured),
-                                        ),
-                                    )
-                                }
-                            }
-                        },
-                        onCropsChanged = { crops ->
-                            app.applicationScope.launch {
-                                runCatching {
-                                    app.repository.dao.putCropCache(
-                                        PdfCropCacheEntity(
-                                            bookId = id,
-                                            fileLength = fileLen,
-                                            lastModified = fileMtime,
-                                            cropsJson = PdfCacheCodec.encodeCrops(crops),
-                                        ),
-                                    )
-                                }
-                            }
-                        },
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    app.repository.invalidatePdf(id)
-                    throw e
-                }
                 opened = engine
                 ensureActive()
-                val clampedPage = initialPage.coerceIn(engine.pages.indices)
+                val clampedPage = prepared.initialPage.coerceIn(engine.pages.indices)
                 mode.value = preferred
                 progress.value = (old ?: ReadingProgress(id, mode = preferred)).copy(
                     page = clampedPage,
@@ -142,14 +83,40 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                     lastRead = nextTime(),
                 )
                 engine.onError = { pageError.value = true }
+                PdfDocumentTools.cachedOutline(file)?.let { toc.value = it }
                 document.value = ReaderDocument(book, engine)
                 opened = null
                 startSessionIfNeeded(clampedPage)
                 persist()
-                prefetchLinksAround(clampedPage)
+                // Wait briefly for the first visible page render before loading TOC & link annotations
+                // so initial frame rendering has exclusive PDFium/CPU/disk priority.
                 launch(Dispatchers.IO) {
-                    val entries = PdfDocumentTools.readOutline(file, engine.pages.size, app)
-                    toc.value = entries
+                    withTimeoutOrNull(250L) { engine.firstRenderDone.await() }
+                    ensureActive()
+                    val linkTargets = listOf(clampedPage, clampedPage + 1, clampedPage - 1)
+                        .distinct()
+                        .filter { it in engine.pages.indices }
+                    if (android.os.Build.VERSION.SDK_INT >= 35) {
+                        val outlineJob = launch {
+                            val entries = PdfDocumentTools.readOutline(file, engine.pages.size, app)
+                            toc.value = entries
+                        }
+                        runCatching { engine.prefetchLinksBatch(linkTargets) }
+                        outlineJob.join()
+                    } else {
+                        // Single PDFBox document load for both TOC and initial page links.
+                        val (entries, linksMap) = PdfDocumentTools.readOutlineAndLinks(
+                            file = file,
+                            linkPages = linkTargets,
+                            pageSizes = ArrayList(engine.pages),
+                            pageCount = engine.pages.size,
+                            context = app,
+                        )
+                        toc.value = entries
+                        for ((pageIdx, links) in linksMap) {
+                            engine.putCachedLinks(pageIdx, links)
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -225,10 +192,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         linkPrefetchJob?.cancel()
         linkPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
             val targets = listOf(page, page + 1, page - 1).filter { it in engine.pages.indices }
-            for (idx in targets) {
-                ensureActive()
-                runCatching { engine.linksForPage(idx) }
-            }
+            runCatching { engine.prefetchLinksBatch(targets) }
         }
     }
 

@@ -179,7 +179,7 @@ class PdfDownload(
             if (copied > 0) progress(copied, expectedTotal)
             body.byteStream().use { input ->
                 FileOutputStream(partial, append).use { output ->
-                    val bytes = ByteArray(64 * 1024)
+                    val bytes = ByteArray(128 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val size = input.read(bytes)
@@ -233,7 +233,7 @@ class PdfDownload(
         var reportedAt = 0L
         body.byteStream().use { input ->
             FileOutputStream(partial, false).use { output ->
-                val bytes = ByteArray(64 * 1024)
+                val bytes = ByteArray(128 * 1024)
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val size = input.read(bytes)

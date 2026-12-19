@@ -21,11 +21,17 @@ import app.dandelion.reader.network.CatalogException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class MangaDownloadWorker(
     context: Context,
@@ -58,38 +64,50 @@ class MangaDownloadWorker(
         try {
             repo.beginChapterDownload(chapterId, owner)
             val started = SystemClock.elapsedRealtime()
-            var lastNotification = started
-            var totalBytes = 0L
+            val lastNotification = AtomicLong(started)
+            val totalBytes = AtomicLong(0L)
+            val completedPages = AtomicInteger(0)
 
             repo.withFailover(connection) { _, client ->
+                totalBytes.set(0L)
+                completedPages.set(0)
                 val pageUrls = client.fetchChapterPages(chapter.remoteId)
                 if (pageUrls.isEmpty()) throw CatalogException("Chapter has no pages to download.")
                 repo.reportDownloadProgress(chapterId, 0, pageUrls.size)
-                for ((index, pageUrl) in pageUrls.withIndex()) {
-                    coroutineContext.ensureActive()
-                    if (repo.chaptersDirectory.usableSpace < 16L * 1024 * 1024) {
-                        throw InsufficientStorageException()
-                    }
-                    val pageFile = File(targetDir, String.format(Locale.US, "%04d.img", index))
-                    if (pageFile.isFile && pageFile.length() > 0L) {
-                        totalBytes += pageFile.length()
-                    } else {
-                        totalBytes += client.downloadMediaToFile(pageUrl, pageFile)
-                    }
-                    repo.reportDownloadProgress(chapterId, index + 1, pageUrls.size)
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - started > 8_000 && now - lastNotification > 900) {
-                        try {
-                            setForeground(notification("${series.title} · ${chapter.name}", index + 1, pageUrls.size))
-                        } catch (_: IllegalStateException) {
-                            // Android 12+ may restrict starting FGS while backgrounded.
+                val semaphore = Semaphore(CONCURRENT_PAGE_DOWNLOADS)
+                coroutineScope {
+                    for ((index, pageUrl) in pageUrls.withIndex()) {
+                        launch(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                coroutineContext.ensureActive()
+                                if (repo.chaptersDirectory.usableSpace < 16L * 1024 * 1024) {
+                                    throw InsufficientStorageException()
+                                }
+                                val pageFile = File(targetDir, String.format(Locale.US, "%04d.img", index))
+                                val bytes = if (pageFile.isFile && pageFile.length() > 0L) {
+                                    pageFile.length()
+                                } else {
+                                    client.downloadMediaToFile(pageUrl, pageFile)
+                                }
+                                totalBytes.addAndGet(bytes)
+                                val done = completedPages.incrementAndGet()
+                                repo.reportDownloadProgress(chapterId, done, pageUrls.size)
+                                val now = SystemClock.elapsedRealtime()
+                                val prevNotif = lastNotification.get()
+                                if (now - started > 8_000 && now - prevNotif > 900 && lastNotification.compareAndSet(prevNotif, now)) {
+                                    try {
+                                        setForeground(notification("${series.title} · ${chapter.name}", done, pageUrls.size))
+                                    } catch (_: IllegalStateException) {
+                                        // Android 12+ may restrict starting FGS while backgrounded.
+                                    }
+                                }
+                            }
                         }
-                        lastNotification = now
                     }
                 }
             }
 
-            repo.commitChapterDownload(chapterId, owner, targetDir, totalBytes)
+            repo.commitChapterDownload(chapterId, owner, targetDir, totalBytes.get())
             Result.success()
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
@@ -138,5 +156,9 @@ class MangaDownloadWorker(
         } else {
             ForegroundInfo(notificationId, notification)
         }
+    }
+
+    companion object {
+        private const val CONCURRENT_PAGE_DOWNLOADS = 4
     }
 }
