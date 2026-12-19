@@ -12,7 +12,11 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,7 +45,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -69,11 +76,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.*
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 class MangaReaderActivity : ComponentActivity() {
@@ -620,9 +630,18 @@ private fun WebtoonReaderCanvas(
         LazyListState(firstVisibleItemIndex = initialRowIndex)
     }
 
-    // Mid-scroll pinch-to-zoom & smooth animated double-tap zoom preserving silky 1-finger vertical scrolling at 1x.
-    val zoomAnim = remember(streamGeneration) { Animatable(1f) }
-    val panXAnim = remember(streamGeneration) { Animatable(0f) }
+    // Mid-scroll pinch-to-zoom, 2D zoomed panning with inertial horizontal momentum, and strict tap/double-tap disambiguation.
+    var zoom by remember(streamGeneration) { mutableFloatStateOf(1f) }
+    var panX by remember(streamGeneration) { mutableFloatStateOf(0f) }
+    val latestOnToggleControls by rememberUpdatedState(onToggleControls)
+    val gestureHolder = remember(streamGeneration) { MangaGestureJobHolder() }
+    val decaySpec = remember {
+        exponentialDecay<Float>(
+            frictionMultiplier = ReaderGestureConfig.COMPOSE_ZOOMED_FLING_FRICTION,
+            absVelocityThreshold = 20f,
+        )
+    }
+    DisposableEffect(gestureHolder) { onDispose { gestureHolder.cancelAll() } }
 
     LaunchedEffect(listState, rowItems) {
         snapshotFlow {
@@ -677,66 +696,215 @@ private fun WebtoonReaderCanvas(
         Modifier
             .fillMaxSize()
             .pointerInput(streamGeneration) {
-                detectTapGestures(
-                    onTap = { onToggleControls() },
-                    onDoubleTap = { tapPos ->
-                        val animate = ValueAnimator.areAnimatorsEnabled()
-                        if (zoomAnim.value > 1.05f) {
-                            scope.launch {
-                                if (animate) {
-                                    launch { zoomAnim.animateTo(1f, tween(200)) }
-                                    launch { panXAnim.animateTo(0f, tween(200)) }
-                                } else {
-                                    zoomAnim.snapTo(1f)
-                                    panXAnim.snapTo(0f)
-                                }
-                            }
-                        } else {
-                            val targetZoom = 2.25f
-                            val maxPanX = ((size.width * (targetZoom - 1f)) / 2f).coerceAtLeast(0f)
-                            val targetPanX = ((size.width / 2f - tapPos.x) * (targetZoom - 1f)).coerceIn(-maxPanX, maxPanX)
-                            val verticalDelta = (tapPos.y - size.height / 2f) * (targetZoom - 1f) / targetZoom
-                            scope.launch {
-                                if (animate) {
-                                    launch { zoomAnim.animateTo(targetZoom, tween(200)) }
-                                    launch { panXAnim.animateTo(targetPanX, tween(200)) }
-                                    launch { listState.animateScrollBy(verticalDelta, tween(200)) }
-                                } else {
-                                    zoomAnim.snapTo(targetZoom)
-                                    panXAnim.snapTo(targetPanX)
-                                    listState.scrollBy(verticalDelta)
-                                }
-                            }
-                        }
-                    },
+                val tapClassifier = ReaderTapClassifier(
+                    touchSlopPx = viewConfiguration.touchSlop,
+                    doubleTapSlopPx = with(density) { ReaderGestureConfig.DOUBLE_TAP_SLOP_DP.dp.toPx() },
                 )
-            }
-            .pointerInput(streamGeneration) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.count { it.pressed }
-                        if (pressed >= 2) {
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val nextZoom = (zoomAnim.value * zoomChange).coerceIn(1f, 3.5f)
-                            val maxPanX = ((size.width * (nextZoom - 1f)) / 2f).coerceAtLeast(0f)
-                            val nextPanX = if (nextZoom <= 1.02f) 0f else (panXAnim.value + panChange.x).coerceIn(-maxPanX, maxPanX)
-                            scope.launch {
-                                zoomAnim.snapTo(nextZoom)
-                                panXAnim.snapTo(nextPanX)
+                    val downInitial = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val wasFlinging = listState.isScrollInProgress || gestureHolder.isActivelyFlinging()
+                    gestureHolder.cancelFling()
+                    if (tapClassifier.onDown(downInitial.position.x, downInitial.position.y, downInitial.uptimeMillis, wasFlinging)) {
+                        gestureHolder.cancelPendingTap()
+                    }
+
+                    val downMain = awaitPointerEvent(PointerEventPass.Main)
+                    if (downMain.changes.count { it.pressed } >= 2) {
+                        gestureHolder.cancelPendingTap()
+                        gestureHolder.cancelZoomAnim()
+                        tapClassifier.onMultiTouch()
+                    }
+
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(downInitial.uptimeMillis, downInitial.position)
+                    var horizontalPanUnlocked = false
+                    var didHorizontalPan = false
+                    var childConsumed = false
+                    var gestureCancelled = false
+                    var lastUpPos = downInitial.position
+                    var lastUpTime = downInitial.uptimeMillis
+                    var prevPinchSpan = 0f
+                    var prevPinchCentroidX = 0f
+
+                    while (true) {
+                        val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
+                        val initialPressed = initialEvent.changes.filter { it.pressed }
+                        if (initialPressed.size >= 2) {
+                            if (!tapClassifier.isMultiTouch) {
+                                gestureHolder.cancelPendingTap()
+                                gestureHolder.cancelZoomAnim()
+                                gestureHolder.cancelFling()
+                                tapClassifier.onMultiTouch()
                             }
-                            event.changes.forEach { it.consume() }
-                        } else if (zoomAnim.value > 1.02f && pressed == 1) {
-                            val panChange = event.calculatePan()
-                            if (abs(panChange.x) > abs(panChange.y) * 0.6f) {
-                                val maxPanX = ((size.width * (zoomAnim.value - 1f)) / 2f).coerceAtLeast(0f)
-                                val nextPanX = (panXAnim.value + panChange.x).coerceIn(-maxPanX, maxPanX)
-                                scope.launch { panXAnim.snapTo(nextPanX) }
+                            val p0 = initialPressed[0]
+                            val p1 = initialPressed[1]
+                            val currSpan = hypot(
+                                (p0.position.x - p1.position.x).toDouble(),
+                                (p0.position.y - p1.position.y).toDouble(),
+                            ).toFloat()
+                            val currCentroidX = (p0.position.x + p1.position.x) / 2f
+                            if (prevPinchSpan > 1f && currSpan > 1f) {
+                                val oldZoom = zoom
+                                val nextZoom = (oldZoom * (currSpan / prevPinchSpan)).coerceIn(1f, 3.5f)
+                                val maxPanX = ZoomPanMath.maxPan(size.width.toFloat(), size.width.toFloat(), nextZoom)
+                                zoom = nextZoom
+                                panX = if (nextZoom <= 1.01f) {
+                                    0f
+                                } else {
+                                    ZoomPanMath.pinchTranslation(
+                                        currentTranslation = panX,
+                                        oldScale = oldZoom,
+                                        newScale = nextZoom,
+                                        previousCentroid = prevPinchCentroidX,
+                                        currentCentroid = currCentroidX,
+                                        viewportCenter = size.width / 2f,
+                                    ).coerceIn(-maxPanX, maxPanX)
+                                }
+                            }
+                            prevPinchSpan = currSpan
+                            prevPinchCentroidX = currCentroidX
+                            // Consume in Initial so LazyColumn never scrolls during a 2-finger pinch.
+                            initialEvent.changes.forEach { it.consume() }
+                        } else {
+                            prevPinchSpan = 0f
+                            if (tapClassifier.isMultiTouch && initialPressed.isNotEmpty()) {
+                                // Keep residual finger movement after lifting one pinch finger from jerking LazyColumn.
+                                initialEvent.changes.forEach { it.consume() }
                             }
                         }
-                    } while (event.changes.any { it.pressed })
+
+                        val mainEvent = awaitPointerEvent(PointerEventPass.Main)
+                        val mainPressed = mainEvent.changes.filter { it.pressed }
+
+                        if (mainPressed.isEmpty()) {
+                            if (mainEvent.type != PointerEventType.Release) gestureCancelled = true
+                            val upChange = mainEvent.changes.firstOrNull { it.id == downInitial.id }
+                                ?: mainEvent.changes.firstOrNull()
+                            if (upChange != null) {
+                                lastUpPos = upChange.position
+                                lastUpTime = upChange.uptimeMillis
+                                if (!tapClassifier.isMultiTouch) {
+                                    velocityTracker.addPosition(upChange.uptimeMillis, upChange.position)
+                                }
+                                if (upChange.isConsumed) childConsumed = true
+                            }
+                            break
+                        }
+
+                        if (!tapClassifier.isMultiTouch && mainPressed.size == 1) {
+                            val change = mainPressed[0]
+                            if (change.isConsumed) {
+                                childConsumed = true
+                                gestureHolder.cancelPendingTap()
+                                tapClassifier.onSuppress()
+                            }
+                            if (tapClassifier.onMove(change.position.x, change.position.y)) {
+                                gestureHolder.cancelPendingTap()
+                            }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) {
+                                val dx = change.position.x - change.previousPosition.x
+                                if (!horizontalPanUnlocked && abs(change.position.x - downInitial.position.x) > viewConfiguration.touchSlop * 0.75f) {
+                                    horizontalPanUnlocked = true
+                                }
+                                if (horizontalPanUnlocked && dx != 0f) {
+                                    val maxPanX = ZoomPanMath.maxPan(size.width.toFloat(), size.width.toFloat(), zoom)
+                                    panX = (panX + dx).coerceIn(-maxPanX, maxPanX)
+                                    didHorizontalPan = true
+                                }
+                            }
+                        }
+                    }
+
+                    if (tapClassifier.isMultiTouch) {
+                        tapClassifier.recordZoomEnd(lastUpTime)
+                        if (zoom < ReaderGestureConfig.PINCH_SNAP_TO_FIT_THRESHOLD) {
+                            zoom = 1f
+                            panX = 0f
+                        }
+                    } else if (didHorizontalPan && zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD && !gestureCancelled) {
+                        tapClassifier.clearTapHistory()
+                        val rawVel = velocityTracker.calculateVelocity()
+                        val rawFlingVx = ZoomPanMath.computeAxisFlingVelocity(rawVel.x)
+                        val w = size.width.toFloat()
+                        val initialMaxPanX = ZoomPanMath.maxPan(w, w, zoom)
+                        val flingVx = if ((panX <= -initialMaxPanX + 0.5f && rawFlingVx < 0f) || (panX >= initialMaxPanX - 0.5f && rawFlingVx > 0f)) {
+                            0f
+                        } else {
+                            rawFlingVx
+                        }
+                        if (flingVx != 0f) {
+                            gestureHolder.flingVx = flingVx
+                            gestureHolder.flingVy = 0f
+                            gestureHolder.flingJob = scope.launch {
+                                try {
+                                    AnimationState(initialValue = panX, initialVelocity = flingVx).animateDecay(decaySpec) {
+                                        val maxPanX = ZoomPanMath.maxPan(w, w, zoom)
+                                        val clamped = value.coerceIn(-maxPanX, maxPanX)
+                                        panX = clamped
+                                        gestureHolder.flingVx = velocity
+                                        if (clamped != value) cancelAnimation()
+                                    }
+                                } finally {
+                                    gestureHolder.flingVx = 0f
+                                }
+                            }
+                        }
+                    } else {
+                        when (tapClassifier.onUp(lastUpPos.x, lastUpPos.y, lastUpTime, cancelled = gestureCancelled || childConsumed)) {
+                            TapAction.DOUBLE_TAP -> {
+                                gestureHolder.cancelPendingTap()
+                                gestureHolder.cancelFling()
+                                gestureHolder.cancelZoomAnim()
+                                val animateZoom = ValueAnimator.areAnimatorsEnabled()
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                if (zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) {
+                                    val startZoom = zoom
+                                    val startPanX = panX
+                                    gestureHolder.zoomAnimJob = scope.launch {
+                                        if (animateZoom) {
+                                            animate(0f, 1f, animationSpec = tween(210, easing = FastOutSlowInEasing)) { t, _ ->
+                                                zoom = startZoom + (1f - startZoom) * t
+                                                panX = startPanX * (1f - t)
+                                            }
+                                        }
+                                        zoom = 1f
+                                        panX = 0f
+                                    }
+                                } else {
+                                    val targetZoom = 2.25f
+                                    val maxPanX = ZoomPanMath.maxPan(w, w, targetZoom)
+                                    val targetPanX = ZoomPanMath.doubleTapTranslation(lastUpPos.x, w / 2f, targetZoom, maxPanX)
+                                    val verticalDelta = (lastUpPos.y - h / 2f) * (targetZoom - 1f) / targetZoom
+                                    val startZoom = zoom
+                                    val startPanX = panX
+                                    gestureHolder.zoomAnimJob = scope.launch {
+                                        if (animateZoom) {
+                                            launch { listState.animateScrollBy(verticalDelta, tween(210, easing = FastOutSlowInEasing)) }
+                                            animate(0f, 1f, animationSpec = tween(210, easing = FastOutSlowInEasing)) { t, _ ->
+                                                zoom = startZoom + (targetZoom - startZoom) * t
+                                                panX = startPanX + (targetPanX - startPanX) * t
+                                            }
+                                        } else {
+                                            zoom = targetZoom
+                                            panX = targetPanX
+                                            listState.scrollBy(verticalDelta)
+                                        }
+                                    }
+                                }
+                            }
+                            TapAction.PENDING_SINGLE_TAP -> {
+                                gestureHolder.cancelPendingTap()
+                                gestureHolder.pendingTapJob = scope.launch {
+                                    delay(ReaderGestureConfig.DOUBLE_TAP_TIMEOUT_MS)
+                                    tapClassifier.clearTapHistory()
+                                    latestOnToggleControls()
+                                }
+                            }
+                            TapAction.NONE -> Unit
+                        }
+                    }
                 }
             },
     ) {
@@ -745,9 +913,9 @@ private fun WebtoonReaderCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = zoomAnim.value
-                    scaleY = zoomAnim.value
-                    translationX = panXAnim.value
+                    scaleX = zoom
+                    scaleY = zoom
+                    translationX = panX
                 },
             verticalArrangement = Arrangement.spacedBy(0.dp),
             contentPadding = PaddingValues(horizontal = sidePaddingDp.dp),
@@ -1023,7 +1191,14 @@ private fun PagedReaderCanvas(
             }
         }
 
-        var pageZoomed by remember { mutableStateOf(false) }
+        var zoomedSlotIndex by remember { mutableStateOf<Int?>(null) }
+        val pageZoomed = zoomedSlotIndex == pagerState.currentPage
+
+        LaunchedEffect(pagerState.currentPage) {
+            if (zoomedSlotIndex != pagerState.currentPage) {
+                zoomedSlotIndex = null
+            }
+        }
 
         HorizontalPager(
             state = pagerState,
@@ -1042,6 +1217,8 @@ private fun PagedReaderCanvas(
         ) { slotIdx ->
             when (val slot = slots[slotIdx]) {
                 is PagedSlot.Spread -> {
+                    val isCurrentSlot = slotIdx == pagerState.currentPage
+                    val isSettledElsewhere = !pagerState.isScrollInProgress && pagerState.settledPage != slotIdx
                     ZoomableSpreadPage(
                         chapterId = slot.chapterId,
                         spread = slot.spread,
@@ -1050,7 +1227,14 @@ private fun PagedReaderCanvas(
                         tapZones = tapZones,
                         cropBorders = cropBorders,
                         bitmapCache = bitmapCache,
-                        onZoomChanged = { zoomed -> pageZoomed = zoomed },
+                        shouldResetZoom = isSettledElsewhere,
+                        onZoomChanged = { zoomed ->
+                            if (isCurrentSlot) {
+                                zoomedSlotIndex = if (zoomed) slotIdx else null
+                            } else if (!zoomed && zoomedSlotIndex == slotIdx) {
+                                zoomedSlotIndex = null
+                            }
+                        },
                         onRetryPage = { pageIdx -> onRetryPage(slot.chapterId, pageIdx) },
                         onTapLeft = { if (isRtl) navigateForward() else navigateBackward() },
                         onTapRight = { if (isRtl) navigateBackward() else navigateForward() },
@@ -1152,6 +1336,41 @@ private fun PagedBoundarySlot(
     }
 }
 
+private class MangaGestureJobHolder {
+    var pendingTapJob: Job? = null
+    var zoomAnimJob: Job? = null
+    var flingJob: Job? = null
+    var flingVx: Float = 0f
+    var flingVy: Float = 0f
+
+    fun isActivelyFlinging(): Boolean =
+        flingJob?.isActive == true &&
+            hypot(flingVx.toDouble(), flingVy.toDouble()) > ReaderGestureConfig.FLING_STOP_VELOCITY_THRESHOLD_PX_S
+
+    fun cancelPendingTap() {
+        pendingTapJob?.cancel()
+        pendingTapJob = null
+    }
+
+    fun cancelZoomAnim() {
+        zoomAnimJob?.cancel()
+        zoomAnimJob = null
+    }
+
+    fun cancelFling() {
+        flingJob?.cancel()
+        flingJob = null
+        flingVx = 0f
+        flingVy = 0f
+    }
+
+    fun cancelAll() {
+        cancelPendingTap()
+        cancelZoomAnim()
+        cancelFling()
+    }
+}
+
 @Composable
 private fun ZoomableSpreadPage(
     chapterId: String,
@@ -1161,87 +1380,334 @@ private fun ZoomableSpreadPage(
     tapZones: Boolean,
     cropBorders: Boolean,
     bitmapCache: MangaBitmapCache,
+    shouldResetZoom: Boolean,
     onZoomChanged: (Boolean) -> Unit,
     onRetryPage: (Int) -> Unit,
     onTapLeft: () -> Unit,
     onTapRight: () -> Unit,
     onTapCenter: () -> Unit,
 ) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     var scale by remember(chapterId, spread) { mutableFloatStateOf(1f) }
-    var offset by remember(chapterId, spread) { mutableStateOf(Offset.Zero) }
-
-    LaunchedEffect(scale) { onZoomChanged(scale > 1.04f) }
+    var offsetX by remember(chapterId, spread) { mutableFloatStateOf(0f) }
+    var offsetY by remember(chapterId, spread) { mutableFloatStateOf(0f) }
 
     val orderedIndices = if (isRtl && spread.pageIndices.size == 2) spread.pageIndices.asReversed() else spread.pageIndices
+    val pageDimensions = orderedIndices.mapNotNull { idx -> pages.getOrNull(idx)?.let { it.widthPx to it.heightPx } }
+
+    val latestTapZones by rememberUpdatedState(tapZones)
+    val latestPageDimensions by rememberUpdatedState(pageDimensions)
+    val latestOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val latestOnTapLeft by rememberUpdatedState(onTapLeft)
+    val latestOnTapRight by rememberUpdatedState(onTapRight)
+    val latestOnTapCenter by rememberUpdatedState(onTapCenter)
+
+    val gestureHolder = remember(chapterId, spread) { MangaGestureJobHolder() }
+    val decaySpec = remember {
+        exponentialDecay<Float>(
+            frictionMultiplier = ReaderGestureConfig.COMPOSE_ZOOMED_FLING_FRICTION,
+            absVelocityThreshold = 20f,
+        )
+    }
+
+    val isZoomed = scale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD
+    LaunchedEffect(isZoomed) { latestOnZoomChanged(isZoomed) }
+    LaunchedEffect(shouldResetZoom) {
+        if (shouldResetZoom && (scale > 1.001f || offsetX != 0f || offsetY != 0f)) {
+            gestureHolder.cancelAll()
+            scale = 1f
+            offsetX = 0f
+            offsetY = 0f
+            latestOnZoomChanged(false)
+        }
+    }
+    DisposableEffect(gestureHolder) { onDispose { gestureHolder.cancelAll() } }
 
     Box(
         Modifier
             .fillMaxSize()
-            .pointerInput(chapterId, spread, tapZones, isRtl) {
-                detectTapGestures(
-                    onDoubleTap = { tapPos ->
-                        if (scale > 1.05f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.25f
-                            val cx = size.width / 2f
-                            val cy = size.height / 2f
-                            val maxX = (size.width * (scale - 1f)) / 2f
-                            val maxY = (size.height * (scale - 1f)) / 2f
-                            offset = Offset(
-                                ((cx - tapPos.x) * (scale - 1f)).coerceIn(-maxX, maxX),
-                                ((cy - tapPos.y) * (scale - 1f)).coerceIn(-maxY, maxY),
-                            )
-                        }
-                    },
-                    onTap = { tapPos ->
-                        if (!tapZones) {
-                            onTapCenter()
-                        } else {
-                            val fracX = tapPos.x / size.width.coerceAtLeast(1)
-                            when {
-                                fracX < 0.28f -> onTapLeft()
-                                fracX > 0.72f -> onTapRight()
-                                else -> onTapCenter()
-                            }
-                        }
-                    },
-                )
-            }
             .pointerInput(chapterId, spread) {
+                val tapClassifier = ReaderTapClassifier(
+                    touchSlopPx = viewConfiguration.touchSlop,
+                    doubleTapSlopPx = with(density) { ReaderGestureConfig.DOUBLE_TAP_SLOP_DP.dp.toPx() },
+                )
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.count { it.pressed }
-                        if (pressed >= 2) {
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
-                            scale = nextScale
-                            if (nextScale <= 1.02f) {
-                                offset = Offset.Zero
-                            } else {
-                                val maxX = (size.width * (nextScale - 1f)) / 2f
-                                val maxY = (size.height * (nextScale - 1f)) / 2f
-                                offset = Offset(
-                                    (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                    (offset.y + panChange.y).coerceIn(-maxY, maxY),
-                                )
+                    val downInitial = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val wasFlinging = gestureHolder.isActivelyFlinging()
+                    gestureHolder.cancelFling()
+                    if (tapClassifier.onDown(downInitial.position.x, downInitial.position.y, downInitial.uptimeMillis, wasFlinging)) {
+                        gestureHolder.cancelPendingTap()
+                    }
+
+                    val downMain = awaitPointerEvent(PointerEventPass.Main)
+                    if (downMain.changes.count { it.pressed } >= 2) {
+                        gestureHolder.cancelPendingTap()
+                        gestureHolder.cancelZoomAnim()
+                        tapClassifier.onMultiTouch()
+                    }
+
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(downInitial.uptimeMillis, downInitial.position)
+                    var didPanZoomed = false
+                    var childConsumed = false
+                    var gestureCancelled = false
+                    var lastUpPos = downInitial.position
+                    var lastUpTime = downInitial.uptimeMillis
+                    var prevPinchSpan = 0f
+                    var prevPinchCentroid = Offset.Zero
+
+                    while (true) {
+                        val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
+                        val initialPressed = initialEvent.changes.filter { it.pressed }
+                        if (initialPressed.size >= 2) {
+                            if (!tapClassifier.isMultiTouch) {
+                                gestureHolder.cancelPendingTap()
+                                gestureHolder.cancelZoomAnim()
+                                gestureHolder.cancelFling()
+                                tapClassifier.onMultiTouch()
                             }
-                            event.changes.forEach { it.consume() }
-                        } else if (scale > 1.04f && pressed == 1) {
-                            val panChange = event.calculatePan()
-                            val maxX = (size.width * (scale - 1f)) / 2f
-                            val maxY = (size.height * (scale - 1f)) / 2f
-                            offset = Offset(
-                                (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                            val p0 = initialPressed[0]
+                            val p1 = initialPressed[1]
+                            val currSpan = hypot(
+                                (p0.position.x - p1.position.x).toDouble(),
+                                (p0.position.y - p1.position.y).toDouble(),
+                            ).toFloat()
+                            val currCentroid = Offset(
+                                (p0.position.x + p1.position.x) / 2f,
+                                (p0.position.y + p1.position.y) / 2f,
                             )
-                            event.changes.forEach { it.consume() }
+                            if (prevPinchSpan > 1f && currSpan > 1f) {
+                                val oldScale = scale
+                                val nextScale = (oldScale * (currSpan / prevPinchSpan)).coerceIn(1f, 4f)
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                val (cw, ch) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                                val maxX = ZoomPanMath.maxPan(cw, w, nextScale)
+                                val maxY = ZoomPanMath.maxPan(ch, h, nextScale)
+                                scale = nextScale
+                                if (nextScale <= 1.01f) {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    offsetX = ZoomPanMath.pinchTranslation(
+                                        currentTranslation = offsetX,
+                                        oldScale = oldScale,
+                                        newScale = nextScale,
+                                        previousCentroid = prevPinchCentroid.x,
+                                        currentCentroid = currCentroid.x,
+                                        viewportCenter = w / 2f,
+                                    ).coerceIn(-maxX, maxX)
+                                    offsetY = ZoomPanMath.pinchTranslation(
+                                        currentTranslation = offsetY,
+                                        oldScale = oldScale,
+                                        newScale = nextScale,
+                                        previousCentroid = prevPinchCentroid.y,
+                                        currentCentroid = currCentroid.y,
+                                        viewportCenter = h / 2f,
+                                    ).coerceIn(-maxY, maxY)
+                                }
+                                latestOnZoomChanged(nextScale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD)
+                            }
+                            prevPinchSpan = currSpan
+                            prevPinchCentroid = currCentroid
+                            // Consume in Initial so HorizontalPager never hijacks a 2-finger pinch.
+                            initialEvent.changes.forEach { it.consume() }
+                        } else {
+                            prevPinchSpan = 0f
+                            if (tapClassifier.isMultiTouch && initialPressed.isNotEmpty()) {
+                                // Keep residual finger movement after lifting one pinch finger from turning pages.
+                                initialEvent.changes.forEach { it.consume() }
+                            }
                         }
-                    } while (event.changes.any { it.pressed })
+
+                        val mainEvent = awaitPointerEvent(PointerEventPass.Main)
+                        val mainPressed = mainEvent.changes.filter { it.pressed }
+
+                        if (mainPressed.isEmpty()) {
+                            if (mainEvent.type != PointerEventType.Release) gestureCancelled = true
+                            val upChange = mainEvent.changes.firstOrNull { it.id == downInitial.id }
+                                ?: mainEvent.changes.firstOrNull()
+                            if (upChange != null) {
+                                lastUpPos = upChange.position
+                                lastUpTime = upChange.uptimeMillis
+                                if (!tapClassifier.isMultiTouch) {
+                                    velocityTracker.addPosition(upChange.uptimeMillis, upChange.position)
+                                }
+                                if (upChange.isConsumed) childConsumed = true
+                            }
+                            break
+                        }
+
+                        if (!tapClassifier.isMultiTouch && mainPressed.size == 1) {
+                            val change = mainPressed[0]
+                            if (change.isConsumed) {
+                                childConsumed = true
+                                gestureHolder.cancelPendingTap()
+                                tapClassifier.onSuppress()
+                            }
+                            if (tapClassifier.onMove(change.position.x, change.position.y)) {
+                                gestureHolder.cancelPendingTap()
+                            }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (scale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD && tapClassifier.isDragging) {
+                                val dx = change.position.x - change.previousPosition.x
+                                val dy = change.position.y - change.previousPosition.y
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                val (cw, ch) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                                val maxX = ZoomPanMath.maxPan(cw, w, scale)
+                                val maxY = ZoomPanMath.maxPan(ch, h, scale)
+                                offsetX = (offsetX + dx).coerceIn(-maxX, maxX)
+                                offsetY = (offsetY + dy).coerceIn(-maxY, maxY)
+                                didPanZoomed = true
+                                change.consume()
+                            }
+                        }
+                    }
+
+                    if (tapClassifier.isMultiTouch) {
+                        tapClassifier.recordZoomEnd(lastUpTime)
+                        if (scale < ReaderGestureConfig.PINCH_SNAP_TO_FIT_THRESHOLD) {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                            latestOnZoomChanged(false)
+                        }
+                    } else if (didPanZoomed && scale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD && !gestureCancelled) {
+                        tapClassifier.clearTapHistory()
+                        val rawVel = velocityTracker.calculateVelocity()
+                        val (rawFlingVx, rawFlingVy) = ZoomPanMath.computeFlingVelocity(rawVel.x, rawVel.y)
+                        val w = size.width.toFloat()
+                        val h = size.height.toFloat()
+                        val (initCw, initCh) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                        val initMaxX = ZoomPanMath.maxPan(initCw, w, scale)
+                        val initMaxY = ZoomPanMath.maxPan(initCh, h, scale)
+                        val flingVx = if ((offsetX <= -initMaxX + 0.5f && rawFlingVx < 0f) || (offsetX >= initMaxX - 0.5f && rawFlingVx > 0f)) 0f else rawFlingVx
+                        val flingVy = if ((offsetY <= -initMaxY + 0.5f && rawFlingVy < 0f) || (offsetY >= initMaxY - 0.5f && rawFlingVy > 0f)) 0f else rawFlingVy
+                        if (flingVx != 0f || flingVy != 0f) {
+                            gestureHolder.flingVx = flingVx
+                            gestureHolder.flingVy = flingVy
+                            gestureHolder.flingJob = scope.launch {
+                                if (flingVx != 0f) {
+                                    launch {
+                                        try {
+                                            AnimationState(initialValue = offsetX, initialVelocity = flingVx).animateDecay(decaySpec) {
+                                                val (cw, _) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                                                val maxX = ZoomPanMath.maxPan(cw, w, scale)
+                                                val clamped = value.coerceIn(-maxX, maxX)
+                                                offsetX = clamped
+                                                gestureHolder.flingVx = velocity
+                                                if (clamped != value) cancelAnimation()
+                                            }
+                                        } finally {
+                                            gestureHolder.flingVx = 0f
+                                        }
+                                    }
+                                }
+                                if (flingVy != 0f) {
+                                    launch {
+                                        try {
+                                            AnimationState(initialValue = offsetY, initialVelocity = flingVy).animateDecay(decaySpec) {
+                                                val (_, ch) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                                                val maxY = ZoomPanMath.maxPan(ch, h, scale)
+                                                val clamped = value.coerceIn(-maxY, maxY)
+                                                offsetY = clamped
+                                                gestureHolder.flingVy = velocity
+                                                if (clamped != value) cancelAnimation()
+                                            }
+                                        } finally {
+                                            gestureHolder.flingVy = 0f
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        when (tapClassifier.onUp(lastUpPos.x, lastUpPos.y, lastUpTime, cancelled = gestureCancelled || childConsumed)) {
+                            TapAction.DOUBLE_TAP -> {
+                                gestureHolder.cancelPendingTap()
+                                gestureHolder.cancelFling()
+                                gestureHolder.cancelZoomAnim()
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                val targetScale = if (scale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) 1f else 2.25f
+                                latestOnZoomChanged(targetScale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD)
+                                val focusX = lastUpPos.x
+                                val focusY = lastUpPos.y
+                                val startScale = scale
+                                val animateZoom = ValueAnimator.areAnimatorsEnabled()
+                                gestureHolder.zoomAnimJob = scope.launch {
+                                    if (animateZoom) {
+                                        animate(
+                                            initialValue = startScale,
+                                            targetValue = targetScale,
+                                            animationSpec = tween(210, easing = FastOutSlowInEasing),
+                                        ) { nextScale, _ ->
+                                            val prevScale = scale
+                                            scale = nextScale
+                                            if (nextScale <= 1.001f) {
+                                                offsetX = 0f
+                                                offsetY = 0f
+                                            } else {
+                                                val (cw, ch) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                                                val maxX = ZoomPanMath.maxPan(cw, w, nextScale)
+                                                val maxY = ZoomPanMath.maxPan(ch, h, nextScale)
+                                                offsetX = ZoomPanMath.pinchTranslation(
+                                                    currentTranslation = offsetX,
+                                                    oldScale = prevScale,
+                                                    newScale = nextScale,
+                                                    previousCentroid = focusX,
+                                                    currentCentroid = focusX,
+                                                    viewportCenter = w / 2f,
+                                                ).coerceIn(-maxX, maxX)
+                                                offsetY = ZoomPanMath.pinchTranslation(
+                                                    currentTranslation = offsetY,
+                                                    oldScale = prevScale,
+                                                    newScale = nextScale,
+                                                    previousCentroid = focusY,
+                                                    currentCentroid = focusY,
+                                                    viewportCenter = h / 2f,
+                                                ).coerceIn(-maxY, maxY)
+                                            }
+                                        }
+                                    } else {
+                                        scale = targetScale
+                                        if (targetScale <= 1.001f) {
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        } else {
+                                            val (cw, ch) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
+                                            val maxX = ZoomPanMath.maxPan(cw, w, targetScale)
+                                            val maxY = ZoomPanMath.maxPan(ch, h, targetScale)
+                                            offsetX = ZoomPanMath.doubleTapTranslation(focusX, w / 2f, targetScale, maxX)
+                                            offsetY = ZoomPanMath.doubleTapTranslation(focusY, h / 2f, targetScale, maxY)
+                                        }
+                                    }
+                                }
+                            }
+                            TapAction.PENDING_SINGLE_TAP -> {
+                                gestureHolder.cancelPendingTap()
+                                val tapX = lastUpPos.x
+                                val viewportW = size.width.coerceAtLeast(1)
+                                gestureHolder.pendingTapJob = scope.launch {
+                                    delay(ReaderGestureConfig.DOUBLE_TAP_TIMEOUT_MS)
+                                    tapClassifier.clearTapHistory()
+                                    if (!latestTapZones || scale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) {
+                                        latestOnTapCenter()
+                                    } else {
+                                        val fracX = tapX / viewportW.toFloat()
+                                        when {
+                                            fracX < 0.28f -> latestOnTapLeft()
+                                            fracX > 0.72f -> latestOnTapRight()
+                                            else -> latestOnTapCenter()
+                                        }
+                                    }
+                                }
+                            }
+                            TapAction.NONE -> Unit
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
@@ -1252,8 +1718,8 @@ private fun ZoomableSpreadPage(
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+                    translationX = offsetX
+                    translationY = offsetY
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
