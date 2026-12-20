@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,12 +59,15 @@ fun ShelfmarkBrowseTab(
     val config by vm.config.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
     val statusError by vm.statusError.collectAsStateWithLifecycle()
-    val statusRefreshing by vm.statusRefreshing.collectAsStateWithLifecycle()
+    val browseRefreshing by vm.browseRefreshing.collectAsStateWithLifecycle()
     val searchUi by vm.searchUi.collectAsStateWithLifecycle()
     val recentQueries by vm.recentQueries.collectAsStateWithLifecycle()
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
-    val pullState = rememberPullToRefreshState()
+    val pullState = rememberSmoothPullToRefreshState(
+        isRefreshing = browseRefreshing,
+        isRefreshingNow = { vm.browseRefreshing.value },
+    )
 
     DisposableEffect(isActivePage, vm) {
         vm.setBrowseVisible(isActivePage)
@@ -105,14 +107,14 @@ fun ShelfmarkBrowseTab(
     val isSearchingOrShowingResults = searchUi.hasSearched || vm.searchState.text.isNotBlank()
 
     PullToRefreshBox(
-        isRefreshing = statusRefreshing,
+        isRefreshing = browseRefreshing,
         onRefresh = vm::refreshBrowse,
         state = pullState,
         modifier = Modifier.fillMaxSize(),
         indicator = {
             PullToRefreshDefaults.Indicator(
                 state = pullState,
-                isRefreshing = statusRefreshing,
+                isRefreshing = browseRefreshing,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
                 containerColor = Ink.Raised,
                 color = Ink.Accent,

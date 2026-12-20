@@ -147,6 +147,7 @@ class MangaViewModel(
 
     val activeDetailSeriesId = MutableStateFlow<String?>(null)
     private val detailLoading = MutableStateFlow(false)
+    val detailRefreshing: StateFlow<Boolean> = detailLoading.asStateFlow()
     private val detailError = MutableStateFlow<String?>(null)
     private val detailReverseSort = MutableStateFlow(false)
     private val detailChapterFilter = MutableStateFlow(ChapterFilterMode.ALL)
@@ -560,8 +561,8 @@ class MangaViewModel(
 
     fun refreshUpdates(triggerServerUpdate: Boolean = false) {
         if (updatesRefreshing.value) return
+        updatesRefreshing.value = true
         viewModelScope.launch {
-            updatesRefreshing.value = true
             try {
                 if (triggerServerUpdate) {
                     repository.triggerServerLibraryUpdate(null)
@@ -578,9 +579,9 @@ class MangaViewModel(
 
     fun loadSources() {
         if (sourcesLoading.value) return
+        sourcesLoading.value = true
+        sourcesError.value = null
         viewModelScope.launch {
-            sourcesLoading.value = true
-            sourcesError.value = null
             try {
                 sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() }
             } catch (e: Exception) {
@@ -594,9 +595,9 @@ class MangaViewModel(
 
     fun loadExtensions(refreshOnline: Boolean = false) {
         if (extensionsLoading.value) return
+        extensionsLoading.value = true
+        extensionsError.value = null
         viewModelScope.launch {
-            extensionsLoading.value = true
-            extensionsError.value = null
             try {
                 val list = repository.fetchExtensions(refreshOnline = refreshOnline)
                 extensions.value = list.sortedWith(
@@ -938,9 +939,10 @@ class MangaViewModel(
 
     fun refreshActiveSeriesDetail(refreshOnline: Boolean = true) {
         val sid = activeDetailSeriesId.value ?: return
+        if (detailLoading.value) return
+        detailLoading.value = true
+        detailError.value = null
         viewModelScope.launch {
-            detailLoading.value = true
-            detailError.value = null
             try {
                 repository.refreshSeriesDetail(sid, refreshOnline = refreshOnline)
             } catch (e: CancellationException) {

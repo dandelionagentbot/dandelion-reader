@@ -1,7 +1,9 @@
 package app.dandelion.reader.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.*
+import android.os.Build
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
@@ -153,6 +155,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     val connectionError = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
     val openReader = MutableStateFlow<String?>(null)
+    val shareIntent = MutableStateFlow<Intent?>(null)
     val downloadFocus = saved.getStateFlow<String?>("downloadFocus", null)
     private val pendingOpen = saved.getStateFlow<String?>("pendingOpen", null)
     val editingConnection = saved.getStateFlow("editingConnection", false)
@@ -449,6 +452,69 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+    fun sharePdf(item: LibraryBook) {
+        viewModelScope.launch {
+            try {
+                val file = repository.localPdf(item.book.id) ?: run {
+                    message.value = "Download this PDF first to share it."
+                    return@launch
+                }
+                val staged = withContext(Dispatchers.IO) {
+                    PdfExport.stageForShare(getApplication(), file, item.book.title, item.book.id)
+                }
+                shareIntent.value = PdfExport.shareIntent(getApplication(), staged, item.book.title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                message.value = "Could not prepare PDF for sharing."
+            }
+        }
+    }
+    fun exportPdfToDownloads(item: LibraryBook) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        viewModelScope.launch {
+            try {
+                val file = repository.localPdf(item.book.id) ?: run {
+                    message.value = "Download this PDF first to export it."
+                    return@launch
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PdfExport.exportToDownloads(getApplication(), file, item.book.title)
+                }
+                message.value = "Saved to ${result.folderLabel}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = if (e is InsufficientStorageException) {
+                    LibraryRepository.userMessage(e)
+                } else {
+                    "Could not save PDF to Downloads."
+                }
+            }
+        }
+    }
+    fun exportPdfToUri(item: LibraryBook, destinationUri: Uri) {
+        viewModelScope.launch {
+            try {
+                val file = repository.localPdf(item.book.id) ?: run {
+                    message.value = "Download this PDF first to export it."
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    PdfExport.exportToUri(getApplication(), file, destinationUri)
+                }
+                message.value = "Saved PDF"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = if (e is InsufficientStorageException) {
+                    LibraryRepository.userMessage(e)
+                } else {
+                    "Could not save PDF."
+                }
             }
         }
     }

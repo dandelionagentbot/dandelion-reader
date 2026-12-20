@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import app.dandelion.reader.BuildConfig
@@ -122,7 +123,13 @@ fun ReaderSheet(
 }
 
 @Composable
-fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit) {
+fun BookDetailSheet(
+    item: LibraryBook,
+    vm: LibraryViewModel,
+    onSharePdf: (LibraryBook) -> Unit = vm::sharePdf,
+    onExportPdf: (LibraryBook) -> Unit = vm::exportPdfToDownloads,
+    dismiss: () -> Unit,
+) {
     val context = LocalContext.current
     ReaderSheet(dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
@@ -159,6 +166,33 @@ fun BookDetailSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit
                 Button({ dismiss(); vm.open(item) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
                     Text(if (item.progress?.started == true && !item.progress.finished) "Resume reading" else "Read PDF")
                     Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
+                }
+                if (local) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SecondarySheetButton(
+                            label = "Share PDF",
+                            icon = Symbols.Share,
+                            description = "Share PDF",
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            dismiss()
+                            onSharePdf(item)
+                        }
+                        SecondarySheetButton(
+                            label = "Export PDF",
+                            icon = Symbols.Export,
+                            description = "Export PDF to Downloads",
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            dismiss()
+                            onExportPdf(item)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
                 if (item.book.isLocal) {
                     ActionRow("Remove from library", Symbols.Delete, formatBytes(item.book.pdfBytes)) { vm.removeLocalBook(item.book.id); dismiss() }
@@ -977,6 +1011,42 @@ fun DownloadSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit) 
                 TextButton({ vm.cancelDownload(item.book.id) }, Modifier.padding(top = 14.dp)) { Text("Cancel download") }
             } else if (download?.state == DownloadEntity.FAILED) Button({ vm.download(item) }, shape = RoundedCornerShape(14.dp)) { Text("Try again") }
             else TextButton(dismiss) { Text("Done") }
+        }
+    }
+}
+
+@Composable
+private fun SecondarySheetButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = description },
+        shape = RoundedCornerShape(14.dp),
+        color = Ink.Raised.copy(alpha = .72f),
+        contentColor = Ink.Text,
+        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .65f)),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, Modifier.size(18.dp), tint = Ink.Accent)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = Ink.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -161,7 +160,10 @@ fun LibraryScreen(
                         onSwitchMode = onSwitchMode,
                     )
                 } else {
-                    val pullState = rememberPullToRefreshState()
+                    val pullState = rememberSmoothPullToRefreshState(
+                        isRefreshing = status.active,
+                        isRefreshingNow = { vm.sync.value.active },
+                    )
                     val pageBooks = ui.booksFor(pageDestination)
                     val gridColumns = ui.gridColumns
                     val isListLayout = gridColumns == 0

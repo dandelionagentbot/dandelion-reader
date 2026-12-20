@@ -26,7 +26,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.AppMode
 import app.dandelion.reader.data.DownloadEntity
+import app.dandelion.reader.data.LibraryBook
 import app.dandelion.reader.data.MangaUpdateNotifier
+import app.dandelion.reader.data.PdfExport
 import app.dandelion.reader.data.findMatchingLibraryBook
 import app.dandelion.reader.reader.MangaReaderActivity
 import app.dandelion.reader.reader.ReaderActivity
@@ -105,6 +107,7 @@ fun DandelionApp(
     val connecting by vm.connectionBusy.collectAsStateWithLifecycle()
     val error by vm.connectionError.collectAsStateWithLifecycle()
     val open by vm.openReader.collectAsStateWithLifecycle()
+    val pendingShare by vm.shareIntent.collectAsStateWithLifecycle()
     val download by vm.downloadFocus.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val history by vm.readingHistory.collectAsStateWithLifecycle()
@@ -148,6 +151,22 @@ fun DandelionApp(
         }
     }
     val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf")) }
+    var pendingExportBook by remember { mutableStateOf<LibraryBook?>(null) }
+    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val book = pendingExportBook
+        pendingExportBook = null
+        if (uri != null && book != null) {
+            vm.exportPdfToUri(book, uri)
+        }
+    }
+    val exportPdf: (LibraryBook) -> Unit = { book ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            vm.exportPdfToDownloads(book)
+        } else {
+            pendingExportBook = book
+            exportPdfLauncher.launch(PdfExport.sanitizePdfFileName(book.book.title))
+        }
+    }
 
     DisposableEffect(lifecycle, vm, shelfmarkVm, mangaVm) {
         val observer = LifecycleEventObserver { _, event ->
@@ -184,6 +203,13 @@ fun DandelionApp(
         open?.let { id ->
             context.startActivity(Intent(context, ReaderActivity::class.java).putExtra("bookId", id))
             vm.openReader.value = null
+        }
+    }
+    LaunchedEffect(pendingShare) {
+        pendingShare?.let { intent ->
+            vm.shareIntent.value = null
+            runCatching { context.startActivity(intent) }
+                .onFailure { vm.message.value = "No app found to share this PDF." }
         }
     }
     LaunchedEffect(mangaOpenChapter) {
@@ -415,7 +441,13 @@ fun DandelionApp(
                             (context.applicationContext as? DandelionApplication)?.pdfPrewarmer?.prewarm(selectedBook.book.id)
                         }
                     }
-                    BookDetailSheet(selectedBook, vm) { sheet = null }
+                    BookDetailSheet(
+                        item = selectedBook,
+                        vm = vm,
+                        onSharePdf = vm::sharePdf,
+                        onExportPdf = exportPdf,
+                        dismiss = { sheet = null },
+                    )
                 }
             }
             if (sheet == null) {
