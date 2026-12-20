@@ -231,19 +231,28 @@ class MangaRepository(
 
     @Synchronized fun refreshLibrary(userInitiated: Boolean = false) {
         if (refreshJob?.isActive == true || mutableSync.value.active) return
+        if (store.connection.value == null) return
+        mutableSync.value = MangaSyncStatus(active = true)
         refreshJob = scope.launch {
-            synchronizeLibrary(awaitCovers = false)
-            if (userInitiated) {
-                val prefs = preferences.values.first()
-                if (prefs.mangaNotifyNewChapters) {
-                    runCatching { refreshUpdates(notifyIfNew = true) }
+            try {
+                synchronizeLibrary(awaitCovers = false)
+                if (userInitiated) {
+                    val prefs = preferences.values.first()
+                    if (prefs.mangaNotifyNewChapters) {
+                        runCatching { refreshUpdates(notifyIfNew = true) }
+                    }
                 }
+            } finally {
+                if (mutableSync.value.active) mutableSync.value = MangaSyncStatus()
             }
         }
     }
 
     suspend fun synchronizeLibrary(awaitCovers: Boolean = false) = syncMutex.withLock {
-        val connection = store.connection.value ?: return@withLock
+        val connection = store.connection.value ?: run {
+            if (mutableSync.value.active) mutableSync.value = MangaSyncStatus()
+            return@withLock
+        }
         mutableSync.value = MangaSyncStatus(active = true)
         try {
             withContext(Dispatchers.IO) {

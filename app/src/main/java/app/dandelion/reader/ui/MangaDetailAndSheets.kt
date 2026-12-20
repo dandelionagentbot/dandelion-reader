@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,11 +62,15 @@ fun MangaSeriesDetailScreen(
     onBack: () -> Unit,
 ) {
     val detail by vm.detailUi.collectAsStateWithLifecycle()
+    val detailRefreshing by vm.detailRefreshing.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val series = detail.series
-    val pullState = rememberPullToRefreshState()
+    val pullState = rememberSmoothPullToRefreshState(
+        isRefreshing = detailRefreshing,
+        isRefreshingNow = { vm.detailRefreshing.value },
+    )
     val chapterListState = rememberLazyListState()
 
     var synopsisExpanded by remember(series?.id) { mutableStateOf(false) }
@@ -167,14 +170,14 @@ fun MangaSeriesDetailScreen(
             },
         ) { insets ->
             PullToRefreshBox(
-                isRefreshing = detail.loading,
+                isRefreshing = detailRefreshing,
                 onRefresh = { vm.refreshActiveSeriesDetail(refreshOnline = true) },
                 state = pullState,
                 modifier = Modifier.fillMaxSize(),
                 indicator = {
                     PullToRefreshDefaults.Indicator(
                         state = pullState,
-                        isRefreshing = detail.loading,
+                        isRefreshing = detailRefreshing,
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
                         containerColor = Ink.Raised,
                         color = Ink.Accent,

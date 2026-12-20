@@ -181,11 +181,22 @@ class LibraryRepository(
 
     @Synchronized fun refresh(forceFull: Boolean) {
         if (refreshJob?.isActive == true || mutableSync.value.active) return
-        refreshJob = scope.launch { synchronize(forceFull = forceFull, awaitCovers = false) }
+        if (connections.connection.value == null) return
+        mutableSync.value = SyncStatus(active = true)
+        refreshJob = scope.launch {
+            try {
+                synchronize(forceFull = forceFull, awaitCovers = false)
+            } finally {
+                if (mutableSync.value.active) mutableSync.value = SyncStatus()
+            }
+        }
     }
 
     suspend fun synchronize(forceFull: Boolean = true, awaitCovers: Boolean = true) = syncMutex.withLock {
-        val connection = connections.connection.value ?: return@withLock
+        val connection = connections.connection.value ?: run {
+            if (mutableSync.value.active) mutableSync.value = SyncStatus()
+            return@withLock
+        }
         val generation = System.currentTimeMillis()
         mutableSync.value = SyncStatus(active = true)
         try {

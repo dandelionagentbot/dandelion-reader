@@ -60,4 +60,6 @@ object Symbols {
     val Bell by lazy { outline("Notifications", "M18 8 A6 6 0 0 0 6 8 C6 15 3 17 3 17 H21 C21 17 18 15 18 8 M10 20 A2 2 0 0 0 14 20") }
     val Extensions by lazy { outline("Extensions", "M4 6 H11 V13 H4 Z M13 6 H20 V13 H13 Z M4 15 H11 V20 H4 Z M16.5 14.5 V20.5 M13.5 17.5 H19.5") }
     val Migrate by lazy { outline("Migrate", "M7 7 H19 M15 3 L19 7 L15 11 M17 17 H5 M9 13 L5 17 L9 21") }
+    val Share by lazy { outline("Share", "M20.5 5 A2.5 2.5 0 1 1 15.5 5 A2.5 2.5 0 1 1 20.5 5 M8.5 12 A2.5 2.5 0 1 1 3.5 12 A2.5 2.5 0 1 1 8.5 12 M20.5 19 A2.5 2.5 0 1 1 15.5 19 A2.5 2.5 0 1 1 20.5 19 M8.2 10.7 L15.8 6.3 M8.2 13.3 L15.8 17.7") }
+    val Export by lazy { outline("Export", "M3 7 Q3 5 5 5 H9.5 L11.5 7.5 H19 Q21 7.5 21 9.5 V18 Q21 20 19 20 H5 Q3 20 3 18 Z M12 10.5 V16.5 M9.5 14 L12 16.5 L14.5 14") }
 }

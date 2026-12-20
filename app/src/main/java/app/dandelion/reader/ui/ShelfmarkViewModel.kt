@@ -105,6 +105,8 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     val status: StateFlow<ShelfmarkStatusSnapshot> = repository.status
     val statusError: StateFlow<String?> = repository.statusError
     val statusRefreshing: StateFlow<Boolean> = repository.statusRefreshing
+    private val _browseRefreshing = MutableStateFlow(false)
+    val browseRefreshing: StateFlow<Boolean> = _browseRefreshing.asStateFlow()
 
     val editingConnection = MutableStateFlow(false)
     val connectionBusy = MutableStateFlow(false)
@@ -256,12 +258,21 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshBrowse() {
+        if (_browseRefreshing.value || connection.value == null) return
+        _browseRefreshing.value = true
         viewModelScope.launch {
-            repository.refreshMetadataAndSources()
-            repository.refreshStatus(force = true, showIndicator = true)
-            val q = _searchUi.value.query
-            if (q.isNotBlank()) {
-                runSearch(query = q, sort = _searchUi.value.sort, page = 1, append = false)
+            try {
+                coroutineScope {
+                    launch { repository.refreshMetadataAndSources() }
+                    launch { repository.refreshStatus(force = true, showIndicator = false) }
+                }
+                val q = _searchUi.value.query
+                if (q.isNotBlank()) {
+                    runSearch(query = q, sort = _searchUi.value.sort, page = 1, append = false)
+                    searchJob?.join()
+                }
+            } finally {
+                _browseRefreshing.value = false
             }
         }
     }

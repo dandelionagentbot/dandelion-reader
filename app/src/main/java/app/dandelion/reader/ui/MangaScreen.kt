@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -328,7 +327,10 @@ private fun MangaLibraryTab(
     onDisplayFilter: () -> Unit,
 ) {
     val context = LocalContext.current
-    val pullState = rememberPullToRefreshState()
+    val pullState = rememberSmoothPullToRefreshState(
+        isRefreshing = sync.active,
+        isRefreshingNow = { vm.sync.value.active },
+    )
     val gridColumns = ui.gridColumns
     val isCompactList = gridColumns == 0
     val gridState = rememberSaveable(ui.selectedCategoryId ?: -1, saver = LazyGridState.Saver) { LazyGridState() }
@@ -860,7 +862,10 @@ private fun MangaUpdatesTab(
     onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    val pullState = rememberPullToRefreshState()
+    val pullState = rememberSmoothPullToRefreshState(
+        isRefreshing = refreshing,
+        isRefreshingNow = { vm.updatesRefreshing.value },
+    )
     val grouped = remember(updates) {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
@@ -1012,7 +1017,6 @@ private fun MangaBrowseTab(
     val globalResults by vm.globalSearchResults.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
-    val pullState = rememberPullToRefreshState()
 
     val searchState = rememberTextFieldState()
     val searchInput = searchState.text.toString()
@@ -1096,6 +1100,13 @@ private fun MangaBrowseTab(
     }
 
     val browseRefreshing = if (section == BrowseSection.EXTENSIONS) extensionsLoading else loading
+    val pullState = rememberSmoothPullToRefreshState(
+        isRefreshing = browseRefreshing,
+        isRefreshingNow = {
+            if (vm.browseSection.value == BrowseSection.EXTENSIONS) vm.extensionsLoading.value
+            else vm.sourcesLoading.value
+        },
+    )
 
     PullToRefreshBox(
         isRefreshing = browseRefreshing,
