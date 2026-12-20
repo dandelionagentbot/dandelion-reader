@@ -52,6 +52,7 @@ class PdfEngine private constructor(
     private val cacheBudgets = computeCacheBudgets(Runtime.getRuntime().maxMemory())
     private val budget = cacheBudgets.totalBytes
     private val previewBudget = cacheBudgets.previewBytes
+    val fullPageBudget = cacheBudgets.fullPageBytes
     val tileBudget = cacheBudgets.tileBytes
 
     private fun cache(bytes: Int) = object : LruCache<RenderKey, Bitmap>(bytes) {
@@ -60,9 +61,10 @@ class PdfEngine private constructor(
     }
 
     private val previews = cache(previewBudget)
+    private val fullPages = cache(fullPageBudget)
     private val tiles = cache(tileBudget)
     private val latestFullPageKey = ConcurrentHashMap<Int, RenderKey>()
-    private val latestTiledLevel = ConcurrentHashMap<Int, Int>()
+    private val recentTileLevels = ConcurrentHashMap<Int, IntArray>()
     private val linksCache = LruCache<Int, List<PdfLink>>(128)
     private val crops = ConcurrentHashMap<Int, PageCrop>(initialCrops)
     private val requests = Channel<List<RenderKey>>(Channel.CONFLATED)
@@ -89,7 +91,7 @@ class PdfEngine private constructor(
     @Volatile var onError: (() -> Unit)? = null
     @Volatile private var closed = false
     @Volatile private var lastRequest: List<RenderKey> = emptyList()
-    val cacheBytes: Int get() = previews.size() + tiles.size()
+    val cacheBytes: Int get() = previews.size() + fullPages.size() + tiles.size()
     val cacheLimit: Int get() = budget
     val isClosed: Boolean get() = closed
 
@@ -144,8 +146,8 @@ class PdfEngine private constructor(
                             maybeEnqueueDiskWrite(key, result, elapsedMs)
                         } catch (_: OutOfMemoryError) {
                             closeRenderPage()
-                            tiles.evictAll(); previews.evictAll()
-                            latestFullPageKey.clear(); latestTiledLevel.clear()
+                            tiles.evictAll(); fullPages.evictAll(); previews.evictAll()
+                            latestFullPageKey.clear(); recentTileLevels.clear()
                             lastRequest = emptyList(); failed += key; onError?.invoke()
                         } catch (_: Exception) {
                             closeRenderPage(); failed += key; onError?.invoke()
@@ -160,8 +162,8 @@ class PdfEngine private constructor(
                 finally {
                     try { renderer.close() }
                     finally {
-                        previews.evictAll(); tiles.evictAll()
-                        latestFullPageKey.clear(); latestTiledLevel.clear()
+                        previews.evictAll(); fullPages.evictAll(); tiles.evictAll()
+                        latestFullPageKey.clear(); recentTileLevels.clear()
                         linksCache.evictAll()
                         dispatcher.close()
                     }
@@ -245,14 +247,26 @@ class PdfEngine private constructor(
         if (key.level == 0) {
             previews.put(key, bitmap)
             recordCrop(key.page, bitmap)
+        } else if (key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE) {
+            fullPages.put(key, bitmap)
+            latestFullPageKey[key.page] = key
         } else {
             tiles.put(key, bitmap)
-            if (key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE) {
-                latestFullPageKey[key.page] = key
-            } else {
-                latestTiledLevel[key.page] = key.level
-            }
+            recordRecentTileLevel(key.page, key.level)
         }
+    }
+
+    private fun recordRecentTileLevel(page: Int, level: Int) {
+        val prev = recentTileLevels[page]
+        if (prev != null && prev.contains(level)) return
+        val updated = ArrayList<Int>(MAX_RECENT_TILE_LEVELS)
+        if (prev != null) {
+            for (v in prev) updated += v
+        }
+        while (updated.size >= MAX_RECENT_TILE_LEVELS) updated.removeAt(0)
+        updated += level
+        updated.sort()
+        recentTileLevels[page] = IntArray(updated.size) { updated[it] }
     }
 
     private fun maybeEnqueueDiskWrite(key: RenderKey, bitmap: Bitmap, elapsedMs: Long) {
@@ -315,9 +329,10 @@ class PdfEngine private constructor(
     fun setCropEnabled(enabled: Boolean) {
         if (cropEnabled == enabled) return
         cropEnabled = enabled
+        fullPages.evictAll()
         tiles.evictAll()
         latestFullPageKey.clear()
-        latestTiledLevel.clear()
+        recentTileLevels.clear()
         lastRequest = emptyList()
     }
 
@@ -325,11 +340,13 @@ class PdfEngine private constructor(
         if (closed) return
         val clamped = keepFraction.coerceIn(0f, 1f)
         if (clamped <= 0f) {
+            fullPages.evictAll()
             tiles.evictAll()
             previews.evictAll()
             latestFullPageKey.clear()
-            latestTiledLevel.clear()
+            recentTileLevels.clear()
         } else {
+            fullPages.trimToSize((fullPageBudget * clamped).toInt().coerceAtLeast(0))
             tiles.trimToSize((tileBudget * clamped).toInt().coerceAtLeast(0))
             previews.trimToSize((previewBudget * clamped).toInt().coerceAtLeast(0))
         }
@@ -342,9 +359,10 @@ class PdfEngine private constructor(
         crops[page] = detected
         cropsDirty = true
         if (cropEnabled && detected.isCropped) {
+            fullPages.snapshot().keys.filter { it.page == page }.forEach { fullPages.remove(it) }
             tiles.snapshot().keys.filter { it.page == page }.forEach { tiles.remove(it) }
             latestFullPageKey.remove(page)
-            latestTiledLevel.remove(page)
+            recentTileLevels.remove(page)
             lastRequest = emptyList()
             onCropUpdated?.invoke()
         }
@@ -370,11 +388,15 @@ class PdfEngine private constructor(
         }
     }
 
-    fun bitmap(key: RenderKey): Bitmap? = if (key.level == 0) previews.get(key) else tiles.get(key)
+    fun bitmap(key: RenderKey): Bitmap? = when {
+        key.level == 0 -> previews.get(key)
+        key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE -> fullPages.get(key)
+        else -> tiles.get(key)
+    }
 
     fun bestFullPageEntry(page: Int): Pair<RenderKey, Bitmap>? {
         val key = latestFullPageKey[page] ?: return null
-        val bmp = tiles.get(key)
+        val bmp = fullPages.get(key)
         if (bmp == null) {
             latestFullPageKey.remove(page, key)
             return null
@@ -384,12 +406,12 @@ class PdfEngine private constructor(
 
     fun bestFullPageBitmap(page: Int): Bitmap? = bestFullPageEntry(page)?.second
 
-    fun lastTiledLevelFor(page: Int): Int? = latestTiledLevel[page]
+    fun recentTileLevelsFor(page: Int): IntArray = recentTileLevels[page] ?: EMPTY_INT_ARRAY
 
     fun canUseFullPage(fullWidth: Int, fullHeight: Int): Boolean =
         fullWidth <= MAX_SINGLE_PASS_WIDTH &&
             fullHeight <= MAX_SINGLE_PASS_HEIGHT &&
-            fullWidth.toLong() * fullHeight * 4L <= (tileBudget / 3L)
+            fullWidth.toLong() * fullHeight * 4L <= (fullPageBudget / 3L)
 
     fun cachedLinks(page: Int): List<PdfLink>? = linksCache.get(page)
 
@@ -428,7 +450,7 @@ class PdfEngine private constructor(
         )
         val effectiveW = if (doublePage && !continuous) (viewportWidthPx / 2f).coerceAtLeast(180f) else viewportWidthPx.toFloat()
         val effectiveH = viewportHeightPx.toFloat()
-        val quality = min(1f, sqrt(tileBudget / (viewportWidthPx.toFloat() * viewportHeightPx * 4f * 1.8f)))
+        val quality = min(1f, sqrt(fullPageBudget / (viewportWidthPx.toFloat() * viewportHeightPx * 4f * 1.8f)))
         for (p in targets) {
             if (cropEnabled && !crops.containsKey(p)) {
                 keys += RenderKey(p)
@@ -685,14 +707,21 @@ class PdfEngine private constructor(
         scope.cancel()
     }
 
-    internal data class CacheBudgets(val totalBytes: Int, val previewBytes: Int, val tileBytes: Int)
+    internal data class CacheBudgets(
+        val totalBytes: Int,
+        val previewBytes: Int,
+        val fullPageBytes: Int,
+        val tileBytes: Int,
+    )
 
     companion object {
-        const val TILE = 1024
+        const val TILE = 768
         const val FULL_PAGE_TILE = -1
         const val MAX_SINGLE_PASS_WIDTH = 2048
         const val MAX_SINGLE_PASS_HEIGHT = 3072
         const val LAZY_OPEN_THRESHOLD = 24
+        private const val MAX_RECENT_TILE_LEVELS = 4
+        private val EMPTY_INT_ARRAY = IntArray(0)
         private const val PAGE_IDLE_KEEPALIVE_MS = 2500L
         private const val MEASURE_IDLE_DELAY_MS = 250L
         private const val MEASURE_CHUNK_MAX_PAGES = 4
@@ -703,10 +732,18 @@ class PdfEngine private constructor(
         internal fun computeCacheBudgets(maxMemoryBytes: Long): CacheBudgets {
             val total = (maxMemoryBytes / 3L)
                 .coerceIn(32L * 1024L * 1024L, 160L * 1024L * 1024L)
-            // Use 64-bit Long arithmetic: total * 15 overflows 32-bit signed Int above ~143 MB.
-            val preview = ((total * 15L) / 100L).coerceAtLeast(4L * 1024L * 1024L)
-            val tile = (total - preview).coerceAtLeast(16L * 1024L * 1024L)
-            return CacheBudgets(total.toInt(), preview.toInt(), tile.toInt())
+            // Use 64-bit Long arithmetic to avoid 32-bit signed Int overflow on largeHeap devices.
+            // Dedicated fullPage vs tile pools guarantee zoomed tile panning can never evict full-page
+            // base bitmaps (and vice versa).
+            val preview = ((total * 10L) / 100L).coerceAtLeast(3L * 1024L * 1024L)
+            val fullPage = ((total * 55L) / 100L).coerceAtLeast(16L * 1024L * 1024L)
+            val tile = (total - preview - fullPage).coerceAtLeast(12L * 1024L * 1024L)
+            return CacheBudgets(
+                totalBytes = (preview + fullPage + tile).toInt(),
+                previewBytes = preview.toInt(),
+                fullPageBytes = fullPage.toInt(),
+                tileBytes = tile.toInt(),
+            )
         }
 
         // 1/8-octave density buckets (~9% max linear step, vs ~19% for 1/4-octave) keep math/code
