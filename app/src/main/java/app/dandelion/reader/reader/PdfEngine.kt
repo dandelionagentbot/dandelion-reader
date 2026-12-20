@@ -49,11 +49,10 @@ class PdfEngine private constructor(
 ) : AutoCloseable {
     private val pageList = CopyOnWriteArrayList(initialPages)
     val pages: List<PageSize> get() = pageList
-    private val budget = (Runtime.getRuntime().maxMemory() / 3)
-        .coerceIn(32L * 1024 * 1024, 160L * 1024 * 1024)
-        .toInt()
-    private val previewBudget = budget * 15 / 100
-    val tileBudget = budget - previewBudget
+    private val cacheBudgets = computeCacheBudgets(Runtime.getRuntime().maxMemory())
+    private val budget = cacheBudgets.totalBytes
+    private val previewBudget = cacheBudgets.previewBytes
+    val tileBudget = cacheBudgets.tileBytes
 
     private fun cache(bytes: Int) = object : LruCache<RenderKey, Bitmap>(bytes) {
         override fun sizeOf(key: RenderKey, value: Bitmap) = value.allocationByteCount
@@ -686,6 +685,8 @@ class PdfEngine private constructor(
         scope.cancel()
     }
 
+    internal data class CacheBudgets(val totalBytes: Int, val previewBytes: Int, val tileBytes: Int)
+
     companion object {
         const val TILE = 1024
         const val FULL_PAGE_TILE = -1
@@ -698,6 +699,15 @@ class PdfEngine private constructor(
         private const val MEASURE_CHUNK_BUDGET_NS = 12_000_000L
         private const val DISK_CACHE_FULL_PAGE_THRESHOLD_MS = 25L
         private const val DISK_CACHE_PREVIEW_THRESHOLD_MS = 15L
+
+        internal fun computeCacheBudgets(maxMemoryBytes: Long): CacheBudgets {
+            val total = (maxMemoryBytes / 3L)
+                .coerceIn(32L * 1024L * 1024L, 160L * 1024L * 1024L)
+            // Use 64-bit Long arithmetic: total * 15 overflows 32-bit signed Int above ~143 MB.
+            val preview = ((total * 15L) / 100L).coerceAtLeast(4L * 1024L * 1024L)
+            val tile = (total - preview).coerceAtLeast(16L * 1024L * 1024L)
+            return CacheBudgets(total.toInt(), preview.toInt(), tile.toInt())
+        }
 
         // 1/8-octave density buckets (~9% max linear step, vs ~19% for 1/4-octave) keep math/code
         // razor sharp while cutting oversampled pixel fill-rate and RAM usage by ~20–30%.

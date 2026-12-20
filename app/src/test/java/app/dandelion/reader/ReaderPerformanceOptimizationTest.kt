@@ -229,6 +229,30 @@ class ReaderPerformanceOptimizationTest {
     }
 
     @Test
+    fun `PdfEngine computeCacheBudgets never overflows 32-bit Int on largeHeap devices`() {
+        val heapSizes = listOf(
+            64L * 1024 * 1024,
+            128L * 1024 * 1024,
+            256L * 1024 * 1024,
+            512L * 1024 * 1024,
+            1024L * 1024 * 1024,
+            4096L * 1024 * 1024,
+            Long.MAX_VALUE,
+        )
+        for (heap in heapSizes) {
+            val budgets = PdfEngine.computeCacheBudgets(heap)
+            assertTrue("totalBytes must be > 0 for heap=$heap, got ${budgets.totalBytes}", budgets.totalBytes > 0)
+            assertTrue("previewBytes must be > 0 for heap=$heap, got ${budgets.previewBytes}", budgets.previewBytes > 0)
+            assertTrue("tileBytes must be > 0 for heap=$heap, got ${budgets.tileBytes}", budgets.tileBytes > 0)
+            assertEquals(budgets.totalBytes, budgets.previewBytes + budgets.tileBytes)
+        }
+        val largeHeap = PdfEngine.computeCacheBudgets(512L * 1024 * 1024)
+        assertEquals(160 * 1024 * 1024, largeHeap.totalBytes)
+        assertEquals(24 * 1024 * 1024, largeHeap.previewBytes)
+        assertEquals(136 * 1024 * 1024, largeHeap.tileBytes)
+    }
+
+    @Test
     fun `PdfRenderDiskCache round-trips lossless bitmaps, isolates crops, matches nearby levels, and prunes LRU`() {
         val cacheRoot = temp.newFolder("pdf-disk-cache")
         val pdfFile = temp.newFile("math-graphs.pdf").apply { writeBytes("%PDF-1.4\n1234567890".toByteArray()) }
