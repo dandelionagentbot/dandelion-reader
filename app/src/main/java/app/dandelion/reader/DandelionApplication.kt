@@ -1,10 +1,12 @@
 package app.dandelion.reader
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.room.Room
 import app.dandelion.reader.data.*
 import app.dandelion.reader.reader.PdfPrewarmer
+import app.dandelion.reader.reader.PdfRenderDiskCache
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import coil3.ImageLoader
@@ -33,7 +35,20 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             .distinctUntilChanged()
             .stateIn(applicationScope, SharingStarted.Eagerly, AppTheme.GREEN)
     }
-    val repository by lazy { LibraryRepository(this, database.library(), connections, preferences, applicationScope) }
+    val pdfDiskCache by lazy { PdfRenderDiskCache(this) }
+    val repository by lazy {
+        LibraryRepository(
+            context = this,
+            dao = database.library(),
+            connections = connections,
+            preferences = preferences,
+            scope = applicationScope,
+            onPdfRemoved = { bookId, file ->
+                pdfPrewarmer.evict(bookId)
+                pdfDiskCache.evictFile(file)
+            },
+        )
+    }
     val shelfmarkRepository by lazy {
         ShelfmarkRepository(
             context = this,
@@ -63,5 +78,23 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             val prefs = preferences.values.first()
             MangaUpdateScheduler.syncSchedule(this@DandelionApplication, prefs.mangaNotifyNewChapters)
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val shouldClear = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (shouldClear) {
+            pdfPrewarmer.clear()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        @Suppress("DEPRECATION")
+        super.onLowMemory()
+        pdfPrewarmer.clear()
     }
 }

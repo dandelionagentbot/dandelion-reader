@@ -34,6 +34,7 @@ class LibraryRepository(
     val connections: SecureConnectionStore,
     val preferences: Preferences,
     private val scope: CoroutineScope,
+    private val onPdfRemoved: ((String, File) -> Unit)? = null,
 ) {
     private val syncMutex = Mutex()
     private val progressMutex = Mutex()
@@ -380,6 +381,7 @@ class LibraryRepository(
         downloadMutation.withLock {
             deletePartialFiles(id)
             val file = pdfFile(id)
+            onPdfRemoved?.invoke(id, file)
             if (file.exists() && !file.delete()) throw IOException("Could not remove this local PDF.")
             dao.deleteDownload(id)
             dao.deletePageCache(id)
@@ -397,7 +399,7 @@ class LibraryRepository(
                 ?: throw IOException("Could not read the selected PDF.")
             input.use { stream ->
                 temp.outputStream().use { out ->
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(128 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val n = stream.read(buffer)
@@ -621,7 +623,9 @@ class LibraryRepository(
         val old = dao.download(id) ?: return@withLock
         if (!old.active) {
             deletePartialFiles(id)
-            pdfFile(id).delete()
+            val file = pdfFile(id)
+            onPdfRemoved?.invoke(id, file)
+            file.delete()
             dao.deletePageCache(id)
             dao.deleteCropCache(id)
             dao.putDownload(old.copy(state = DownloadEntity.FAILED, path = null, error = "The saved PDF could not be opened. Download it again."))

@@ -409,7 +409,14 @@ fun DandelionApp(
                     dismiss = { sheet = null },
                 )
                 sheet == "filters" -> FilterSheet(vm = vm, ui = ui, dismiss = { sheet = null })
-                sheet?.startsWith("book:") == true -> ui.allBooks.firstOrNull { it.book.id == sheet?.removePrefix("book:") }?.let { BookDetailSheet(it, vm) { sheet = null } }
+                sheet?.startsWith("book:") == true -> ui.allBooks.firstOrNull { it.book.id == sheet?.removePrefix("book:") }?.let { selectedBook ->
+                    LaunchedEffect(selectedBook.book.id, selectedBook.download?.state) {
+                        if (selectedBook.download?.state == DownloadEntity.READY) {
+                            (context.applicationContext as? DandelionApplication)?.pdfPrewarmer?.prewarm(selectedBook.book.id)
+                        }
+                    }
+                    BookDetailSheet(selectedBook, vm) { sheet = null }
+                }
             }
             if (sheet == null) {
                 shelfmarkReleases?.let { relUi ->
