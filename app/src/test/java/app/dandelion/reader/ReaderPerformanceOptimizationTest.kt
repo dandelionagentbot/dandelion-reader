@@ -209,6 +209,117 @@ class ReaderPerformanceOptimizationTest {
         assertTrue(TrustedHttp.baseClient.dispatcher.maxRequests >= 64)
     }
 
+    @Test
+    fun `PdfEngine 1_8-octave buckets tighten oversampling and support QHD single-pass rendering`() {
+        assertTrue(PdfEngine.MAX_SINGLE_PASS_WIDTH >= 2048)
+        assertTrue(PdfEngine.MAX_SINGLE_PASS_HEIGHT >= 3072)
+        assertEquals(1024, PdfEngine.TILE)
+        for (requested in listOf(0.01f, 0.25f, 0.75f, 1f, 1.76f, 2.35f, 3.1f, 6f)) {
+            val level = PdfEngine.levelForScale(requested)
+            val actual = PdfEngine.scaleForLevel(level)
+            assertTrue("actual $actual < requested $requested", actual >= requested - 1e-6f)
+            assertTrue("oversampled too much: $requested -> $actual", actual < requested * 1.092f + 1e-6f)
+        }
+        assertTrue(PdfEngine.isAcceptableFullPageLevel(264, 264))
+        assertTrue(PdfEngine.isAcceptableFullPageLevel(263, 264))
+        assertTrue(PdfEngine.isAcceptableFullPageLevel(265, 264))
+        assertTrue(PdfEngine.isAcceptableFullPageLevel(266, 264))
+        assertFalse(PdfEngine.isAcceptableFullPageLevel(262, 264))
+        assertFalse(PdfEngine.isAcceptableFullPageLevel(267, 264))
+    }
+
+    @Test
+    fun `PdfRenderDiskCache round-trips lossless bitmaps, isolates crops, matches nearby levels, and prunes LRU`() {
+        val cacheRoot = temp.newFolder("pdf-disk-cache")
+        val pdfFile = temp.newFile("math-graphs.pdf").apply { writeBytes("%PDF-1.4\n1234567890".toByteArray()) }
+        val cache = PdfRenderDiskCache(cacheRoot, maxBytes = 64 * 1024)
+        val handle = cache.openDocument(pdfFile)
+
+        // Create a crisp synthetic math/graph bitmap with dark ink and colored curve.
+        val bmp = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.WHITE)
+        for (x in 10 until 110) bmp.setPixel(x, 80, Color.BLACK)
+        for (y in 20 until 140) bmp.setPixel(60, y, Color.rgb(30, 90, 200))
+
+        val key = RenderKey(page = 2, level = 264, x = PdfEngine.FULL_PAGE_TILE, y = PdfEngine.FULL_PAGE_TILE)
+        val uncropped = PageCrop()
+        val cropped = PageCrop(left = 0.08f, top = 0.06f, right = 0.92f, bottom = 0.94f)
+        val fileName = handle.fileNameFor(key, uncropped)!!
+        assertTrue(handle.storeBitmap(fileName, bmp))
+
+        // Re-open handle to simulate cold process restart and verify in-memory index discovers it.
+        val reopened = cache.openDocument(pdfFile)
+        val exactMatch = reopened.findBestCached(key, uncropped)
+        assertNotNull(exactMatch)
+        assertEquals(key, exactMatch!!.first)
+
+        // ±1 level tolerance catches minor display-cutout / inset shifts without re-rendering.
+        val nearMatch = reopened.findBestCached(key.copy(level = 265), uncropped)
+        assertNotNull(nearMatch)
+        assertEquals(key, nearMatch!!.first)
+
+        // Cropped lookup must NOT collide with uncropped bitmap.
+        assertNull(reopened.findBestCached(key, cropped))
+
+        // Verify pixel-perfect lossless fidelity (critical for math symbols & Dark mode inversion).
+        val loaded = reopened.loadBitmap(exactMatch.second)
+        assertNotNull(loaded)
+        assertEquals(120, loaded!!.width)
+        assertEquals(160, loaded.height)
+        assertEquals(Color.BLACK, loaded.getPixel(50, 80))
+        assertEquals(Color.rgb(30, 90, 200), loaded.getPixel(60, 40))
+
+        // TOC persistence round-trip survives RAM cache clear.
+        val toc = listOf(TocEntry("1. Differential Equations", 0, 0), TocEntry("1.1 Phase Plots", 2, 1))
+        reopened.writeToc(toc)
+        assertEquals(toc, reopened.readToc())
+
+        // Modifying the PDF file invalidates stale cache directory automatically on next open.
+        pdfFile.writeBytes("%PDF-1.4\nupdated-content-longer-length".toByteArray())
+        val updatedHandle = cache.openDocument(pdfFile)
+        assertNull(updatedHandle.findBestCached(key, uncropped))
+        assertNull(updatedHandle.readToc())
+
+        // LRU pruning enforces maxBytes on PNGs while retaining toc.json.
+        val smallCache = PdfRenderDiskCache(temp.newFolder("pdf-disk-lru"), maxBytes = 1024)
+        val h2 = smallCache.openDocument(pdfFile)
+        h2.writeToc(toc)
+        for (p in 0 until 8) {
+            val b = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
+            for (y in 0 until 80) for (x in 0 until 80) {
+                b.setPixel(x, y, Color.rgb((x * 7 + p * 31) and 0xFF, (y * 11) and 0xFF, ((x xor y) * 5) and 0xFF))
+            }
+            val fn = h2.fileNameFor(RenderKey(p), PageCrop())!!
+            assertTrue(h2.storeBitmap(fn, b))
+            File(h2.docDir, fn).setLastModified(1_000_000L + p * 1000L)
+            b.recycle()
+        }
+        smallCache.pruneNow()
+        val remainingPngBytes = h2.docDir.listFiles()?.filter { it.name.endsWith(".png") }?.sumOf { it.length() } ?: 0L
+        assertTrue("Expected PNGs pruned below cap, got $remainingPngBytes", remainingPngBytes <= 1024L)
+        assertEquals("TOC cache should survive PNG LRU pruning", toc, h2.readToc())
+        bmp.recycle()
+    }
+
+    @Test
+    fun `PdfDocumentTools readOutline uses persistent disk TOC cache to skip PDFBox on reopen`() {
+        val file = createPdfWithOutlineAndLinks()
+        val cache = PdfRenderDiskCache(temp.newFolder("pdf-toc-disk"))
+        val handle = cache.openDocument(file)
+
+        // First call parses via PDFBox and populates both RAM and disk TOC cache.
+        val first = PdfDocumentTools.readOutline(file, pageCount = 3, context = context, diskHandle = handle)
+        assertEquals(2, first.size)
+        assertEquals(first, handle.readToc())
+
+        // Clear RAM caches to simulate cold app start; second call hydrates from disk TOC cache.
+        PdfDocumentTools.clearSearchCaches()
+        assertNull(PdfDocumentTools.cachedOutline(file))
+        val second = PdfDocumentTools.readOutline(file, pageCount = 3, context = context, diskHandle = handle)
+        assertEquals(first, second)
+        assertEquals(first, PdfDocumentTools.cachedOutline(file))
+    }
+
     private fun createPdfWithOutlineAndLinks(): File {
         val file = temp.newFile("perf-outline-links.pdf")
         PDDocument().use { doc ->

@@ -262,10 +262,13 @@ internal data class ExtractedPageText(
  * temp-file backing and closes them promptly to keep heap usage low.
  */
 object PdfDocumentTools {
+    private const val PDFBOX_RAM_BUDGET_BYTES = 8L * 1024L * 1024L
     private val initialized = AtomicBoolean(false)
-    private val pageTextCache = object : LruCache<String, ExtractedPageText>(12) {}
+    private val pageTextCache = object : LruCache<String, ExtractedPageText>(16) {}
     private val plainTextCache = object : LruCache<String, Array<String?>>(3) {}
-    private val outlineCache = object : LruCache<String, List<TocEntry>>(16) {}
+    private val outlineCache = object : LruCache<String, List<TocEntry>>(24) {}
+
+    private fun memorySetting(): MemoryUsageSetting = MemoryUsageSetting.setupMixed(PDFBOX_RAM_BUDGET_BYTES)
 
     private fun docCacheKey(file: File): String = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
 
@@ -283,10 +286,14 @@ object PdfDocumentTools {
 
     fun cachedOutline(file: File): List<TocEntry>? = outlineCache.get(docCacheKey(file))
 
+    fun putCachedOutline(file: File, entries: List<TocEntry>) {
+        outlineCache.put(docCacheKey(file), entries)
+    }
+
     fun readInfo(file: File, context: Context? = null): PdfInfo {
         ensureInitialized(context)
         return runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDDocument.load(file, memorySetting()).use { doc ->
                 val info = doc.documentInformation
                 PdfInfo(
                     title = info?.title?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() },
@@ -296,16 +303,28 @@ object PdfDocumentTools {
         }.getOrDefault(PdfInfo())
     }
 
-    fun readOutline(file: File, pageCount: Int, context: Context? = null): List<TocEntry> {
+    fun readOutline(
+        file: File,
+        pageCount: Int,
+        context: Context? = null,
+        diskHandle: PdfRenderDiskCache.DocumentHandle? = null,
+    ): List<TocEntry> {
         val key = docCacheKey(file)
         outlineCache.get(key)?.let { return it }
+        diskHandle?.readToc()?.let { cached ->
+            outlineCache.put(key, cached)
+            return cached
+        }
         ensureInitialized(context)
         return runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDDocument.load(file, memorySetting()).use { doc ->
                 val pageMap = buildPageMap(doc)
                 extractOutline(doc, pageMap, pageCount)
             }
-        }.getOrDefault(emptyList()).also { outlineCache.put(key, it) }
+        }.getOrDefault(emptyList()).also {
+            outlineCache.put(key, it)
+            diskHandle?.writeToc(it)
+        }
     }
 
     /**
@@ -318,15 +337,19 @@ object PdfDocumentTools {
         pageSizes: List<PageSize>,
         pageCount: Int,
         context: Context? = null,
+        diskHandle: PdfRenderDiskCache.DocumentHandle? = null,
     ): Pair<List<TocEntry>, Map<Int, List<PdfLink>>> {
         val key = docCacheKey(file)
-        val cachedToc = outlineCache.get(key)
+        val cachedToc = outlineCache.get(key) ?: diskHandle?.readToc()?.also { outlineCache.put(key, it) }
         if (cachedToc != null && linkPages.isEmpty()) return cachedToc to emptyMap()
         ensureInitialized(context)
         return runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDDocument.load(file, memorySetting()).use { doc ->
                 val pageMap = buildPageMap(doc)
-                val toc = cachedToc ?: extractOutline(doc, pageMap, pageCount).also { outlineCache.put(key, it) }
+                val toc = cachedToc ?: extractOutline(doc, pageMap, pageCount).also {
+                    outlineCache.put(key, it)
+                    diskHandle?.writeToc(it)
+                }
                 val linksByPage = HashMap<Int, List<PdfLink>>(linkPages.size)
                 for (pageIndex in linkPages) {
                     val size = pageSizes.getOrNull(pageIndex) ?: continue
@@ -347,7 +370,7 @@ object PdfDocumentTools {
         if (linkPages.isEmpty()) return emptyMap()
         ensureInitialized(context)
         return runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDDocument.load(file, memorySetting()).use { doc ->
                 val pageMap = buildPageMap(doc)
                 val out = HashMap<Int, List<PdfLink>>(linkPages.size)
                 for (pageIndex in linkPages) {
@@ -399,7 +422,7 @@ object PdfDocumentTools {
     ): List<PdfLink> {
         ensureInitialized(context)
         return runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDDocument.load(file, memorySetting()).use { doc ->
                 val pageMap = buildPageMap(doc)
                 extractLinksFromDoc(doc, pageMap, pageIndex, pageSize, pageCount)
             }
@@ -552,7 +575,7 @@ object PdfDocumentTools {
             var fastStripper: PDFTextStripper? = null
             fun openDoc(): PDDocument {
                 doc?.let { return it }
-                return PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).also { doc = it }
+                return PDDocument.load(file, memorySetting()).also { doc = it }
             }
             try {
                 val total = pages.size
@@ -630,7 +653,7 @@ object PdfDocumentTools {
         val cacheKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}:$pageIndex"
         pageTextCache.get(cacheKey)?.let { return it }
         return runCatching {
-            PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDDocument.load(file, memorySetting()).use { doc ->
                 if (pageIndex !in 0 until doc.numberOfPages) return@use null
                 extractPage(doc, pageIndex, pageSize).also { pageTextCache.put(cacheKey, it) }
             }

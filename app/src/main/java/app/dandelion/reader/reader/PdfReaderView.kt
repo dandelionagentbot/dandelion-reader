@@ -102,10 +102,17 @@ class PdfReaderView(context: Context) : View(context) {
     private var pendingTapY = 0f
     private val pendingSingleTapRunnable = Runnable { handleConfirmedSingleTap(pendingTapX, pendingTapY) }
     private var searchMatches: List<PdfSearchMatch> = emptyList()
+    private var searchMatchesByPage: Map<Int, List<Pair<Int, PdfSearchMatch>>> = emptyMap()
     private var activeMatchIndex = -1
     private var selection: PdfSelection? = null
     private val scroller = OverScroller(context)
     private var zoomAnimator: ValueAnimator? = null
+    private var zoomTargetZoom: Float? = null
+    private var zoomTargetX = 0.0
+    private var zoomTargetY = 0.0
+    private var readingDirection = 1
+    private var lastObservedPage = -1
+    private val fastFlingVelocityThresholdPxS = 2200f * resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val pagePaint = Paint().apply { color = Color.WHITE }
     private val errorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics); textAlign = Paint.Align.CENTER }
@@ -122,9 +129,10 @@ class PdfReaderView(context: Context) : View(context) {
     private val destination = RectF()
     private val previewSrc = Rect()
     private val highlightRect = RectF()
-    private val drawRequests = ArrayList<RenderKey>(48)
-    private val seenRequests = HashSet<RenderKey>(64)
+    private val drawRequests = ArrayList<RenderKey>(64)
+    private val seenRequests = HashSet<RenderKey>(96)
     private val visiblePageBuffer = ArrayList<Int>(8)
+    private val tileOrderBuffer = ArrayList<Long>(32)
     private val rendered: () -> Unit = { postInvalidateOnAnimation() }
     private val geometryUpdated: () -> Unit = { post { applyGeometryUpdate() } }
     var onTap: (() -> Unit)? = null
@@ -262,12 +270,24 @@ class PdfReaderView(context: Context) : View(context) {
     }
 
     fun setSearchResults(matches: List<PdfSearchMatch>, activeIndex: Int) {
+        if (searchMatches === matches && activeMatchIndex == activeIndex) return
         searchMatches = matches
         activeMatchIndex = activeIndex
+        searchMatchesByPage = if (matches.isEmpty()) {
+            emptyMap()
+        } else {
+            val grouped = HashMap<Int, ArrayList<Pair<Int, PdfSearchMatch>>>()
+            for (i in matches.indices) {
+                val match = matches[i]
+                grouped.getOrPut(match.page) { ArrayList() }.add(i to match)
+            }
+            grouped
+        }
         invalidate()
     }
 
     fun setSelection(value: PdfSelection?) {
+        if (selection == value) return
         selection = value
         if (value == null) draggingHandle = Handle.NONE
         invalidate()
@@ -287,6 +307,7 @@ class PdfReaderView(context: Context) : View(context) {
     fun stepBackward() = step(forward = false)
 
     private fun step(forward: Boolean) {
+        readingDirection = if (forward) 1 else -1
         val g = geometry ?: return
         if (g.rects.isEmpty()) return
         if (mode == ReadingMode.CONTINUOUS) {
@@ -399,6 +420,7 @@ class PdfReaderView(context: Context) : View(context) {
         scroller.forceFinished(true)
         zoomAnimator?.cancel()
         zoomAnimator = null
+        zoomTargetZoom = null
         cancelPendingSingleTap()
     }
 
@@ -565,9 +587,119 @@ class PdfReaderView(context: Context) : View(context) {
         val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
         val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
         if (document.canUseFullPage(fullW, fullH)) {
+            val cached = document.bestFullPageEntry(page)
+            if (cached != null && PdfEngine.isAcceptableFullPageLevel(cached.first.level, level)) return
             enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE))
         } else {
             enqueueRender(RenderKey(page))
+        }
+    }
+
+    private fun enqueueCenterOutTiles(
+        page: Int,
+        level: Int,
+        startX: Int,
+        endX: Int,
+        startY: Int,
+        endY: Int,
+        maxTx: Int,
+        maxTy: Int,
+        centerTileX: Float,
+        centerTileY: Float,
+        includePanAheadRing: Boolean,
+    ) {
+        if (startX > endX || startY > endY) return
+        tileOrderBuffer.clear()
+        for (ty in startY..endY) {
+            val dy = (ty + 0.5f) - centerTileY
+            for (tx in startX..endX) {
+                val dx = (tx + 0.5f) - centerTileX
+                val distSq = ((dx * dx + dy * dy) * 1024f).toLong().coerceAtMost(0x7FFF_FFFFL)
+                tileOrderBuffer.add((distSq shl 32) or ((ty.toLong() and 0xFFFFL) shl 16) or (tx.toLong() and 0xFFFFL))
+            }
+        }
+        tileOrderBuffer.sort()
+        for (i in tileOrderBuffer.indices) {
+            val packed = tileOrderBuffer[i]
+            val tx = (packed and 0xFFFFL).toInt()
+            val ty = ((packed ushr 16) and 0xFFFFL).toInt()
+            enqueueRender(RenderKey(page, level, tx, ty))
+        }
+        if (includePanAheadRing) {
+            val ringStartX = (startX - 1).coerceAtLeast(0)
+            val ringEndX = (endX + 1).coerceAtMost(maxTx)
+            val ringStartY = (startY - 1).coerceAtLeast(0)
+            val ringEndY = (endY + 1).coerceAtMost(maxTy)
+            tileOrderBuffer.clear()
+            for (ty in ringStartY..ringEndY) {
+                val dy = (ty + 0.5f) - centerTileY
+                for (tx in ringStartX..ringEndX) {
+                    if (tx in startX..endX && ty in startY..endY) continue
+                    val dx = (tx + 0.5f) - centerTileX
+                    val distSq = ((dx * dx + dy * dy) * 1024f).toLong().coerceAtMost(0x7FFF_FFFFL)
+                    tileOrderBuffer.add((distSq shl 32) or ((ty.toLong() and 0xFFFFL) shl 16) or (tx.toLong() and 0xFFFFL))
+                }
+            }
+            tileOrderBuffer.sort()
+            for (i in tileOrderBuffer.indices) {
+                val packed = tileOrderBuffer[i]
+                val tx = (packed and 0xFFFFL).toInt()
+                val ty = ((packed ushr 16) and 0xFFFFL).toInt()
+                enqueueRender(RenderKey(page, level, tx, ty))
+            }
+        }
+    }
+
+    private fun enqueuePredictiveZoomTarget(document: PdfEngine, g: ReadingGeometry, quality: Float) {
+        val targetZoom = zoomTargetZoom ?: return
+        val targetX = zoomTargetX
+        val targetY = zoomTargetY
+        for (idx in visiblePageBuffer.indices) {
+            val page = visiblePageBuffer[idx]
+            val rect = g.rects[page]
+            val left = (rect.left * targetZoom - targetX).toFloat()
+            val top = (rect.top * targetZoom - targetY).toFloat()
+            val w = rect.width * targetZoom
+            val h = rect.height * targetZoom
+            if (left >= width || left + w <= 0 || top >= height || top + h <= 0) continue
+            val crop = document.cropFor(page)
+            val source = document.pages[page]
+            val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
+            val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
+            val actualScale = w / croppedW
+            val level = PdfEngine.levelForScale(actualScale * quality)
+            val renderScale = PdfEngine.scaleForLevel(level)
+            val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
+            val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
+            if (document.canUseFullPage(fullW, fullH)) {
+                val cached = document.bestFullPageEntry(page)
+                if (cached == null || !PdfEngine.isAcceptableFullPageLevel(cached.first.level, level)) {
+                    enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE))
+                }
+            } else {
+                val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
+                val maxTx = (fullW - 1) / PdfEngine.TILE
+                val maxTy = (fullH - 1) / PdfEngine.TILE
+                val startX = floor(max(0f, -left) / tileDisplaySize).toInt().coerceIn(0, maxTx)
+                val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceIn(startX, maxTx)
+                val startY = floor(max(0f, -top) / tileDisplaySize).toInt().coerceIn(0, maxTy)
+                val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceIn(startY, maxTy)
+                val centerTileX = ((width * 0.5f) - left) / tileDisplaySize
+                val centerTileY = ((height * 0.5f) - top) / tileDisplaySize
+                enqueueCenterOutTiles(
+                    page = page,
+                    level = level,
+                    startX = startX,
+                    endX = endX,
+                    startY = startY,
+                    endY = endY,
+                    maxTx = maxTx,
+                    maxTy = maxTy,
+                    centerTileX = centerTileX,
+                    centerTileY = centerTileY,
+                    includePanAheadRing = false,
+                )
+            }
         }
     }
 
@@ -590,16 +722,33 @@ class PdfReaderView(context: Context) : View(context) {
                 visiblePageBuffer.addAll(g.spreads[g.slotForVisual(vis)].pageIndices)
             }
         }
+        if (visiblePageBuffer.isNotEmpty()) {
+            val currentLead = visiblePageBuffer.first()
+            if (lastObservedPage >= 0 && currentLead != lastObservedPage) {
+                readingDirection = if (currentLead > lastObservedPage) 1 else -1
+            }
+            lastObservedPage = currentLead
+        }
         drawRequests.clear()
         seenRequests.clear()
         val quality = min(1f, sqrt(document.tileBudget / (width.toFloat().coerceAtLeast(1f) * height.toFloat().coerceAtLeast(1f) * 4f * 1.8f)))
-        // During active scrubbing or when margin crops are still undetected, prioritize fast previews first.
+        val isFastFlinging = mode == ReadingMode.CONTINUOUS &&
+            !scroller.isFinished &&
+            scroller.currVelocity > fastFlingVelocityThresholdPxS
+        val fastMotion = scrubbing || isFastFlinging
+        val isAnimatingZoom = zoomAnimator != null && zoomTargetZoom != null
+        val suppressTransientZoomRenders = pinching || isAnimatingZoom
+
+        // During scrubbing/fast-flinging or undetected margin crops, prioritize fast previews first
+        // (skipping pages that already have a cached sharp full-page bitmap during fast motion).
         for (i in visiblePageBuffer.indices) {
             val p = visiblePageBuffer[i]
-            if (scrubbing || (cropMargins && !document.hasCrop(p))) {
+            val needsCropPreview = cropMargins && !document.hasCrop(p)
+            if (needsCropPreview || (fastMotion && document.bestFullPageBitmap(p) == null)) {
                 enqueueRender(RenderKey(p))
             }
         }
+
         val cornerRadius = 2f * resources.displayMetrics.density
         for (idx in visiblePageBuffer.indices) {
             val page = visiblePageBuffer[idx]
@@ -627,10 +776,10 @@ class PdfReaderView(context: Context) : View(context) {
             if (exactFullPage != null) {
                 canvas.drawBitmap(exactFullPage, null, destination, paint)
             } else {
-                // Draw preview and/or best cached sharp full-page bitmap so zooming and page turns stay crisp.
-                val cachedSharp = document.bestFullPageBitmap(page)
-                if (cachedSharp != null) {
-                    canvas.drawBitmap(cachedSharp, null, destination, paint)
+                // Draw best cached sharp full-page bitmap (or preview) so zooming and page turns stay crisp.
+                val cachedEntry = document.bestFullPageEntry(page)
+                if (cachedEntry != null) {
+                    canvas.drawBitmap(cachedEntry.second, null, destination, paint)
                 } else {
                     document.bitmap(RenderKey(page))?.let { preview ->
                         previewSrc.set(
@@ -643,18 +792,63 @@ class PdfReaderView(context: Context) : View(context) {
                     }
                 }
                 if (fullPageKey != null) {
-                    if (!scrubbing) enqueueRender(fullPageKey)
+                    val alreadyAcceptable = cachedEntry != null &&
+                        PdfEngine.isAcceptableFullPageLevel(cachedEntry.first.level, level)
+                    if (!fastMotion && !suppressTransientZoomRenders && !alreadyAcceptable) {
+                        enqueueRender(fullPageKey)
+                    }
                 } else {
-                    if (!scrubbing && cachedSharp == null) enqueueRender(RenderKey(page))
+                    if (!fastMotion && !suppressTransientZoomRenders && cachedEntry == null) {
+                        enqueueRender(RenderKey(page))
+                    }
+                    // Draw any cached tiles from the previous zoom level first to eliminate blurry flashes
+                    // when adjusting zoom on math equations, code listings, or vector graphs.
+                    val prevLevel = document.lastTiledLevelFor(page)
+                    if (prevLevel != null && prevLevel != level) {
+                        val prevScale = PdfEngine.scaleForLevel(prevLevel)
+                        val prevFullW = ceil(croppedSourceW * prevScale).toInt().coerceAtLeast(1)
+                        val prevFullH = ceil(croppedSourceH * prevScale).toInt().coerceAtLeast(1)
+                        val prevTileDisplay = PdfEngine.TILE * actualScale / prevScale
+                        val pStartX = floor(max(0f, -left) / prevTileDisplay).toInt().coerceAtLeast(0)
+                        val pEndX = floor((min(w, width - left) - .01f) / prevTileDisplay).toInt().coerceAtMost((prevFullW - 1) / PdfEngine.TILE)
+                        val pStartY = floor(max(0f, -top) / prevTileDisplay).toInt().coerceAtLeast(0)
+                        val pEndY = floor((min(h, height - top) - .01f) / prevTileDisplay).toInt().coerceAtMost((prevFullH - 1) / PdfEngine.TILE)
+                        for (ty in pStartY..pEndY) for (tx in pStartX..pEndX) {
+                            document.bitmap(RenderKey(page, prevLevel, tx, ty))?.let { bitmap ->
+                                val tileLeft = left + tx * prevTileDisplay
+                                val tileTop = top + ty * prevTileDisplay
+                                destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / prevScale, tileTop + bitmap.height * actualScale / prevScale)
+                                canvas.drawBitmap(bitmap, null, destination, paint)
+                            }
+                        }
+                    }
+
                     val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
-                    val startX = floor(max(0f, -left) / tileDisplaySize).toInt()
-                    val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullW - 1) / PdfEngine.TILE)
-                    val startY = floor(max(0f, -top) / tileDisplaySize).toInt()
-                    val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceAtMost((fullH - 1) / PdfEngine.TILE)
+                    val maxTx = (fullW - 1) / PdfEngine.TILE
+                    val maxTy = (fullH - 1) / PdfEngine.TILE
+                    val startX = floor(max(0f, -left) / tileDisplaySize).toInt().coerceIn(0, maxTx)
+                    val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceIn(startX, maxTx)
+                    val startY = floor(max(0f, -top) / tileDisplaySize).toInt().coerceIn(0, maxTy)
+                    val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceIn(startY, maxTy)
+                    if (!fastMotion && !suppressTransientZoomRenders) {
+                        val centerTileX = ((width * 0.5f) - left) / tileDisplaySize
+                        val centerTileY = ((height * 0.5f) - top) / tileDisplaySize
+                        enqueueCenterOutTiles(
+                            page = page,
+                            level = level,
+                            startX = startX,
+                            endX = endX,
+                            startY = startY,
+                            endY = endY,
+                            maxTx = maxTx,
+                            maxTy = maxTy,
+                            centerTileX = centerTileX,
+                            centerTileY = centerTileY,
+                            includePanAheadRing = zoom > 1.001f,
+                        )
+                    }
                     for (ty in startY..endY) for (tx in startX..endX) {
-                        val key = RenderKey(page, level, tx, ty)
-                        if (!scrubbing) enqueueRender(key)
-                        document.bitmap(key)?.let { bitmap ->
+                        document.bitmap(RenderKey(page, level, tx, ty))?.let { bitmap ->
                             val tileLeft = left + tx * tileDisplaySize
                             val tileTop = top + ty * tileDisplaySize
                             destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / renderScale, tileTop + bitmap.height * actualScale / renderScale)
@@ -664,12 +858,12 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
             if (document.pageFailed(page)) canvas.drawText("Unable to render page ${page + 1}", left + w / 2, top + min(h / 2, height / 2f), errorPaint)
-            // Draw search highlights for this page.
-            if (searchMatches.isNotEmpty()) {
-                for (i in searchMatches.indices) {
-                    val match = searchMatches[i]
-                    if (match.page != page) continue
-                    val p = if (i == activeMatchIndex) activeMatchPaint else matchPaint
+            // Draw search highlights for this page via O(1) per-page lookup.
+            val pageMatches = searchMatchesByPage[page]
+            if (pageMatches != null) {
+                for (i in pageMatches.indices) {
+                    val (matchIdx, match) = pageMatches[i]
+                    val p = if (matchIdx == activeMatchIndex) activeMatchPaint else matchPaint
                     for (bound in match.bounds) {
                         pageRectToView(page, bound, left, top, w, h, highlightRect)
                         if (highlightRect.right > left && highlightRect.left < left + w &&
@@ -698,47 +892,52 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
         }
-        // Prefetch sharp full-page renders for immediate neighbors (and previews slightly further out)
-        // so turning pages or scrolling delivers razor-sharp frames immediately. Skip during active scrubs.
-        if (!scrubbing && mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
-            val first = visiblePageBuffer.first()
-            val last = visiblePageBuffer.last()
-            if (zoom <= 1.001f) {
-                enqueueSharpNeighbor(document, g, last + 1, quality)
-                enqueueSharpNeighbor(document, g, first - 1, quality)
-                enqueueSharpNeighbor(document, g, last + 2, quality)
-            }
-            for (distance in 2..4) {
-                if (last + distance < g.rects.size) enqueueRender(RenderKey(last + distance))
-                if (first - distance >= 0) enqueueRender(RenderKey(first - distance))
-            }
-        } else if (!scrubbing && mode.isPaged && g.spreads.isNotEmpty()) {
-            if (zoom <= 1.001f) {
-                val ahead1 = bookSlot + 1
-                if (ahead1 in g.spreads.indices) {
-                    g.spreads[ahead1].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+
+        // During a double-tap zoom animation, pre-render the FINAL target zoom level so razor-sharp
+        // math/code/graph tiles are already finished when the 210ms animation completes.
+        if (isAnimatingZoom && !fastMotion) {
+            enqueuePredictiveZoomTarget(document, g, quality)
+        }
+
+        // Direction-aware deep sharp full-page prefetch (+5 in reading direction, -2 behind) so
+        // flipping through math/code/graph pages stays 0ms instant with zero duplicate preview work.
+        if (!fastMotion && !suppressTransientZoomRenders && zoom <= 1.001f) {
+            if (mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
+                val first = visiblePageBuffer.first()
+                val last = visiblePageBuffer.last()
+                val sharpOffsets = if (readingDirection >= 0) {
+                    intArrayOf(1, 2, -1, 3, 4, 5, -2)
+                } else {
+                    intArrayOf(-1, -2, 1, -3, -4, -5, 2)
                 }
-                val behind1 = bookSlot - 1
-                if (behind1 in g.spreads.indices) {
-                    g.spreads[behind1].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                for (delta in sharpOffsets) {
+                    val target = if (delta > 0) last + delta else first + delta
+                    if (target in g.rects.indices) {
+                        enqueueSharpNeighbor(document, g, target, quality)
+                    }
                 }
-                val ahead2 = bookSlot + 2
-                if (ahead2 in g.spreads.indices) {
-                    g.spreads[ahead2].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                val aheadPreview = if (readingDirection >= 0) last + 6 else first - 6
+                if (aheadPreview in g.rects.indices && document.bestFullPageBitmap(aheadPreview) == null) {
+                    enqueueRender(RenderKey(aheadPreview))
                 }
-            }
-            for (distance in 2..3) {
-                val ahead = bookSlot + distance
-                if (ahead in g.spreads.indices) {
-                    g.spreads[ahead].pageIndices.forEach { enqueueRender(RenderKey(it)) }
+            } else if (mode.isPaged && g.spreads.isNotEmpty()) {
+                val sharpSlotOffsets = if (readingDirection >= 0) {
+                    intArrayOf(1, 2, -1, 3, 4, 5, -2)
+                } else {
+                    intArrayOf(-1, -2, 1, -3, -4, -5, 2)
                 }
-                val behind = bookSlot - distance
-                if (behind in g.spreads.indices) {
-                    g.spreads[behind].pageIndices.forEach { enqueueRender(RenderKey(it)) }
+                for (delta in sharpSlotOffsets) {
+                    val slot = bookSlot + delta
+                    if (slot in g.spreads.indices) {
+                        g.spreads[slot].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                    }
                 }
             }
         }
-        document.request(drawRequests)
+
+        if (!pinching || drawRequests.isNotEmpty()) {
+            document.request(drawRequests)
+        }
     }
 
     private fun hitLink(vx: Float, vy: Float): PdfLink? {
@@ -865,6 +1064,7 @@ class PdfReaderView(context: Context) : View(context) {
     private fun handleDoubleTap(tapX: Float, tapY: Float) {
         zoomAnimator?.cancel()
         zoomAnimator = null
+        zoomTargetZoom = null
         scroller.forceFinished(true)
         val target = if (zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) 1f else 2.5f
         if (!ValueAnimator.areAnimatorsEnabled()) {
@@ -872,17 +1072,40 @@ class PdfReaderView(context: Context) : View(context) {
             report(true)
         } else {
             val start = zoom
+            // Pre-compute the exact final viewport so onDraw immediately renders the target
+            // resolution tiles in parallel while the 210ms zoom animation plays.
+            val g = geometry
+            if (g != null && g.rects.isNotEmpty()) {
+                val rawX = ReadingGeometry.zoomOffset(x, tapX, start, target)
+                val rawY = ReadingGeometry.zoomOffset(y, tapY, start, target)
+                if (mode == ReadingMode.CONTINUOUS) {
+                    zoomTargetX = rawX.coerceIn(0.0, (width * (target - 1)).toDouble().coerceAtLeast(0.0))
+                    zoomTargetY = rawY.coerceIn(0.0, (g.documentHeight * target - height).coerceAtLeast(0.0))
+                } else {
+                    val bounds = g.spreadBounds(bookSlot)
+                    zoomTargetX = ReadingGeometry.clampAxis(rawX, bounds.left * target, bounds.width.toDouble() * target, width.toFloat())
+                    zoomTargetY = ReadingGeometry.clampAxis(rawY, bounds.top * target, bounds.height.toDouble() * target, height.toFloat())
+                }
+                zoomTargetZoom = target
+            }
             zoomAnimator = ValueAnimator.ofFloat(start, target).apply {
                 duration = 210
                 interpolator = android.view.animation.DecelerateInterpolator(1.6f)
                 addUpdateListener { applyZoom(it.animatedValue as Float, tapX, tapY) }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) {
-                        if (zoomAnimator === animation) zoomAnimator = null
+                        if (zoomAnimator === animation) {
+                            zoomAnimator = null
+                            zoomTargetZoom = null
+                        }
                         report(true)
+                        invalidate()
                     }
                     override fun onAnimationCancel(animation: android.animation.Animator) {
-                        if (zoomAnimator === animation) zoomAnimator = null
+                        if (zoomAnimator === animation) {
+                            zoomAnimator = null
+                            zoomTargetZoom = null
+                        }
                     }
                 })
                 start()

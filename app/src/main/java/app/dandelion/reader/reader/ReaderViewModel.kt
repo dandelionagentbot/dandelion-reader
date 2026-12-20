@@ -88,33 +88,47 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 opened = null
                 startSessionIfNeeded(clampedPage)
                 persist()
-                // Wait briefly for the first visible page render before loading TOC & link annotations
-                // so initial frame rendering has exclusive PDFium/CPU/disk priority.
+                // Load cached TOC from disk immediately (~0.5ms), and defer any heavy PDFBox parsing
+                // until after the first visible page render + settle window so initial framing has
+                // exclusive CPU/disk/PDFium priority.
                 launch(Dispatchers.IO) {
-                    withTimeoutOrNull(250L) { engine.firstRenderDone.await() }
-                    ensureActive()
-                    val linkTargets = listOf(clampedPage, clampedPage + 1, clampedPage - 1)
-                        .distinct()
-                        .filter { it in engine.pages.indices }
-                    if (android.os.Build.VERSION.SDK_INT >= 35) {
-                        val outlineJob = launch {
-                            val entries = PdfDocumentTools.readOutline(file, engine.pages.size, app)
+                    val diskToc = if (PdfDocumentTools.cachedOutline(file) == null) {
+                        engine.diskHandle?.readToc()?.also { entries ->
+                            PdfDocumentTools.putCachedOutline(file, entries)
                             toc.value = entries
                         }
-                        runCatching { engine.prefetchLinksBatch(linkTargets) }
-                        outlineJob.join()
+                    } else null
+                    val hasToc = PdfDocumentTools.cachedOutline(file) != null || diskToc != null
+
+                    withTimeoutOrNull(1500L) { engine.firstRenderDone.await() }
+                    ensureActive()
+                    if (!hasToc) delay(300L)
+                    ensureActive()
+
+                    if (android.os.Build.VERSION.SDK_INT >= 35) {
+                        // On API 35+, links are already extracted during PdfEngine.render() while
+                        // the page is open. Only load TOC if it wasn't cached yet.
+                        if (!hasToc) {
+                            val entries = PdfDocumentTools.readOutline(file, engine.pages.size, app, engine.diskHandle)
+                            toc.value = entries
+                        }
                     } else {
-                        // Single PDFBox document load for both TOC and initial page links.
-                        val (entries, linksMap) = PdfDocumentTools.readOutlineAndLinks(
-                            file = file,
-                            linkPages = linkTargets,
-                            pageSizes = ArrayList(engine.pages),
-                            pageCount = engine.pages.size,
-                            context = app,
-                        )
-                        toc.value = entries
-                        for ((pageIdx, links) in linksMap) {
-                            engine.putCachedLinks(pageIdx, links)
+                        val windowStart = (clampedPage - 2).coerceAtLeast(0)
+                        val windowEnd = (clampedPage + 13).coerceAtMost(engine.pages.lastIndex)
+                        val missingLinks = (windowStart..windowEnd).filter { engine.cachedLinks(it) == null }
+                        if (!hasToc || missingLinks.isNotEmpty()) {
+                            val (entries, linksMap) = PdfDocumentTools.readOutlineAndLinks(
+                                file = file,
+                                linkPages = missingLinks,
+                                pageSizes = ArrayList(engine.pages),
+                                pageCount = engine.pages.size,
+                                context = app,
+                                diskHandle = engine.diskHandle,
+                            )
+                            if (!hasToc) toc.value = entries
+                            for ((pageIdx, links) in linksMap) {
+                                engine.putCachedLinks(pageIdx, links)
+                            }
                         }
                     }
                 }
@@ -189,10 +203,27 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     private fun prefetchLinksAround(page: Int) {
         val engine = document.value?.engine ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            // Native links are already extracted during render(); only fill if missing (e.g. disk hit).
+            if (engine.cachedLinks(page) != null) return
+            linkPrefetchJob?.cancel()
+            linkPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+                runCatching { engine.prefetchLinksBatch(listOf(page)) }
+            }
+            return
+        }
+        // On API 28–34, batch-load a 16-page window whenever the current/next page is uncached
+        // instead of re-opening PDFBox on every single page turn.
+        val nextPage = (page + 1).coerceAtMost(engine.pages.lastIndex)
+        if (engine.cachedLinks(page) != null && engine.cachedLinks(nextPage) != null) return
         linkPrefetchJob?.cancel()
         linkPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            val targets = listOf(page, page + 1, page - 1).filter { it in engine.pages.indices }
-            runCatching { engine.prefetchLinksBatch(targets) }
+            val start = (page - 2).coerceAtLeast(0)
+            val end = (page + 13).coerceAtMost(engine.pages.lastIndex)
+            val targets = (start..end).filter { engine.cachedLinks(it) == null }
+            if (targets.isNotEmpty()) {
+                runCatching { engine.prefetchLinksBatch(targets) }
+            }
         }
     }
 
@@ -402,6 +433,8 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         linkPrefetchJob?.cancel()
         onBackground()
         persist()
-        document.value?.engine?.close()
+        document.value?.engine?.let { engine ->
+            app.pdfPrewarmer.retainWarm(id, engine)
+        }
     }
 }
