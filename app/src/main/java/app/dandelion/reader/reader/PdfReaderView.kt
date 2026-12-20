@@ -606,7 +606,7 @@ class PdfReaderView(context: Context) : View(context) {
         maxTy: Int,
         centerTileX: Float,
         centerTileY: Float,
-        includePanAheadRing: Boolean,
+        maxPanAheadTiles: Int,
     ) {
         if (startX > endX || startY > endY) return
         tileOrderBuffer.clear()
@@ -625,7 +625,7 @@ class PdfReaderView(context: Context) : View(context) {
             val ty = ((packed ushr 16) and 0xFFFFL).toInt()
             enqueueRender(RenderKey(page, level, tx, ty))
         }
-        if (includePanAheadRing) {
+        if (maxPanAheadTiles > 0) {
             val ringStartX = (startX - 1).coerceAtLeast(0)
             val ringEndX = (endX + 1).coerceAtMost(maxTx)
             val ringStartY = (startY - 1).coerceAtLeast(0)
@@ -641,7 +641,8 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
             tileOrderBuffer.sort()
-            for (i in tileOrderBuffer.indices) {
+            val limit = min(maxPanAheadTiles, tileOrderBuffer.size)
+            for (i in 0 until limit) {
                 val packed = tileOrderBuffer[i]
                 val tx = (packed and 0xFFFFL).toInt()
                 val ty = ((packed ushr 16) and 0xFFFFL).toInt()
@@ -671,7 +672,7 @@ class PdfReaderView(context: Context) : View(context) {
             val renderScale = PdfEngine.scaleForLevel(level)
             val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
             val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
-            if (document.canUseFullPage(fullW, fullH)) {
+            if (targetZoom <= 1.15f && document.canUseFullPage(fullW, fullH)) {
                 val cached = document.bestFullPageEntry(page)
                 if (cached == null || !PdfEngine.isAcceptableFullPageLevel(cached.first.level, level)) {
                     enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE))
@@ -697,7 +698,7 @@ class PdfReaderView(context: Context) : View(context) {
                     maxTy = maxTy,
                     centerTileX = centerTileX,
                     centerTileY = centerTileY,
-                    includePanAheadRing = false,
+                    maxPanAheadTiles = 0,
                 )
             }
         }
@@ -731,13 +732,16 @@ class PdfReaderView(context: Context) : View(context) {
         }
         drawRequests.clear()
         seenRequests.clear()
-        val quality = min(1f, sqrt(document.tileBudget / (width.toFloat().coerceAtLeast(1f) * height.toFloat().coerceAtLeast(1f) * 4f * 1.8f)))
+        val qualityBudget = max(document.fullPageBudget, document.tileBudget)
+        val quality = min(1f, sqrt(qualityBudget / (width.toFloat().coerceAtLeast(1f) * height.toFloat().coerceAtLeast(1f) * 4f * 1.8f)))
         val isFastFlinging = mode == ReadingMode.CONTINUOUS &&
+            zoom <= 1.001f &&
             !scroller.isFinished &&
             scroller.currVelocity > fastFlingVelocityThresholdPxS
         val fastMotion = scrubbing || isFastFlinging
         val isAnimatingZoom = zoomAnimator != null && zoomTargetZoom != null
         val suppressTransientZoomRenders = pinching || isAnimatingZoom
+        val isSettled = !fastMotion && !suppressTransientZoomRenders && !touching && scroller.isFinished
 
         // During scrubbing/fast-flinging or undetected margin crops, prioritize fast previews first
         // (skipping pages that already have a cached sharp full-page bitmap during fast motion).
@@ -769,7 +773,9 @@ class PdfReaderView(context: Context) : View(context) {
             val renderScale = PdfEngine.scaleForLevel(level)
             val fullW = ceil(croppedSourceW * renderScale).toInt().coerceAtLeast(1)
             val fullH = ceil(croppedSourceH * renderScale).toInt().coerceAtLeast(1)
-            val useFullPage = document.canUseFullPage(fullW, fullH)
+            // Keep full-page single-pass renders for unzoomed/lightly zoomed reading; zoomed views
+            // draw tiles into the dedicated tile cache so the crisp 1x full-page stays pinned in fullPages.
+            val useFullPage = zoom <= 1.15f && document.canUseFullPage(fullW, fullH)
             val fullPageKey = if (useFullPage) RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE) else null
             val exactFullPage = fullPageKey?.let { document.bitmap(it) }
 
@@ -801,28 +807,6 @@ class PdfReaderView(context: Context) : View(context) {
                     if (!fastMotion && !suppressTransientZoomRenders && cachedEntry == null) {
                         enqueueRender(RenderKey(page))
                     }
-                    // Draw any cached tiles from the previous zoom level first to eliminate blurry flashes
-                    // when adjusting zoom on math equations, code listings, or vector graphs.
-                    val prevLevel = document.lastTiledLevelFor(page)
-                    if (prevLevel != null && prevLevel != level) {
-                        val prevScale = PdfEngine.scaleForLevel(prevLevel)
-                        val prevFullW = ceil(croppedSourceW * prevScale).toInt().coerceAtLeast(1)
-                        val prevFullH = ceil(croppedSourceH * prevScale).toInt().coerceAtLeast(1)
-                        val prevTileDisplay = PdfEngine.TILE * actualScale / prevScale
-                        val pStartX = floor(max(0f, -left) / prevTileDisplay).toInt().coerceAtLeast(0)
-                        val pEndX = floor((min(w, width - left) - .01f) / prevTileDisplay).toInt().coerceAtMost((prevFullW - 1) / PdfEngine.TILE)
-                        val pStartY = floor(max(0f, -top) / prevTileDisplay).toInt().coerceAtLeast(0)
-                        val pEndY = floor((min(h, height - top) - .01f) / prevTileDisplay).toInt().coerceAtMost((prevFullH - 1) / PdfEngine.TILE)
-                        for (ty in pStartY..pEndY) for (tx in pStartX..pEndX) {
-                            document.bitmap(RenderKey(page, prevLevel, tx, ty))?.let { bitmap ->
-                                val tileLeft = left + tx * prevTileDisplay
-                                val tileTop = top + ty * prevTileDisplay
-                                destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / prevScale, tileTop + bitmap.height * actualScale / prevScale)
-                                canvas.drawBitmap(bitmap, null, destination, paint)
-                            }
-                        }
-                    }
-
                     val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
                     val maxTx = (fullW - 1) / PdfEngine.TILE
                     val maxTy = (fullH - 1) / PdfEngine.TILE
@@ -830,7 +814,54 @@ class PdfReaderView(context: Context) : View(context) {
                     val endX = floor((min(w, width - left) - .01f) / tileDisplaySize).toInt().coerceIn(startX, maxTx)
                     val startY = floor(max(0f, -top) / tileDisplaySize).toInt().coerceIn(0, maxTy)
                     val endY = floor((min(h, height - top) - .01f) / tileDisplaySize).toInt().coerceIn(startY, maxTy)
+
+                    var allExactTilesReady = true
+                    for (ty in startY..endY) {
+                        for (tx in startX..endX) {
+                            if (document.bitmap(RenderKey(page, level, tx, ty)) == null) {
+                                allExactTilesReady = false
+                                break
+                            }
+                        }
+                        if (!allExactTilesReady) break
+                    }
+
+                    // Keep previous zoom levels' cached tiles visible until every visible tile at the
+                    // target level finishes, eliminating blurry flashes when tile 1 of a new level lands.
+                    if (!allExactTilesReady) {
+                        val recentLevels = document.recentTileLevelsFor(page)
+                        for (li in recentLevels.indices) {
+                            val prevLevel = recentLevels[li]
+                            if (prevLevel == level) continue
+                            val prevScale = PdfEngine.scaleForLevel(prevLevel)
+                            val prevFullW = ceil(croppedSourceW * prevScale).toInt().coerceAtLeast(1)
+                            val prevFullH = ceil(croppedSourceH * prevScale).toInt().coerceAtLeast(1)
+                            val prevTileDisplay = PdfEngine.TILE * actualScale / prevScale
+                            val pMaxTx = (prevFullW - 1) / PdfEngine.TILE
+                            val pMaxTy = (prevFullH - 1) / PdfEngine.TILE
+                            val pStartX = floor(max(0f, -left) / prevTileDisplay).toInt().coerceIn(0, pMaxTx)
+                            val pEndX = floor((min(w, width - left) - .01f) / prevTileDisplay).toInt().coerceIn(pStartX, pMaxTx)
+                            val pStartY = floor(max(0f, -top) / prevTileDisplay).toInt().coerceIn(0, pMaxTy)
+                            val pEndY = floor((min(h, height - top) - .01f) / prevTileDisplay).toInt().coerceIn(pStartY, pMaxTy)
+                            for (ty in pStartY..pEndY) for (tx in pStartX..pEndX) {
+                                document.bitmap(RenderKey(page, prevLevel, tx, ty))?.let { bitmap ->
+                                    val tileLeft = left + tx * prevTileDisplay
+                                    val tileTop = top + ty * prevTileDisplay
+                                    destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / prevScale, tileTop + bitmap.height * actualScale / prevScale)
+                                    canvas.drawBitmap(bitmap, null, destination, paint)
+                                }
+                            }
+                        }
+                    }
+
                     if (!fastMotion && !suppressTransientZoomRenders) {
+                        val visibleTileCount = (endX - startX + 1) * (endY - startY + 1)
+                        val maxTilesInBudget = document.tileBudget / (PdfEngine.TILE * PdfEngine.TILE * 4)
+                        // Strictly cap pan-ahead tiles below remaining tileBudget so prefetched edge
+                        // tiles can never evict currently visible tiles and cause res oscillation.
+                        val allowedPanAhead = if (isSettled && zoom > 1.001f && visiblePageBuffer.size == 1) {
+                            (maxTilesInBudget - 2 - visibleTileCount).coerceIn(0, 4)
+                        } else 0
                         val centerTileX = ((width * 0.5f) - left) / tileDisplaySize
                         val centerTileY = ((height * 0.5f) - top) / tileDisplaySize
                         enqueueCenterOutTiles(
@@ -844,7 +875,7 @@ class PdfReaderView(context: Context) : View(context) {
                             maxTy = maxTy,
                             centerTileX = centerTileX,
                             centerTileY = centerTileY,
-                            includePanAheadRing = zoom > 1.001f,
+                            maxPanAheadTiles = allowedPanAhead,
                         )
                     }
                     for (ty in startY..endY) for (tx in startX..endX) {
@@ -899,9 +930,12 @@ class PdfReaderView(context: Context) : View(context) {
             enqueuePredictiveZoomTarget(document, g, quality)
         }
 
-        // Direction-aware deep sharp full-page prefetch (+5 in reading direction, -2 behind) so
-        // flipping through math/code/graph pages stays 0ms instant with zero duplicate preview work.
+        // Direction-aware deep sharp full-page prefetch bounded strictly by fullPageBudget so
+        // neighbor prefetches can never evict currently visible full-page bitmaps.
         if (!fastMotion && !suppressTransientZoomRenders && zoom <= 1.001f) {
+            val approxViewportBytes = (width.toLong().coerceAtLeast(1L) * height.toLong().coerceAtLeast(1L) * 4L).coerceAtLeast(1L)
+            val maxSharpPagesInBudget = (document.fullPageBudget.toLong() / approxViewportBytes).toInt()
+            val allowedSharpNeighbors = (maxSharpPagesInBudget - 1 - visiblePageBuffer.size).coerceIn(1, 7)
             if (mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
                 val first = visiblePageBuffer.first()
                 val last = visiblePageBuffer.last()
@@ -910,10 +944,13 @@ class PdfReaderView(context: Context) : View(context) {
                 } else {
                     intArrayOf(-1, -2, 1, -3, -4, -5, 2)
                 }
+                var enqueuedNeighbors = 0
                 for (delta in sharpOffsets) {
+                    if (enqueuedNeighbors >= allowedSharpNeighbors) break
                     val target = if (delta > 0) last + delta else first + delta
                     if (target in g.rects.indices) {
                         enqueueSharpNeighbor(document, g, target, quality)
+                        enqueuedNeighbors++
                     }
                 }
                 val aheadPreview = if (readingDirection >= 0) last + 6 else first - 6
@@ -926,10 +963,15 @@ class PdfReaderView(context: Context) : View(context) {
                 } else {
                     intArrayOf(-1, -2, 1, -3, -4, -5, 2)
                 }
+                var enqueuedNeighbors = 0
                 for (delta in sharpSlotOffsets) {
+                    if (enqueuedNeighbors >= allowedSharpNeighbors) break
                     val slot = bookSlot + delta
                     if (slot in g.spreads.indices) {
-                        g.spreads[slot].pageIndices.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                        val pagesInSpread = g.spreads[slot].pageIndices
+                        if (enqueuedNeighbors + pagesInSpread.size > allowedSharpNeighbors && enqueuedNeighbors > 0) break
+                        pagesInSpread.forEach { enqueueSharpNeighbor(document, g, it, quality) }
+                        enqueuedNeighbors += pagesInSpread.size
                     }
                 }
             }

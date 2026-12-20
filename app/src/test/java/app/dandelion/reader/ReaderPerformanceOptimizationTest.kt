@@ -213,7 +213,7 @@ class ReaderPerformanceOptimizationTest {
     fun `PdfEngine 1_8-octave buckets tighten oversampling and support QHD single-pass rendering`() {
         assertTrue(PdfEngine.MAX_SINGLE_PASS_WIDTH >= 2048)
         assertTrue(PdfEngine.MAX_SINGLE_PASS_HEIGHT >= 3072)
-        assertEquals(1024, PdfEngine.TILE)
+        assertEquals(768, PdfEngine.TILE)
         for (requested in listOf(0.01f, 0.25f, 0.75f, 1f, 1.76f, 2.35f, 3.1f, 6f)) {
             val level = PdfEngine.levelForScale(requested)
             val actual = PdfEngine.scaleForLevel(level)
@@ -243,13 +243,15 @@ class ReaderPerformanceOptimizationTest {
             val budgets = PdfEngine.computeCacheBudgets(heap)
             assertTrue("totalBytes must be > 0 for heap=$heap, got ${budgets.totalBytes}", budgets.totalBytes > 0)
             assertTrue("previewBytes must be > 0 for heap=$heap, got ${budgets.previewBytes}", budgets.previewBytes > 0)
+            assertTrue("fullPageBytes must be > 0 for heap=$heap, got ${budgets.fullPageBytes}", budgets.fullPageBytes > 0)
             assertTrue("tileBytes must be > 0 for heap=$heap, got ${budgets.tileBytes}", budgets.tileBytes > 0)
-            assertEquals(budgets.totalBytes, budgets.previewBytes + budgets.tileBytes)
+            assertEquals(budgets.totalBytes, budgets.previewBytes + budgets.fullPageBytes + budgets.tileBytes)
         }
         val largeHeap = PdfEngine.computeCacheBudgets(512L * 1024 * 1024)
         assertEquals(160 * 1024 * 1024, largeHeap.totalBytes)
-        assertEquals(24 * 1024 * 1024, largeHeap.previewBytes)
-        assertEquals(136 * 1024 * 1024, largeHeap.tileBytes)
+        assertEquals(16 * 1024 * 1024, largeHeap.previewBytes)
+        assertEquals(88 * 1024 * 1024, largeHeap.fullPageBytes)
+        assertEquals(56 * 1024 * 1024, largeHeap.tileBytes)
     }
 
     @Test
