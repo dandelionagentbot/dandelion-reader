@@ -310,7 +310,9 @@ class PdfPrewarmer(private val app: DandelionApplication) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            app.repository.invalidatePdf(bookId)
+            if (e is java.io.IOException || (e is IllegalArgumentException && e.message == "This PDF has no pages.")) {
+                app.repository.invalidatePdf(bookId)
+            }
             throw e
         }
 
