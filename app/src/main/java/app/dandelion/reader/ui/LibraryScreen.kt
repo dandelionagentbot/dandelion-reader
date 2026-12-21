@@ -739,7 +739,7 @@ private fun BookTile(
         }
         if (item.book.pdfUrl == null && !downloaded) Text(unavailableFormatLabel(item.book), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
         else if (downloadFailed) Text("Download failed", Modifier.padding(top = 3.dp), color = Ink.Error, fontSize = 10.sp, lineHeight = 14.sp)
-        else if (progress?.started == true) Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
+        else if (progress?.finished == true) Text("Finished", Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
 
