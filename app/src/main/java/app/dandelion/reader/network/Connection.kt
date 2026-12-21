@@ -105,4 +105,4 @@ object ServerAddress {
 }
 
 class AuthenticationException : java.io.IOException("Check your username and password.")
-class CatalogException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+open class CatalogException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)

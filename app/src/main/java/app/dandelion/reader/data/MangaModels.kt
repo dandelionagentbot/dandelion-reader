@@ -109,6 +109,8 @@ data class MangaCategoryCrossRef(
         Index("seriesId"),
         Index("fetchedAt"),
         Index("localState"),
+        Index("isBookmarked"),
+        Index("serverDownloaded"),
     ],
 )
 data class MangaChapterEntity(
@@ -129,6 +131,7 @@ data class MangaChapterEntity(
     val localPath: String? = null,
     val localBytes: Long = 0L,
     val serverDownloaded: Boolean = false,
+    val sourceOrder: Int = 0,
 ) {
     val isDownloaded: Boolean get() = localState == READY && !localPath.isNullOrBlank()
     val isDownloadActive: Boolean get() = localState == QUEUED || localState == RUNNING
@@ -178,6 +181,7 @@ data class MangaLibraryFilter(
     val sourceName: String = "",
     val sort: MangaSort = MangaSort.LAST_READ,
     val ascending: Boolean = false,
+    val pushCaughtUpToBottom: Boolean = true,
 ) {
     val hasActiveFilters: Boolean
         get() = unreadOnly || downloadedOnly || bookmarkedOnly ||
@@ -285,10 +289,32 @@ fun filterAndSortMangaLibrary(
     }
 
     val orderedBase = if (filter.ascending) comparator else comparator.reversed()
+    if (!filter.pushCaughtUpToBottom) return filtered.sortedWith(orderedBase)
     val withFullyReadAtBottom = compareBy<MangaSeriesWithCategories> { it.series.unreadCount <= 0 }
         .then(orderedBase)
     return filtered.sortedWith(withFullyReadAtBottom)
 }
+
+/**
+ * Sorts chapters in reading order (earliest -> latest), respecting Suwayomi's `sourceOrder`
+ * whenever present, and falling back to `chapterNumber` + `remoteId` for legacy cached rows.
+ */
+fun sortMangaChaptersAscending(chapters: List<MangaChapterEntity>): List<MangaChapterEntity> {
+    if (chapters.size <= 1) return chapters
+    val hasSourceOrder = chapters.any { it.sourceOrder > 0 }
+    return if (hasSourceOrder) {
+        chapters.sortedWith(
+            compareBy<MangaChapterEntity> { if (it.sourceOrder > 0) it.sourceOrder else Int.MAX_VALUE }
+                .thenBy { it.chapterNumber }
+                .thenBy { it.remoteId },
+        )
+    } else {
+        chapters.sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+    }
+}
+
+fun sortMangaChaptersDescending(chapters: List<MangaChapterEntity>): List<MangaChapterEntity> =
+    sortMangaChaptersAscending(chapters).asReversed()
 
 fun formatChapterNumber(chapterNumber: Float): String {
     if (chapterNumber < 0f) return ""

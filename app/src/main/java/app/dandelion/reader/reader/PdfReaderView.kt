@@ -137,11 +137,15 @@ class PdfReaderView(context: Context) : View(context) {
     private val geometryUpdated: () -> Unit = { post { applyGeometryUpdate() } }
     var onTap: (() -> Unit)? = null
     var onPosition: ((ReadingAnchor, Int, Boolean) -> Unit)? = null
+    var onPositionSettled: ((ReadingAnchor, Int, Boolean) -> Unit)? = null
     var onVisiblePagesChanged: ((List<Int>) -> Unit)? = null
     var onLongPressPage: ((Int, PointF) -> Unit)? = null
     var onDragSelection: ((Int, PointF, PointF) -> Unit)? = null
     var onSelectionCleared: (() -> Unit)? = null
+    var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
     var onLinkTapped: ((PdfLink) -> Unit)? = null
+    private var selectionAnchorPt: PointF? = null
+    private var lastReportedSelectionBounds: RectF? = null
 
     init {
         setBackgroundColor(PageThemeFilter.backdropColor(pageTheme))
@@ -289,8 +293,55 @@ class PdfReaderView(context: Context) : View(context) {
     fun setSelection(value: PdfSelection?) {
         if (selection == value) return
         selection = value
-        if (value == null) draggingHandle = Handle.NONE
+        if (value == null) {
+            draggingHandle = Handle.NONE
+            selectionAnchorPt = null
+        }
+        notifySelectionBounds()
         invalidate()
+    }
+
+    fun selectionBoundsInView(sel: PdfSelection? = selection): RectF? {
+        val active = sel ?: return null
+        val document = engine ?: return null
+        val g = geometry ?: return null
+        if (active.page !in g.rects.indices || active.bounds.isEmpty()) return null
+        val rect = g.rects[active.page]
+        val pageLeft = (rect.left * zoom - x).toFloat()
+        val pageTop = (rect.top * zoom - y).toFloat()
+        val pageW = rect.width * zoom
+        val pageH = rect.height * zoom
+        val out = RectF()
+        val temp = RectF()
+        var initialized = false
+        for (b in active.bounds) {
+            pageRectToView(active.page, b, pageLeft, pageTop, pageW, pageH, temp)
+            if (!initialized) {
+                out.set(temp)
+                initialized = true
+            } else {
+                out.union(temp)
+            }
+        }
+        return if (initialized) out else null
+    }
+
+    private fun notifySelectionBounds() {
+        val cb = onSelectionBoundsChanged ?: return
+        val next = selectionBoundsInView(selection)
+        val prev = lastReportedSelectionBounds
+        val changed = when {
+            next == null && prev == null -> false
+            next == null || prev == null -> true
+            else -> abs(next.left - prev.left) > 1.5f ||
+                abs(next.top - prev.top) > 1.5f ||
+                abs(next.right - prev.right) > 1.5f ||
+                abs(next.bottom - prev.bottom) > 1.5f
+        }
+        if (changed) {
+            lastReportedSelectionBounds = next?.let(::RectF)
+            cb(next?.let(::RectF))
+        }
     }
 
     fun visiblePages(): List<Int> {
@@ -345,12 +396,12 @@ class PdfReaderView(context: Context) : View(context) {
         }
     }
 
-    fun jumpTo(page: Int, animate: Boolean = false) {
+    fun jumpTo(page: Int, fraction: Float = 0f, animate: Boolean = false) {
         scrubbing = false
         val g = geometry ?: return
         if (g.rects.isEmpty()) return
         val clamped = page.coerceIn(g.rects.indices)
-        anchor = ReadingAnchor(clamped)
+        anchor = ReadingAnchor(clamped, fraction.coerceIn(0f, 1f))
         if (animate && mode.isPaged && zoom <= 1.001f) {
             animateToSlot(g.slotForPage(clamped))
         } else {
@@ -360,6 +411,9 @@ class PdfReaderView(context: Context) : View(context) {
             zoom = 1f
             restoreAnchor()
             report(true)
+            if (pendingGeometryRebuild && scroller.isFinished && zoom <= 1.001f && zoomAnimator == null) {
+                applyGeometryUpdate()
+            }
             invalidate()
         }
     }
@@ -798,9 +852,10 @@ class PdfReaderView(context: Context) : View(context) {
                     }
                 }
                 if (fullPageKey != null) {
+                    val waitingForCrop = cropMargins && !document.hasCrop(page)
                     val alreadyAcceptable = cachedEntry != null &&
                         PdfEngine.isAcceptableFullPageLevel(cachedEntry.first.level, level)
-                    if (!fastMotion && !suppressTransientZoomRenders && !alreadyAcceptable) {
+                    if (!fastMotion && !suppressTransientZoomRenders && !alreadyAcceptable && !waitingForCrop) {
                         enqueueRender(fullPageKey)
                     }
                 } else {
@@ -1073,10 +1128,20 @@ class PdfReaderView(context: Context) : View(context) {
         }
     }
 
+    internal fun isInTurnTapZone(tapX: Float): Boolean {
+        if (!tapZonesEnabled || !mode.isPaged || zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD || width <= 0) {
+            return false
+        }
+        val fracX = tapX / width.toFloat()
+        return fracX < 0.28f || fracX > 0.72f
+    }
+
     private fun handleConfirmedSingleTap(tapX: Float, tapY: Float) {
         tapClassifier.clearTapHistory()
         if (selection != null) {
             selection = null
+            selectionAnchorPt = null
+            notifySelectionBounds()
             onSelectionCleared?.invoke()
             invalidate()
             return
@@ -1112,14 +1177,19 @@ class PdfReaderView(context: Context) : View(context) {
         if (!ValueAnimator.areAnimatorsEnabled()) {
             applyZoom(target, tapX, tapY)
             report(true)
+            if (pendingGeometryRebuild && zoom <= 1.001f) applyGeometryUpdate()
         } else {
             val start = zoom
+            val startX = x
+            val startY = y
             // Pre-compute the exact final viewport so onDraw immediately renders the target
-            // resolution tiles in parallel while the 210ms zoom animation plays.
+            // resolution tiles in parallel while the 210ms zoom animation plays, and interpolate
+            // directly to (zoomTargetX, zoomTargetY) to prevent edge-clamping drift.
             val g = geometry
+            var hasTarget = false
             if (g != null && g.rects.isNotEmpty()) {
-                val rawX = ReadingGeometry.zoomOffset(x, tapX, start, target)
-                val rawY = ReadingGeometry.zoomOffset(y, tapY, start, target)
+                val rawX = ReadingGeometry.zoomOffset(startX, tapX, start, target)
+                val rawY = ReadingGeometry.zoomOffset(startY, tapY, start, target)
                 if (mode == ReadingMode.CONTINUOUS) {
                     zoomTargetX = rawX.coerceIn(0.0, (width * (target - 1)).toDouble().coerceAtLeast(0.0))
                     zoomTargetY = rawY.coerceIn(0.0, (g.documentHeight * target - height).coerceAtLeast(0.0))
@@ -1129,21 +1199,44 @@ class PdfReaderView(context: Context) : View(context) {
                     zoomTargetY = ReadingGeometry.clampAxis(rawY, bounds.top * target, bounds.height.toDouble() * target, height.toFloat())
                 }
                 zoomTargetZoom = target
+                hasTarget = true
             }
-            zoomAnimator = ValueAnimator.ofFloat(start, target).apply {
+            var wasCancelled = false
+            zoomAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 210
                 interpolator = android.view.animation.DecelerateInterpolator(1.6f)
-                addUpdateListener { applyZoom(it.animatedValue as Float, tapX, tapY) }
+                addUpdateListener { anim ->
+                    val frac = anim.animatedValue as Float
+                    val nextZoom = start + (target - start) * frac
+                    if (hasTarget) {
+                        zoom = nextZoom
+                        x = startX + (zoomTargetX - startX) * frac
+                        y = startY + (zoomTargetY - startY) * frac
+                        clamp()
+                        notifySelectionBounds()
+                        report(false)
+                        invalidate()
+                    } else {
+                        applyZoom(nextZoom, tapX, tapY)
+                    }
+                }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) {
-                        if (zoomAnimator === animation) {
+                        val isCurrent = zoomAnimator === animation
+                        if (isCurrent) {
                             zoomAnimator = null
                             zoomTargetZoom = null
                         }
-                        report(true)
-                        invalidate()
+                        if (!wasCancelled && isCurrent) {
+                            report(true)
+                            if (pendingGeometryRebuild && !touching && zoom <= 1.001f) {
+                                applyGeometryUpdate()
+                            }
+                            invalidate()
+                        }
                     }
                     override fun onAnimationCancel(animation: android.animation.Animator) {
+                        wasCancelled = true
                         if (zoomAnimator === animation) {
                             zoomAnimator = null
                             zoomTargetZoom = null
@@ -1169,6 +1262,7 @@ class PdfReaderView(context: Context) : View(context) {
             if (pinching || multiTouch || draggingHandle != Handle.NONE) return true
             if (mode == ReadingMode.CONTINUOUS || zoom > 1.001f) { x += distanceX; y += distanceY; clamp() }
             else if (e1 != null && abs(e2.x - e1.x) > abs(e2.y - e1.y)) { x += distanceX; clamp(paging = true) }
+            notifySelectionBounds()
             report(false); postInvalidateOnAnimation(); return true
         }
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
@@ -1228,7 +1322,7 @@ class PdfReaderView(context: Context) : View(context) {
         x = ReadingGeometry.zoomOffset(x, focusX, zoom, value, previousFocusX)
         y = ReadingGeometry.zoomOffset(y, focusY, zoom, value, previousFocusY)
         zoom = value
-        clamp(); report(false); invalidate()
+        clamp(); notifySelectionBounds(); report(false); invalidate()
     }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility") // Single-tap confirmation invokes performClick().
@@ -1240,6 +1334,11 @@ class PdfReaderView(context: Context) : View(context) {
                 finishPinch()
                 draggingHandle = hitHandle(event.x, event.y)
                 if (draggingHandle != Handle.NONE) {
+                    val activeSel = selection
+                    selectionAnchorPt = if (activeSel != null) {
+                        val stationary = if (draggingHandle == Handle.START) activeSel.end else activeSel.start
+                        PointF(stationary.x, stationary.y)
+                    } else null
                     cancelPendingSingleTap()
                     tapClassifier.onSuppress()
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -1281,9 +1380,8 @@ class PdfReaderView(context: Context) : View(context) {
                         val offset = 12f * resources.displayMetrics.density
                         val pt = viewToSpecificPage(activeSelection.page, event.x, event.y - offset)
                         if (pt != null) {
-                            val startPt = if (draggingHandle == Handle.START) pt else activeSelection.start
-                            val endPt = if (draggingHandle == Handle.END) pt else activeSelection.end
-                            onDragSelection?.invoke(activeSelection.page, startPt, endPt)
+                            val anchorPt = selectionAnchorPt ?: if (draggingHandle == Handle.START) activeSelection.end else activeSelection.start
+                            onDragSelection?.invoke(activeSelection.page, anchorPt, pt)
                         }
                     }
                     return true
@@ -1302,6 +1400,7 @@ class PdfReaderView(context: Context) : View(context) {
                 touching = false
                 if (draggingHandle != Handle.NONE) {
                     draggingHandle = Handle.NONE
+                    selectionAnchorPt = null
                     parent?.requestDisallowInterceptTouchEvent(false)
                     return true
                 }
@@ -1313,6 +1412,7 @@ class PdfReaderView(context: Context) : View(context) {
                 touching = false
                 if (draggingHandle != Handle.NONE) {
                     draggingHandle = Handle.NONE
+                    selectionAnchorPt = null
                     parent?.requestDisallowInterceptTouchEvent(false)
                     return true
                 }
@@ -1324,15 +1424,24 @@ class PdfReaderView(context: Context) : View(context) {
         if (!multiTouch) {
             gestures.onTouchEvent(event)
         }
+        var tapNavigated = false
         if (event.actionMasked == MotionEvent.ACTION_UP) {
+            val slotBeforeTap = bookSlot
             when (tapClassifier.onUp(event.x, event.y, event.eventTime, cancelled = flung)) {
                 TapAction.DOUBLE_TAP -> {
                     cancelPendingSingleTap()
-                    handleDoubleTap(event.x, event.y)
+                    if (isInTurnTapZone(event.x)) {
+                        handleConfirmedSingleTap(event.x, event.y)
+                    } else {
+                        handleDoubleTap(event.x, event.y)
+                    }
                 }
                 TapAction.PENDING_SINGLE_TAP -> {
                     cancelPendingSingleTap()
-                    if (selection != null) {
+                    if (selection != null || isInTurnTapZone(event.x) || hitLink(event.x, event.y) != null) {
+                        // Immediate response for dismissing selection, tapping a link, or rapid tap-zone page turns
+                        // (without waiting 260ms or accidentally zooming on rapid taps). When tap zones are OFF,
+                        // isInTurnTapZone() is false so double-tap zoom works everywhere on the page.
                         handleConfirmedSingleTap(event.x, event.y)
                     } else {
                         pendingTapX = event.x
@@ -1342,10 +1451,11 @@ class PdfReaderView(context: Context) : View(context) {
                 }
                 TapAction.NONE -> Unit
             }
+            if (bookSlot != slotBeforeTap) tapNavigated = true
         }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             val g = geometry
-            if (g != null && mode.isPaged && zoom <= 1.001f && !flung && zoomAnimator == null && width > 0 && g.spreads.isNotEmpty()) {
+            if (g != null && mode.isPaged && zoom <= 1.001f && !flung && !tapNavigated && zoomAnimator == null && width > 0 && g.spreads.isNotEmpty()) {
                 val gestureVisual = g.visualSlotFor(gestureSlot)
                 val displacement = x / width - gestureVisual
                 val targetVisual = (if (abs(displacement) > .18f) gestureVisual + if (displacement > 0) 1 else -1 else gestureVisual)
@@ -1376,6 +1486,7 @@ class PdfReaderView(context: Context) : View(context) {
         if (scroller.computeScrollOffset()) {
             x = scroller.currX.toDouble(); y = scroller.currY.toDouble()
             clamp(mode.isPaged && zoom <= 1.001f)
+            notifySelectionBounds()
             report(false); postInvalidateOnAnimation()
             if (scroller.isFinished) {
                 report(true)
@@ -1393,7 +1504,11 @@ class PdfReaderView(context: Context) : View(context) {
         val position = position()
         val finished = if (mode.isPaged) bookSlot == g.spreads.lastIndex
         else position.page == g.rects.lastIndex || y + height >= g.documentHeight * zoom - 2
-        onPosition?.invoke(position, g.rects.size, finished)
+        if (force && onPositionSettled != null) {
+            onPositionSettled?.invoke(position, g.rects.size, finished)
+        } else {
+            onPosition?.invoke(position, g.rects.size, finished)
+        }
         onVisiblePagesChanged?.invoke(visiblePages())
         contentDescription = "Page ${position.page + 1} of ${g.rects.size}"
     }

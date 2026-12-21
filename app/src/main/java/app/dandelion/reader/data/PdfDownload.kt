@@ -23,7 +23,16 @@ class AndroidPdfValidator : PdfValidator {
     override fun validate(file: File): Int {
         PdfIntegrity.check(file)
         val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+        val renderer = try {
+            PdfRenderer(descriptor)
+        } catch (_: SecurityException) {
+            // Password-protected PDFs pass header/EOF integrity checks and are unlocked in ReaderActivity.
+            descriptor.close()
+            return 0
+        } catch (e: Exception) {
+            descriptor.close()
+            throw e
+        }
         return renderer.use {
             if (it.pageCount <= 0) throw InvalidPdfException("This PDF has no pages.")
             it.openPage(0).use { page ->
@@ -143,7 +152,8 @@ class PdfDownload(
             http.get(acquisition, "application/pdf")
         }
 
-        return response.consume {
+        var needsRestart = false
+        val countOrRestart = response.consume {
             val body = response.body ?: throw IOException("The server returned an empty download.")
             val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
             if (type.isNotBlank() && type !in setOf("application/pdf", "application/x-pdf", "application/octet-stream", "binary/octet-stream"))
@@ -152,9 +162,10 @@ class PdfDownload(
             val isPartial = response.code == 206 && existingBytes > 0
             val range = if (isPartial) ContentRangeParser.parse(response.header("Content-Range")) else null
             if (isPartial && (range == null || range.start != existingBytes)) {
-                // Server returned an unexpected Content-Range; restart cleanly from 0.
+                // Server returned an unexpected Content-Range; close this response first, then restart cleanly from 0.
                 partial.delete(); metaFile?.delete()
-                return@consume restartFromZero(http, book, acquisition, destination, partial, metaFile, progress)
+                needsRestart = true
+                return@consume -1
             }
 
             val append = isPartial && range != null
@@ -176,6 +187,7 @@ class PdfDownload(
 
             var copied = startOffset
             var reportedAt = 0L
+            var lastSpaceCheck = copied
             if (copied > 0) progress(copied, expectedTotal)
             body.byteStream().use { input ->
                 FileOutputStream(partial, append).use { output ->
@@ -186,6 +198,11 @@ class PdfDownload(
                         if (size == -1) break
                         output.write(bytes, 0, size)
                         copied += size
+                        if (contentLength < 0 && copied - lastSpaceCheck >= 4L * 1024 * 1024) {
+                            lastSpaceCheck = copied
+                            val freeNow = destination.parentFile?.let(freeSpace) ?: Long.MAX_VALUE
+                            if (freeNow < 8L * 1024 * 1024) throw InsufficientStorageException()
+                        }
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (now - reportedAt > 350) { progress(copied, expectedTotal); reportedAt = now }
                     }
@@ -206,6 +223,11 @@ class PdfDownload(
             progress(copied, copied)
             commit(partial, destination)
             count
+        }
+        return if (needsRestart) {
+            restartFromZero(http, book, acquisition, destination, partial, metaFile, progress)
+        } else {
+            countOrRestart
         }
     }
 
@@ -263,9 +285,17 @@ class PdfDownload(
             error !is InvalidPdfException
 
     private fun sameLogicalPath(a: String, b: String): Boolean {
-        val pathA = a.substringAfter("://", a).substringAfter('/', "")
-        val pathB = b.substringAfter("://", b).substringAfter('/', "")
-        return pathA.isNotBlank() && pathA == pathB
+        val pathA = a.substringAfter("://", a).substringAfter('/', "").substringBefore('?')
+        val pathB = b.substringAfter("://", b).substringAfter('/', "").substringBefore('?')
+        if (pathA.isBlank() || pathB.isBlank()) return false
+        if (pathA == pathB) return true
+        // Support route failover across different reverse-proxy prefixes (e.g. /calibre/opds/... vs /opds/...)
+        val opdsA = pathA.substringAfter("opds/", "")
+        val opdsB = pathB.substringAfter("opds/", "")
+        if (opdsA.isNotBlank() && opdsA == opdsB) return true
+        val tailA = pathA.split('/').filter { it.isNotBlank() }.takeLast(2)
+        val tailB = pathB.split('/').filter { it.isNotBlank() }.takeLast(2)
+        return tailA.size >= 2 && tailA == tailB
     }
 
     private fun readMeta(file: File): PartialMeta? = runCatching {

@@ -30,6 +30,7 @@ fun SuwayomiConnectionScreen(
     isAdding: Boolean = false,
     busy: Boolean,
     error: String?,
+    testResult: String? = null,
     onBack: () -> Unit,
     onSwitchToBooks: (() -> Unit)? = null,
     onConnect: (
@@ -40,15 +41,22 @@ fun SuwayomiConnectionScreen(
         bearerToken: String,
         name: String,
     ) -> Unit,
+    onTestConnection: ((
+        routes: List<RouteDraft>,
+        authMode: SuwayomiAuthMode,
+        username: String,
+        password: String,
+        bearerToken: String,
+    ) -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
 ) {
     val initialRoutes = remember(existing?.id) {
         existing?.allRoutes?.map { RouteDraft(it.endpoint, it.allowHttp) } ?: listOf(RouteDraft("", false))
     }
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
-    var routes by remember(existing?.id) { mutableStateOf(initialRoutes) }
+    var routes by rememberSaveable(existing?.id, stateSaver = RouteDraftListSaver) { mutableStateOf(initialRoutes) }
     var authMode by rememberSaveable(existing?.id) { mutableStateOf(existing?.authMode ?: SuwayomiAuthMode.NONE) }
-    var username by remember(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
+    var username by rememberSaveable(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
     // Secrets deliberately never enter SavedStateHandle or saved Bundles.
     var password by remember(existing?.id) { mutableStateOf(existing?.password.orEmpty()) }
     var bearerToken by remember(existing?.id) {
@@ -58,13 +66,21 @@ fun SuwayomiConnectionScreen(
 
     val focus = LocalFocusManager.current
     val hasValidRoute = routes.any { it.address.isNotBlank() }
+    val credentialsValid = when (authMode) {
+        SuwayomiAuthMode.NONE -> true
+        SuwayomiAuthMode.BASIC, SuwayomiAuthMode.SIMPLE_LOGIN, SuwayomiAuthMode.COOKIE_LOGIN ->
+            username.isNotBlank() && password.isNotBlank()
+        SuwayomiAuthMode.BEARER -> bearerToken.isNotBlank()
+    }
+    val sanitizedRoutes = {
+        routes.filter { it.address.isNotBlank() }.map { draft ->
+            RouteDraft(draft.address, draft.allowHttp && draft.address.trim().startsWith("http://", true))
+        }
+    }
     val submit = {
-        if (!busy && hasValidRoute) {
+        if (!busy && hasValidRoute && credentialsValid) {
             focus.clearFocus()
-            val sanitized = routes.filter { it.address.isNotBlank() }.map { draft ->
-                RouteDraft(draft.address, draft.allowHttp && draft.address.trim().startsWith("http://", true))
-            }
-            onConnect(sanitized, authMode, username, password, bearerToken, name)
+            onConnect(sanitizedRoutes(), authMode, username, password, bearerToken, name)
         }
     }
 
@@ -136,6 +152,14 @@ fun SuwayomiConnectionScreen(
                         }
                     } else null,
                 )
+                if (looksLikeBareLanAddress(draft.address)) {
+                    Text(
+                        "Local IP/port addresses usually use http:// (prefix http:// to allow unencrypted LAN access).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
                 if (draft.address.trim().startsWith("http://", true)) {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(
@@ -185,8 +209,14 @@ fun SuwayomiConnectionScreen(
                     )
                 }
             }
+            Text(
+                authMode.helper,
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Muted,
+                modifier = Modifier.padding(top = 6.dp),
+            )
 
-            if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN) {
+            if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN || authMode == SuwayomiAuthMode.COOKIE_LOGIN) {
                 Spacer(Modifier.height(12.dp))
                 SuwayomiField(username, { username = it }, "Username", KeyboardType.Text, ImeAction.Next, enabled = !busy)
                 Spacer(Modifier.height(12.dp))
@@ -196,14 +226,34 @@ fun SuwayomiConnectionScreen(
                 SuwayomiField(bearerToken, { bearerToken = it }, "Bearer access token", KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
             }
 
+            if (testResult != null) {
+                Text(testResult, Modifier.padding(top = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.bodyMedium)
+            }
             if (error != null) {
-                Text(error, Modifier.padding(top = 16.dp), color = Ink.Error, style = MaterialTheme.typography.bodyMedium)
+                Text(error, Modifier.padding(top = 14.dp), color = Ink.Error, style = MaterialTheme.typography.bodyMedium)
             }
 
             Spacer(Modifier.height(24.dp))
+            if (onTestConnection != null) {
+                OutlinedButton(
+                    onClick = {
+                        if (!busy && hasValidRoute && credentialsValid) {
+                            focus.clearFocus()
+                            onTestConnection(sanitizedRoutes(), authMode, username, password, bearerToken)
+                        }
+                    },
+                    enabled = !busy && hasValidRoute && credentialsValid,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text("Test connection", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             Button(
                 onClick = submit,
-                enabled = !busy && hasValidRoute,
+                enabled = !busy && hasValidRoute && credentialsValid,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
@@ -268,6 +318,7 @@ private fun SuwayomiField(
     submit: () -> Unit = {},
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    var revealed by remember(password) { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = change,
@@ -276,8 +327,19 @@ private fun SuwayomiField(
         singleLine = true,
         label = { Text(label) },
         shape = RoundedCornerShape(14.dp),
-        trailingIcon = trailing,
-        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = trailing ?: if (password) {
+            {
+                IconButton(onClick = { revealed = !revealed }, enabled = enabled) {
+                    Icon(
+                        if (revealed) Symbols.EyeOff else Symbols.Eye,
+                        if (revealed) "Hide secret" else "Show secret",
+                        Modifier.size(18.dp),
+                        tint = Ink.Muted,
+                    )
+                }
+            }
+        } else null,
+        visualTransformation = if (password && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = action, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onDone = { submit() }),
         colors = OutlinedTextFieldDefaults.colors(

@@ -1,6 +1,7 @@
 package app.dandelion.reader.reader
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.graphics.PointF
 import android.os.SystemClock
 import androidx.compose.foundation.text.input.TextFieldState
@@ -14,6 +15,9 @@ import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 data class ReaderDocument(val book: BookEntity, val engine: PdfEngine)
 
@@ -24,6 +28,10 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val progress = MutableStateFlow(ReadingProgress(id, started = false))
     val mode = MutableStateFlow(ReadingMode.CONTINUOUS)
     val error = MutableStateFlow<String?>(null)
+    val passwordRequired = MutableStateFlow(false)
+    val passwordError = MutableStateFlow<String?>(null)
+    val unlocking = MutableStateFlow(false)
+    val bookTitle = MutableStateFlow("")
     val pageError = MutableStateFlow(false)
     val toc = MutableStateFlow<List<TocEntry>>(emptyList())
     val searchState = TextFieldState()
@@ -34,16 +42,23 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val jumpMatch = MutableStateFlow<PdfSearchMatch?>(null)
     val selection = MutableStateFlow<PdfSelection?>(null)
     val returnAnchor = MutableStateFlow<ReadingAnchor?>(null)
+    private var returnTargetPage: Int? = null
     val bookmarks = app.repository.dao.observeBookmarks(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     private var clock = 0L
+    private var openJob: Job? = null
     private var searchJob: Job? = null
+    private val searchGeneration = AtomicLong(0L)
     private var selectionJob: Job? = null
     private var linkPrefetchJob: Job? = null
+    private val sessionFlushMutex = Mutex()
+    private var unregisterMemoryListener: (() -> Unit)? = null
 
     // Reading session tracking (active foreground time only).
-    private var sessionRowId: Long = 0L
+    @Volatile private var sessionRowId: Long = 0L
+    private var lastFlushedDurationMs: Long = -1L
+    private var lastFlushedPagesCount: Int = -1
     private var sessionWallStart: Long = 0L
     private var activeStartElapsed: Long = 0L
     private var accumulatedActiveMs: Long = 0L
@@ -52,6 +67,15 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     private val visitedPages = HashSet<Int>()
 
     init {
+        unregisterMemoryListener = app.registerMemoryTrimListener { level ->
+            val engine = document.value?.engine ?: return@registerMemoryTrimListener
+            @Suppress("DEPRECATION")
+            when {
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> engine.trimMemory(0.25f)
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> engine.trimMemory(0.5f)
+            }
+        }
         viewModelScope.launch {
             snapshotFlow { searchState.text.toString() }
                 .distinctUntilChanged()
@@ -60,16 +84,32 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                     if (searchQuery.value != text) performSearch(text)
                 }
         }
-        viewModelScope.launch {
+        openDocument(password = null)
+    }
+
+    fun unlockWithPassword(password: String) {
+        if (unlocking.value) return
+        passwordError.value = null
+        openDocument(password = password)
+    }
+
+    private fun openDocument(password: String?) {
+        openJob?.cancel()
+        openJob = viewModelScope.launch {
+            if (password != null) unlocking.value = true
             app.initialized.await()
+            if (bookTitle.value.isBlank()) {
+                withContext(Dispatchers.IO) { app.repository.dao.book(id)?.title }?.let { bookTitle.value = it }
+            }
             var opened: PdfEngine? = null
             try {
-                val prepared = app.pdfPrewarmer.takeOrOpen(id)
+                val prepared = app.pdfPrewarmer.takeOrOpen(id, password = password)
                 val book = prepared.book
                 val file = prepared.file
                 val old = prepared.oldProgress
                 val preferred = prepared.preferredMode
                 val engine = prepared.engine
+                bookTitle.value = book.title
                 clock = maxOf(clock, old?.lastRead ?: 0)
                 opened = engine
                 ensureActive()
@@ -84,6 +124,9 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 )
                 engine.onError = { pageError.value = true }
                 PdfDocumentTools.cachedOutline(file)?.let { toc.value = it }
+                passwordRequired.value = false
+                passwordError.value = null
+                error.value = null
                 document.value = ReaderDocument(book, engine)
                 opened = null
                 startSessionIfNeeded(clampedPage)
@@ -135,12 +178,19 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error.value = when (e) {
-                    is SecurityException -> "This PDF is password-protected or uses unsupported security."
-                    is IllegalArgumentException -> e.message ?: "This PDF could not be opened."
-                    else -> "This PDF could not be opened. Remove its download and try again."
+                if (e is SecurityException) {
+                    passwordRequired.value = true
+                    passwordError.value = if (password != null) "Incorrect password. Try again." else null
+                    error.value = null
+                } else {
+                    passwordRequired.value = false
+                    error.value = when (e) {
+                        is IllegalArgumentException -> e.message ?: "This PDF could not be opened."
+                        else -> "This PDF could not be opened. Remove its download and try again."
+                    }
                 }
             } finally {
+                unlocking.value = false
                 opened?.close()
             }
         }
@@ -181,22 +231,29 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         val startedAt = if (sessionWallStart > 0L) sessionWallStart else (now - totalMs)
         val startPage = if (sessionStartPage >= 0) sessionStartPage else progress.value.page
         val endPage = if (sessionLastPage >= 0) sessionLastPage else progress.value.page
-        val entry = ReadingSessionEntity(
-            id = sessionRowId,
-            bookId = doc.book.id,
-            bookTitle = doc.book.title,
-            startedAt = startedAt,
-            endedAt = now,
-            durationMs = totalMs,
-            pagesRead = pagesCount.coerceAtLeast(1),
-            startPage = startPage,
-            endPage = endPage,
-            dayKey = localDayKey(now),
-        )
         app.applicationScope.launch {
-            runCatching {
-                val savedId = app.repository.saveReadingSession(entry)
-                if (sessionRowId == 0L) sessionRowId = savedId
+            sessionFlushMutex.withLock {
+                if (totalMs == lastFlushedDurationMs && pagesCount == lastFlushedPagesCount && sessionRowId != 0L) {
+                    return@withLock
+                }
+                val entry = ReadingSessionEntity(
+                    id = sessionRowId,
+                    bookId = doc.book.id,
+                    bookTitle = doc.book.title,
+                    startedAt = startedAt,
+                    endedAt = now,
+                    durationMs = totalMs,
+                    pagesRead = pagesCount.coerceAtLeast(1),
+                    startPage = startPage,
+                    endPage = endPage,
+                    dayKey = localDayKey(now),
+                )
+                runCatching {
+                    val savedId = app.repository.saveReadingSession(entry)
+                    if (sessionRowId == 0L) sessionRowId = savedId
+                    lastFlushedDurationMs = totalMs
+                    lastFlushedPagesCount = pagesCount
+                }
             }
         }
     }
@@ -229,9 +286,10 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     private fun nextTime(): Long = maxOf(System.currentTimeMillis(), clock + 1).also { clock = it }
 
-    fun position(anchor: ReadingAnchor, count: Int, finished: Boolean) {
+    fun position(anchor: ReadingAnchor, count: Int, finished: Boolean, persistNow: Boolean = false) {
         val old = progress.value
         val page = anchor.page.coerceIn(0, (count - 1).coerceAtLeast(0))
+        val pageChanged = page != old.page
         progress.value = old.copy(
             page = page,
             offset = anchor.fraction.coerceIn(0f, 1f),
@@ -244,17 +302,28 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         if (sessionStartPage < 0) sessionStartPage = page
         sessionLastPage = page
         visitedPages += page
-        if (page != old.page) prefetchLinksAround(page)
-        // Page turns are durable immediately; intra-page motion is limited by the surface to 2.5 Hz.
-        persist()
+        if (pageChanged) {
+            prefetchLinksAround(page)
+            val target = returnTargetPage
+            if (target != null && page != target && returnAnchor.value != null) {
+                returnAnchor.value = null
+                returnTargetPage = null
+            }
+        }
+        // Persist immediately on page turns, finish, or settled positions; avoid 2.5 Hz SQLite churn mid-fling.
+        if (persistNow || pageChanged || (finished && !old.finished)) {
+            persist()
+        }
     }
 
-    fun recordReturnPoint(anchor: ReadingAnchor) {
+    fun recordReturnPoint(anchor: ReadingAnchor, destinationPage: Int? = null) {
         returnAnchor.value = anchor
+        returnTargetPage = destinationPage
     }
 
     fun clearReturnPoint() {
         returnAnchor.value = null
+        returnTargetPage = null
     }
 
     fun changeMode(value: ReadingMode, anchor: ReadingAnchor?) {
@@ -333,6 +402,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     private fun performSearch(query: String) {
         searchQuery.value = query
+        val generation = searchGeneration.incrementAndGet()
         searchJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -345,12 +415,14 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         val currentPage = progress.value.page
         searchJob = viewModelScope.launch {
             delay(250)
+            if (searchGeneration.get() != generation) return@launch
             searching.value = true
             searchMatches.value = emptyList()
             activeMatchIndex.value = -1
             var jumped = false
             try {
                 val results = engine.searchText(trimmed) { batch ->
+                    if (searchGeneration.get() != generation) return@searchText
                     searchMatches.value = batch
                     if (!jumped && batch.isNotEmpty()) {
                         val firstIdx = batch.indexOfFirst { it.page >= currentPage }.takeIf { it >= 0 } ?: 0
@@ -359,6 +431,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                         jumped = true
                     }
                 }
+                if (searchGeneration.get() != generation) return@launch
                 searchMatches.value = results
                 if (results.isEmpty()) {
                     activeMatchIndex.value = -1
@@ -368,7 +441,9 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                     jumpMatch.value = results[firstIdx]
                 }
             } finally {
-                searching.value = false
+                if (searchGeneration.get() == generation) {
+                    searching.value = false
+                }
             }
         }
     }
@@ -390,6 +465,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     }
 
     fun clearSearch() {
+        searchGeneration.incrementAndGet()
         searchJob?.cancel()
         if (searchState.text.isNotEmpty()) {
             searchState.clearText()
@@ -428,6 +504,10 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     }
 
     override fun onCleared() {
+        unregisterMemoryListener?.invoke()
+        unregisterMemoryListener = null
+        openJob?.cancel()
+        searchGeneration.incrementAndGet()
         searchJob?.cancel()
         selectionJob?.cancel()
         linkPrefetchJob?.cancel()

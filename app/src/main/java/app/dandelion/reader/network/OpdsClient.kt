@@ -97,6 +97,6 @@ class OpdsClient(private val http: TrustedHttp, private val parser: OpdsParser =
         return if (link.type.contains("opensearchdescription")) {
             val (url, xml) = http.text(link.href)
             parser.searchDescription(xml, url)
-        } else link.href.takeIf { it.contains("{searchTerms}") }
+        } else link.href.takeIf { it.contains("{searchTerms}", ignoreCase = true) || it.contains("{searchTerms?}", ignoreCase = true) }
     }
 }

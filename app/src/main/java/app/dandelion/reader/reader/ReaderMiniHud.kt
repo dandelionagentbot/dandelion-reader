@@ -6,33 +6,39 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.text.format.DateFormat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import app.dandelion.reader.ui.Ink
 import java.util.Date
 
 /**
  * Minimal, unobtrusive always-on corner HUD showing page progress, local time, and battery level.
  * Uses Android's sticky ACTION_BATTERY_CHANGED intent and ACTION_TIME_TICK — no extra permissions required.
+ * Pass [visible] instead of conditionally unmounting so the receiver stays registered across HUD toggles.
  */
 @Composable
 fun ReaderMiniHud(
     progressText: String,
+    visible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var clockText by remember { mutableStateOf(formatLocalClock(context)) }
-    var batteryPct by remember { mutableStateOf(readBatteryPercent(context)) }
+    var batteryPct by remember { mutableStateOf<Int?>(null) }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -53,9 +59,13 @@ fun ReaderMiniHud(
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
         }
-        val sticky = runCatching { context.registerReceiver(receiver, filter) }.getOrNull()
+        val sticky = runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.getOrNull()
         if (sticky != null && sticky.action == Intent.ACTION_BATTERY_CHANGED) {
             batteryPct = parseBatteryPercent(sticky)
+        } else {
+            batteryPct = readBatteryPercent(context)
         }
         clockText = formatLocalClock(context)
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
@@ -67,12 +77,19 @@ fun ReaderMiniHud(
         batteryPct?.let { add("$it%") }
     }.joinToString(" · ")
 
-    if (label.isBlank()) return
+    val alpha by animateFloatAsState(
+        targetValue = if (visible && label.isNotBlank()) 1f else 0f,
+        animationSpec = tween(140),
+        label = "miniHudAlpha",
+    )
+    if (alpha <= 0.01f) return
 
     Surface(
         color = Ink.Background.copy(alpha = .62f),
         shape = RoundedCornerShape(8.dp),
-        modifier = modifier.semantics { contentDescription = "Reading status: $label" },
+        modifier = modifier
+            .alpha(alpha)
+            .semantics { contentDescription = "Reading status: $label" },
     ) {
         Text(
             text = label,

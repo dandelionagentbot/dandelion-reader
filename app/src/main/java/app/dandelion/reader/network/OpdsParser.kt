@@ -7,6 +7,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 
 data class CatalogLink(val href: String, val rel: String, val type: String, val title: String = "", val length: Long = 0)
 data class CatalogFeed(val books: List<BookEntity>, val navigation: List<CatalogLink>, val next: String?, val search: CatalogLink?)
@@ -29,10 +33,11 @@ class OpdsParser {
         root.children.filter { it.name == "entry" }.forEach { entry ->
             val entryLinks = entry.children.filter { it.name == "link" }.mapNotNull(::link)
             val acquisitions = entryLinks.filter { it.rel.startsWith("http://opds-spec.org/acquisition") || it.rel.startsWith("https://opds-spec.org/acquisition") }
+            val navLinks = entryLinks.filter { it.type.contains("atom+xml") && it.rel !in setOf("alternate", "search", "up", "start", "self") }
             val remoteId = entry.value("id")
             val cover = entryLinks.firstOrNull { it.rel.endsWith("/image") }
                 ?: entryLinks.firstOrNull { it.rel.endsWith("/image/thumbnail") }
-            if (acquisitions.isNotEmpty() || remoteId.startsWith("urn:uuid:")) {
+            if (acquisitions.isNotEmpty() || (remoteId.startsWith("urn:uuid:") && navLinks.isEmpty())) {
                 val title = entry.value("title").ifBlank { "Untitled" }
                 val authors = entry.children.filter { it.name == "author" }.map { it.value("name") }.filter(String::isNotBlank)
                 val tags = entry.children.filter { it.name == "category" }.map { it.attr("label").ifBlank { it.attr("term") } }.filter(String::isNotBlank).distinct()
@@ -44,16 +49,30 @@ class OpdsParser {
                     ?: Regex("(?im)^\\s*SERIES:\\s*(.+)$").find(description)?.groupValues?.get(1).orEmpty()
                 val pdf = acquisitions.firstOrNull { it.type.substringBefore(';').trim().lowercase() in setOf("application/pdf", "application/x-pdf") }
                     ?: acquisitions.firstOrNull { it.title.equals("PDF", true) && it.type.substringBefore(';').trim().lowercase() in listOf("application/octet-stream", "") }
+                val formats = acquisitions.mapNotNull(::formatLabel).distinct()
+                val language = entry.value("language")
+                val publisher = entry.value("publisher")
+                val isbn = entry.children
+                    .filter { it.name == "identifier" }
+                    .map { it.text.trim() }
+                    .firstOrNull { it.startsWith("urn:isbn:", ignoreCase = true) || ISBN_PATTERN.matches(it) }
+                    ?.removePrefix("urn:isbn:")?.removePrefix("URN:ISBN:")?.trim()
+                    .orEmpty()
+                val updated = entry.value("updated")
+                val published = entry.value("published").ifBlank { entry.value("issued") }
+                val publishedAt = parseTimestamp(published).takeIf { it > 0L }
+                    ?: parseTimestamp(updated)
                 val id = remoteId.ifBlank { acquisitions.firstOrNull()?.href ?: cover?.href.orEmpty() }
                 if (id.isNotBlank()) books += BookEntity(
                     id = stableHash("$libraryKey|$id"), libraryKey = libraryKey, remoteId = id,
                     title = title, authors = authors, description = description, tags = tags, series = series,
                     coverUrl = cover?.href, pdfUrl = pdf?.href, pdfBytes = pdf?.length ?: 0,
-                    revision = entry.value("updated"), seenAt = generation,
-                    searchText = normalizeSearch(listOf(title, authors.joinToString(" "), tags.joinToString(" "), series, description).joinToString(" ")),
+                    revision = updated, seenAt = generation,
+                    publishedAt = publishedAt, language = language, publisher = publisher, isbn = isbn, formats = formats,
+                    searchText = normalizeSearch(listOf(title, authors.joinToString(" "), tags.joinToString(" "), series, publisher, isbn, language, description).joinToString(" ")),
                 )
             } else {
-                navigation += entryLinks.filter { it.type.contains("atom+xml") && it.rel !in setOf("alternate", "search", "up", "start", "self") }
+                navigation += navLinks
             }
         }
         val search = links.firstOrNull { it.rel == "search" && it.type.contains("atom+xml") && it.href.contains("searchTerms", true) }
@@ -125,6 +144,37 @@ class OpdsParser {
     companion object {
         private const val XML_NAMESPACE = "http://www.w3.org/XML/1998/namespace"
         private val NUMERIC_ENTITY = Regex("&#(x?[0-9a-fA-F]+);")
+        private val ISBN_PATTERN = Regex("^[0-9Xx-]{10,17}$")
+
+        internal fun parseTimestamp(raw: String): Long {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return 0L
+            runCatching { return Instant.parse(trimmed).toEpochMilli() }
+            runCatching { return OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
+            runCatching {
+                val datePart = trimmed.take(10)
+                if (datePart.length == 10 && datePart[4] == '-' && datePart[7] == '-') {
+                    return LocalDate.parse(datePart).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                }
+            }
+            return 0L
+        }
+
+        internal fun formatLabel(link: CatalogLink): String? {
+            val mime = link.type.substringBefore(';').trim().lowercase()
+            return when {
+                mime in setOf("application/pdf", "application/x-pdf") -> "PDF"
+                mime == "application/epub+zip" -> "EPUB"
+                mime in setOf("application/x-mobipocket-ebook", "application/vnd.amazon.ebook") -> "MOBI"
+                mime == "application/vnd.amazon.mobi8-ebook" -> "AZW3"
+                mime in setOf("application/vnd.comicbook+zip", "application/x-cbz") -> "CBZ"
+                mime in setOf("application/vnd.comicbook-rar", "application/x-cbr") -> "CBR"
+                mime == "image/vnd.djvu" -> "DJVU"
+                mime == "application/x-fictionbook+xml" -> "FB2"
+                link.title.isNotBlank() && link.title.length <= 8 -> link.title.uppercase()
+                else -> null
+            }
+        }
         fun resolve(base: String, href: String): String? {
             if (href.isBlank()) return null
             // HttpUrl percent-encodes braces; keep URI templates intact until a query is supplied.

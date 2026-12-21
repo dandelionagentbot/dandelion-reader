@@ -35,6 +35,7 @@ data class LibraryQuery(
     val sort: BookSort = BookSort.ALPHABETICAL,
     val ascending: Boolean = true,
     val groupBySeries: Boolean = false,
+    val hideNonPdf: Boolean = false,
 ) {
     val effectiveStatus: BookStatusFilter
         get() = if (statusFilter != BookStatusFilter.ALL) statusFilter else when {
@@ -56,6 +57,7 @@ data class LibraryQuery(
     val hasActiveFilters: Boolean
         get() = effectiveStatus != BookStatusFilter.ALL ||
             downloadedOnly ||
+            hideNonPdf ||
             effectiveAuthor.isNotBlank() ||
             effectiveTag.isNotBlank() ||
             effectiveSeries.isNotBlank()
@@ -67,6 +69,8 @@ data class LibraryStats(
     val finished: Int = 0,
     val downloadedCount: Int = 0,
     val downloadedBytes: Long = 0,
+    val removableDownloadsCount: Int = 0,
+    val removableDownloadsBytes: Long = 0,
 )
 data class LibraryUi(
     val books: List<LibraryBook> = emptyList(),
@@ -93,44 +97,66 @@ internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: Library
         val matchesTag = tag.isBlank() || item.book.tags.any { it.equals(tag, ignoreCase = true) }
         val matchesSeries = series.isBlank() || item.book.series.equals(series, ignoreCase = true)
         val matchesDownloaded = !filter.downloadedOnly || item.download?.state == DownloadEntity.READY
+        val matchesPdf = !filter.hideNonPdf || item.book.hasPdf || item.download?.state == DownloadEntity.READY
         val matchesStatus = when (status) {
             BookStatusFilter.ALL -> true
             BookStatusFilter.FINISHED -> item.progress?.finished == true
             BookStatusFilter.READING -> item.progress?.let { it.started && !it.finished } == true
             BookStatusFilter.UNREAD -> item.progress == null || !item.progress.started
         }
-        matchesAuthor && matchesTag && matchesSeries && matchesDownloaded && matchesStatus &&
+        matchesAuthor && matchesTag && matchesSeries && matchesDownloaded && matchesPdf && matchesStatus &&
             search.matches(item.book.searchText)
     }
 
-    val comparator: Comparator<LibraryBook> = when (filter.sort) {
-        BookSort.ALPHABETICAL -> compareBy<LibraryBook> { normalizeSearch(it.book.title) }
-            .thenBy { normalizeSearch(it.book.author) }
-        BookSort.LAST_READ -> compareBy<LibraryBook> { it.progress?.lastRead ?: 0L }
-            .thenBy { normalizeSearch(it.book.title) }
-        BookSort.RECENTLY_ADDED -> compareBy<LibraryBook> { it.book.seenAt }
-            .thenBy { normalizeSearch(it.book.title) }
-        BookSort.AUTHOR -> compareBy<LibraryBook> { normalizeSearch(it.book.author).ifBlank { "\uFFFF" } }
-            .thenBy { normalizeSearch(it.book.title) }
-        BookSort.SERIES -> compareBy<LibraryBook> { normalizeSearch(it.book.series).ifBlank { "\uFFFF" } }
-            .thenBy { normalizeSearch(it.book.title) }
-        BookSort.UNREAD_FIRST -> compareBy<LibraryBook> {
-            when {
-                it.progress == null || !it.progress.started -> 0
-                !it.progress.finished -> 1
-                else -> 2
+    val dir = if (filter.ascending) 1 else -1
+    val comparator = Comparator<LibraryBook> { a, b ->
+        val primary = when (filter.sort) {
+            BookSort.ALPHABETICAL -> normalizeSearch(a.book.title).compareTo(normalizeSearch(b.book.title)) * dir
+            BookSort.LAST_READ -> (a.progress?.lastRead ?: 0L).compareTo(b.progress?.lastRead ?: 0L) * dir
+            BookSort.RECENTLY_ADDED -> {
+                val tsA = a.book.publishedAt.takeIf { it > 0L } ?: a.book.seenAt
+                val tsB = b.book.publishedAt.takeIf { it > 0L } ?: b.book.seenAt
+                tsA.compareTo(tsB) * dir
             }
-        }.thenBy { normalizeSearch(it.book.title) }
+            BookSort.AUTHOR -> {
+                val aa = normalizeSearch(a.book.author)
+                val bb = normalizeSearch(b.book.author)
+                when {
+                    aa.isBlank() && bb.isBlank() -> 0
+                    aa.isBlank() -> 1
+                    bb.isBlank() -> -1
+                    else -> aa.compareTo(bb) * dir
+                }
+            }
+            BookSort.SERIES -> {
+                val sa = normalizeSearch(a.book.series)
+                val sb = normalizeSearch(b.book.series)
+                when {
+                    sa.isBlank() && sb.isBlank() -> 0
+                    sa.isBlank() -> 1
+                    sb.isBlank() -> -1
+                    else -> sa.compareTo(sb) * dir
+                }
+            }
+            BookSort.UNREAD_FIRST -> {
+                fun rank(item: LibraryBook) = when {
+                    item.progress == null || !item.progress.started -> 0
+                    !item.progress.finished -> 1
+                    else -> 2
+                }
+                rank(a).compareTo(rank(b)) * dir
+            }
+        }
+        if (primary != 0) primary
+        else normalizeSearch(a.book.title).compareTo(normalizeSearch(b.book.title))
     }
 
-    val sorted = if (filter.ascending) filtered.sortedWith(comparator) else filtered.sortedWith(comparator.reversed())
+    val sorted = filtered.sortedWith(comparator)
     val readingList = filtered.filter { it.progress?.let { p -> p.started && !p.finished } == true }
     val readingSorted = if (filter.sort == BookSort.ALPHABETICAL && filter.ascending) {
         readingList.sortedByDescending { it.progress?.lastRead }
-    } else if (filter.ascending) {
-        readingList.sortedWith(comparator)
     } else {
-        readingList.sortedWith(comparator.reversed())
+        readingList.sortedWith(comparator)
     }
 
     return mapOf(
@@ -153,6 +179,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     val importingLocal = MutableStateFlow(false)
     val connectionBusy = MutableStateFlow(false)
     val connectionError = MutableStateFlow<String?>(null)
+    val connectionTestResult = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
     val openReader = MutableStateFlow<String?>(null)
     val shareIntent = MutableStateFlow<Intent?>(null)
@@ -179,7 +206,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         saved.getStateFlow("seriesFilter", ""),
         preferences,
     ) { author, tag, series, prefs ->
-        Triple(Triple(author, tag, series), prefs.bookSort, prefs.bookSortAscending to prefs.bookGroupBySeries)
+        Triple(Triple(author, tag, series), prefs.bookSort, Triple(prefs.bookSortAscending, prefs.bookGroupBySeries, prefs.bookHideNonPdf))
     }
     private val query = combine(baseFilters, facetFilters) { base, (facets, sort, sortMeta) ->
         base.copy(
@@ -189,6 +216,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             sort = sort,
             ascending = sortMeta.first,
             groupBySeries = sortMeta.second,
+            hideNonPdf = sortMeta.third,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryQuery())
     private val books = connection.flatMapLatest { current ->
@@ -216,12 +244,15 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         val byDestination = partitionBooksByDestination(all, filter)
         val visible = byDestination[filter.destination].orEmpty()
         val downloaded = all.filter { it.download?.state == DownloadEntity.READY }
+        val removable = downloaded.filterNot { it.book.isLocal }
         val stats = LibraryStats(
             total = all.size,
             reading = all.count { it.progress?.let { p -> p.started && !p.finished } == true },
             finished = all.count { it.progress?.finished == true },
             downloadedCount = downloaded.size,
             downloadedBytes = downloaded.sumOf { it.download?.bytes?.coerceAtLeast(0L) ?: 0L },
+            removableDownloadsCount = removable.size,
+            removableDownloadsBytes = removable.sumOf { it.download?.bytes?.coerceAtLeast(0L) ?: 0L },
         )
         LibraryUi(visible, all, filter, connected, stats, byDestination, prefs.bookGridColumns)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
@@ -313,19 +344,40 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         saved["authorFilter"] = ""
         saved["tagFilter"] = ""
         saved["seriesFilter"] = ""
+        viewModelScope.launch { app.preferences.bookHideNonPdf(false) }
     }
     fun setBookGridColumns(columns: Int) { viewModelScope.launch { app.preferences.bookGridColumns(columns) } }
     fun setBookSort(sort: BookSort, ascending: Boolean) { viewModelScope.launch { app.preferences.bookSort(sort, ascending) } }
     fun setBookGroupBySeries(value: Boolean) { viewModelScope.launch { app.preferences.bookGroupBySeries(value) } }
+    fun setBookHideNonPdf(value: Boolean) { viewModelScope.launch { app.preferences.bookHideNonPdf(value) } }
     fun editConnection(value: Boolean) {
         saved["editingConnection"] = value
         if (value) saved["addingServer"] = false
         connectionError.value = null
+        connectionTestResult.value = null
     }
     fun addServer(value: Boolean) {
         saved["addingServer"] = value
         if (value) saved["editingConnection"] = false
         connectionError.value = null
+        connectionTestResult.value = null
+    }
+    fun testConnection(routes: List<RouteDraft>, username: String, password: String) {
+        if (connectionBusy.value) return
+        viewModelScope.launch {
+            connectionBusy.value = true
+            connectionError.value = null
+            connectionTestResult.value = null
+            try {
+                connectionTestResult.value = repository.testConnection(routes, username, password)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                connectionError.value = LibraryRepository.userMessage(e)
+            } finally {
+                connectionBusy.value = false
+            }
+        }
     }
     fun connect(address: String, username: String, password: String, http: Boolean) {
         connect(listOf(RouteDraft(address, http)), username, password, existingId = connection.value?.takeIf { !addingServer.value }?.id, name = "")
@@ -424,23 +476,67 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun pdfDimming(value: Float) { viewModelScope.launch { app.preferences.pdfDimming(value) } }
     fun pdfDoublePageLandscape(value: Boolean) { viewModelScope.launch { app.preferences.pdfDoublePageLandscape(value) } }
     fun pdfDoublePageRtl(value: Boolean) { viewModelScope.launch { app.preferences.pdfDoublePageRtl(value) } }
-    fun importLocalPdf(uri: Uri) {
-        if (importingLocal.value) return
+    fun importLocalPdf(uri: Uri) = importLocalPdfs(listOf(uri), openWhenSingle = true)
+
+    fun importLocalPdfs(uris: List<Uri>, openWhenSingle: Boolean = uris.size == 1) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             importingLocal.value = true
+            var imported = 0
+            var lastBook: BookEntity? = null
+            var lastError: String? = null
             try {
-                val book = repository.importLocalPdf(uri)
-                hasLocalBooks.value = true
-                editConnection(false)
-                addServer(false)
-                app.pdfPrewarmer.prewarm(book.id)
-                openReader.value = book.id
+                for (uri in uris) {
+                    try {
+                        lastBook = repository.importLocalPdf(uri)
+                        imported++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = LibraryRepository.userMessage(e)
+                    }
+                }
+                if (imported > 0) {
+                    hasLocalBooks.value = true
+                    editConnection(false)
+                    addServer(false)
+                    if (openWhenSingle && imported == 1 && lastBook != null) {
+                        app.pdfPrewarmer.prewarm(lastBook.id)
+                        openReader.value = lastBook.id
+                    } else {
+                        message.value = if (lastError == null) {
+                            "Imported $imported ${if (imported == 1) "PDF" else "PDFs"}"
+                        } else {
+                            "Imported $imported PDFs (some failed: $lastError)"
+                        }
+                    }
+                } else if (lastError != null) {
+                    message.value = lastError
+                }
+            } finally {
+                importingLocal.value = false
+            }
+        }
+    }
+
+    fun updateLocalBookMetadata(
+        id: String,
+        title: String,
+        authorsText: String,
+        series: String,
+        tagsText: String,
+        description: String,
+    ) {
+        viewModelScope.launch {
+            try {
+                val authors = authorsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val tags = tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                repository.updateLocalBookMetadata(id, title, authors, series, tags, description)
+                message.value = "Updated book details"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 message.value = LibraryRepository.userMessage(e)
-            } finally {
-                importingLocal.value = false
             }
         }
     }

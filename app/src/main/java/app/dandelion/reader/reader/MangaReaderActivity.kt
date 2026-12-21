@@ -75,13 +75,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.*
 import app.dandelion.reader.ui.*
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -89,6 +89,7 @@ import kotlin.math.roundToInt
 class MangaReaderActivity : ComponentActivity() {
     internal val volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     @Volatile internal var volumeKeyNavEnabled: Boolean = true
+    @Volatile internal var keyboardNavEnabled: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,6 +105,18 @@ class MangaReaderActivity : ComponentActivity() {
         if (volumeKeyNavEnabled && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             volumeKeyEvents.tryEmit(keyCode)
             return true
+        }
+        if (keyboardNavEnabled) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    volumeKeyEvents.tryEmit(KeyEvent.KEYCODE_VOLUME_DOWN)
+                    return true
+                }
+                KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    volumeKeyEvents.tryEmit(KeyEvent.KEYCODE_VOLUME_UP)
+                    return true
+                }
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -134,20 +147,22 @@ private fun MangaReaderScreen(
     val scope = rememberCoroutineScope()
 
     var controls by rememberSaveable { mutableStateOf(false) }
-    var showChapters by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
+    var showChapters by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
-    var showJump by remember { mutableStateOf(false) }
+    var showJump by rememberSaveable { mutableStateOf(false) }
     var slider by remember { mutableStateOf<Float?>(null) }
+    var dimmingPreview by remember { mutableStateOf<Float?>(null) }
     val barsState = remember { MangaBarsState() }
 
-    val effectiveMode = if (
-        isLandscape && prefs.mangaDoublePageLandscape &&
+    val isLandscapeAutoDouble = isLandscape && prefs.mangaDoublePageLandscape &&
         (state.readerMode == MangaReaderMode.PAGED_RTL || state.readerMode == MangaReaderMode.PAGED_LTR)
-    ) {
-        MangaReaderMode.DOUBLE_PAGE
-    } else {
-        state.readerMode
+    val effectiveMode = if (isLandscapeAutoDouble) MangaReaderMode.DOUBLE_PAGE else state.readerMode
+    val effectiveRtl = when {
+        effectiveMode == MangaReaderMode.PAGED_RTL -> true
+        effectiveMode == MangaReaderMode.PAGED_LTR -> false
+        isLandscapeAutoDouble -> state.readerMode == MangaReaderMode.PAGED_RTL
+        else -> prefs.mangaDoublePageRtl
     }
 
     val backgroundColor = when (prefs.mangaReaderBackground) {
@@ -156,11 +171,16 @@ private fun MangaReaderScreen(
         MangaBackground.BLACK -> Color.Black
         MangaBackground.GRAY -> Color(0xFF1E2224)
     }
+    val isDarkCanvas = prefs.mangaReaderBackground != MangaBackground.INK || prefs.appTheme != AppTheme.LIGHT
+    val canvasTextColor = if (isDarkCanvas) Color(0xFFEEEFE9) else Ink.Text
+    val canvasMutedColor = if (isDarkCanvas) Color(0xFF9AA5A5) else Ink.Muted
+    val canvasLineColor = if (isDarkCanvas) Color(0xFF2C3436) else Ink.Line
 
     val nativeView = LocalView.current
     val bars = remember(activity, nativeView) { WindowCompat.getInsetsController(activity.window, nativeView) }
 
     LaunchedEffect(controls) { if (!controls) slider = null }
+    LaunchedEffect(showSettings) { if (!showSettings) dimmingPreview = null }
 
     DisposableEffect(prefs.keepAwake) {
         if (prefs.keepAwake) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -184,7 +204,12 @@ private fun MangaReaderScreen(
     }
 
     SideEffect {
-        activity.volumeKeyNavEnabled = prefs.volumeKeyNavigation
+        val modalOpen = showChapters || showSettings || showModeMenu || showJump || state.error != null
+        activity.volumeKeyNavEnabled = prefs.volumeKeyNavigation && !modalOpen
+        activity.keyboardNavEnabled = !modalOpen
+        val lightBars = if (controls) prefs.appTheme == AppTheme.LIGHT else !isDarkCanvas
+        bars.isAppearanceLightStatusBars = lightBars
+        bars.isAppearanceLightNavigationBars = lightBars
         val visible = controls || state.error != null
         if (barsState.visible != visible) {
             barsState.visible = visible
@@ -204,13 +229,21 @@ private fun MangaReaderScreen(
                 Modifier.align(Alignment.Center).safeDrawingPadding().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Unable to open chapter", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                Text("Unable to open chapter", style = MaterialTheme.typography.headlineMedium, color = canvasTextColor)
                 Spacer(Modifier.height(12.dp))
-                Text(state.error.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                Text(state.error.orEmpty(), color = canvasMutedColor, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { activity.finish() }, shape = RoundedCornerShape(14.dp)) { Text("Back") }
-                    Button(onClick = vm::retryChapter, shape = RoundedCornerShape(14.dp)) { Text("Retry") }
+                    OutlinedButton(
+                        onClick = { activity.finish() },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(.5.dp, canvasLineColor),
+                    ) { Text("Back", color = canvasTextColor) }
+                    Button(
+                        onClick = vm::retryChapter,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                    ) { Text("Retry") }
                 }
             }
 
@@ -222,7 +255,7 @@ private fun MangaReaderScreen(
                 Spacer(Modifier.height(12.dp))
                 Text(
                     state.currentChapter?.name ?: "Loading chapter…",
-                    color = Ink.Muted,
+                    color = canvasMutedColor,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -230,65 +263,95 @@ private fun MangaReaderScreen(
             }
 
             effectiveMode == MangaReaderMode.WEBTOON -> {
-                WebtoonReaderCanvas(
-                    streamGeneration = state.streamGeneration,
-                    loadedChapters = state.loadedChapters,
-                    initialFocusChapterId = state.initialFocusChapterId ?: state.currentChapter?.id.orEmpty(),
-                    initialFocusPage = state.initialFocusPage,
-                    sidePaddingDp = prefs.mangaWebtoonSidePadding,
-                    cropBorders = prefs.mangaCropBorders,
-                    bitmapCache = vm.bitmapCache,
-                    streamPrevChapter = state.streamPrevChapter,
-                    streamNextChapter = state.streamNextChapter,
-                    loadingNextChapter = state.loadingNextChapter,
-                    nextChapterError = state.nextChapterError,
-                    onPageVisible = vm::onStreamPageVisible,
-                    onChapterCompleted = vm::markChapterCompleted,
-                    onPreloadNext = vm::preloadNextChapterInStream,
-                    onRetryPage = vm::retryPage,
-                    onToggleControls = { controls = !controls },
-                    onLoadPreviousAtEnd = { vm.loadPreviousChapter(startAtEnd = true) },
-                    onTargetWidthChanged = vm::setWebtoonTargetWidthPx,
-                    jumpRequests = jumpRequests,
-                    volumeKeyEvents = activity.volumeKeyEvents,
-                )
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
+                    WebtoonReaderCanvas(
+                        streamGeneration = state.streamGeneration,
+                        loadedChapters = state.loadedChapters,
+                        initialFocusChapterId = state.initialFocusChapterId ?: state.currentChapter?.id.orEmpty(),
+                        initialFocusPage = state.initialFocusPage,
+                        sidePaddingDp = prefs.mangaWebtoonSidePadding,
+                        cropBorders = prefs.mangaCropBorders,
+                        bitmapCache = vm.bitmapCache,
+                        decodeDispatcher = vm.decodeDispatcher,
+                        canvasTextColor = canvasTextColor,
+                        canvasMutedColor = canvasMutedColor,
+                        canvasLineColor = canvasLineColor,
+                        streamPrevChapter = state.streamPrevChapter,
+                        streamNextChapter = state.streamNextChapter,
+                        loadingNextChapter = state.loadingNextChapter,
+                        nextChapterError = state.nextChapterError,
+                        onPageVisible = vm::onStreamPageVisible,
+                        onChapterCompleted = vm::markChapterCompleted,
+                        onPreloadNext = vm::preloadNextChapterInStream,
+                        onRetryPage = vm::retryPage,
+                        onToggleControls = { controls = !controls },
+                        onLoadPreviousAtEnd = { vm.loadPreviousChapter(startAtEnd = true) },
+                        onTargetWidthChanged = vm::setWebtoonTargetWidthPx,
+                        jumpRequests = jumpRequests,
+                        volumeKeyEvents = activity.volumeKeyEvents,
+                    )
+                }
             }
 
             else -> {
-                PagedReaderCanvas(
-                    streamGeneration = state.streamGeneration,
-                    mode = effectiveMode,
-                    loadedChapters = state.loadedChapters,
-                    initialFocusChapterId = state.initialFocusChapterId ?: state.currentChapter?.id.orEmpty(),
-                    initialFocusPage = state.initialFocusPage,
-                    tapZones = prefs.mangaTapZones,
-                    cropBorders = prefs.mangaCropBorders,
-                    bitmapCache = vm.bitmapCache,
-                    streamPrevChapter = state.streamPrevChapter,
-                    streamNextChapter = state.streamNextChapter,
-                    loadingNextChapter = state.loadingNextChapter,
-                    nextChapterError = state.nextChapterError,
-                    onPageChanged = vm::onStreamPageVisible,
-                    onChapterCompleted = vm::markChapterCompleted,
-                    onPreloadNext = vm::preloadNextChapterInStream,
-                    onRetryPage = vm::retryPage,
-                    onToggleControls = { controls = !controls },
-                    onLoadPreviousAtEnd = { vm.loadPreviousChapter(startAtEnd = true) },
-                    jumpRequests = jumpRequests,
-                    volumeKeyEvents = activity.volumeKeyEvents,
-                )
+                Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
+                    PagedReaderCanvas(
+                        streamGeneration = state.streamGeneration,
+                        mode = effectiveMode,
+                        isRtl = effectiveRtl,
+                        loadedChapters = state.loadedChapters,
+                        initialFocusChapterId = state.initialFocusChapterId ?: state.currentChapter?.id.orEmpty(),
+                        initialFocusPage = state.initialFocusPage,
+                        tapZones = prefs.mangaTapZones,
+                        cropBorders = prefs.mangaCropBorders,
+                        bitmapCache = vm.bitmapCache,
+                        decodeDispatcher = vm.decodeDispatcher,
+                        canvasTextColor = canvasTextColor,
+                        canvasMutedColor = canvasMutedColor,
+                        canvasLineColor = canvasLineColor,
+                        streamPrevChapter = state.streamPrevChapter,
+                        streamNextChapter = state.streamNextChapter,
+                        loadingNextChapter = state.loadingNextChapter,
+                        nextChapterError = state.nextChapterError,
+                        onPageChanged = vm::onStreamPageVisible,
+                        onChapterCompleted = vm::markChapterCompleted,
+                        onPreloadNext = vm::preloadNextChapterInStream,
+                        onRetryPage = vm::retryPage,
+                        onToggleControls = { controls = !controls },
+                        onLoadPreviousAtEnd = { vm.loadPreviousChapter(startAtEnd = true) },
+                        jumpRequests = jumpRequests,
+                        volumeKeyEvents = activity.volumeKeyEvents,
+                    )
+                }
             }
         }
 
         // Brightness dimming filter overlay (non-touch-intercepting).
-        if (prefs.mangaDimming > 0.01f) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = prefs.mangaDimming.coerceIn(0f, 0.75f))))
+        val effectiveDimming = (dimmingPreview ?: prefs.mangaDimming).coerceIn(0f, 0.75f)
+        if (effectiveDimming > 0.01f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = effectiveDimming)))
         }
 
-        // Subtle always-on mini-HUD (when enabled in Global Settings and full controls are hidden)
-        if (prefs.readerMiniHud && !controls && state.currentChapter != null && state.pages.isNotEmpty()) {
+        // Subtle always-on mini-HUD (kept mounted so BroadcastReceiver isn't churned on every tap).
+        if (prefs.readerMiniHud) {
+            val totalPages = state.pages.size
+            val progressLabel = if (effectiveMode == MangaReaderMode.DOUBLE_PAGE && totalPages > 1) {
+                val activeBlock = state.loadedChapters.firstOrNull { it.chapter.id == state.currentChapter?.id }
+                val spread = activeBlock?.let { blk ->
+                    MangaImageTiling.pairDoublePages(blk.pages.map { it.widthPx to it.heightPx })
+                        .firstOrNull { state.currentPage in it.pageIndices }
+                }
+                if (spread != null && spread.pageIndices.size == 2) {
+                    "${spread.pageIndices.first() + 1}–${spread.pageIndices.last() + 1}/$totalPages"
+                } else {
+                    "${state.currentPage + 1}/$totalPages"
+                }
+            } else {
+                "${state.currentPage + 1}/${totalPages.coerceAtLeast(1)}"
+            }
             ReaderMiniHud(
-                progressText = "${state.currentPage + 1}/${state.pages.size}",
+                progressText = progressLabel,
+                visible = !controls && state.currentChapter != null && totalPages > 0,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -440,19 +503,31 @@ private fun MangaReaderScreen(
                                 containerColor = Ink.Raised,
                             ) {
                                 MangaReaderMode.entries.forEach { choice ->
-                                    val isSelected = choice == state.readerMode
+                                    val isSelected = choice == effectiveMode
                                     DropdownMenuItem(
                                         text = {
-                                            Text(
-                                                choice.label,
-                                                color = if (isSelected) Ink.Accent else Ink.Text,
-                                            )
+                                            Column {
+                                                Text(
+                                                    choice.label,
+                                                    color = if (isSelected) Ink.Accent else Ink.Text,
+                                                )
+                                                if (isLandscapeAutoDouble && choice == MangaReaderMode.DOUBLE_PAGE) {
+                                                    Text(
+                                                        "Auto in landscape",
+                                                        color = Ink.Muted,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                }
+                                            }
                                         },
                                         trailingIcon = if (isSelected) {
                                             { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) }
                                         } else null,
                                         onClick = {
                                             showModeMenu = false
+                                            if (isLandscapeAutoDouble && (choice == MangaReaderMode.PAGED_RTL || choice == MangaReaderMode.PAGED_LTR)) {
+                                                vm.setDoublePageLandscape(false)
+                                            }
                                             vm.setReaderMode(choice)
                                         },
                                     )
@@ -475,7 +550,8 @@ private fun MangaReaderScreen(
                         }
                     }
 
-                    val isRtlScrubber = effectiveMode == MangaReaderMode.PAGED_RTL || effectiveMode == MangaReaderMode.DOUBLE_PAGE
+                    val isRtlScrubber = effectiveMode == MangaReaderMode.PAGED_RTL ||
+                        (effectiveMode == MangaReaderMode.DOUBLE_PAGE && effectiveRtl)
                     val scrubberDirection = if (isRtlScrubber) LayoutDirection.Rtl else LocalLayoutDirection.current
                     CompositionLocalProvider(LocalLayoutDirection provides scrubberDirection) {
                         Slider(
@@ -521,19 +597,33 @@ private fun MangaReaderScreen(
 
     if (showSettings) {
         MangaReaderSettingsSheet(
-            mode = state.readerMode,
+            mode = effectiveMode,
+            isLandscapeAutoDouble = isLandscapeAutoDouble,
             prefs = prefs,
-            onMode = vm::setReaderMode,
+            onMode = { choice ->
+                if (isLandscapeAutoDouble && (choice == MangaReaderMode.PAGED_RTL || choice == MangaReaderMode.PAGED_LTR)) {
+                    vm.setDoublePageLandscape(false)
+                }
+                vm.setReaderMode(choice)
+            },
             onBackground = vm::setBackground,
             onTapZones = vm::setTapZones,
             onSidePadding = vm::setWebtoonSidePadding,
             onCropBorders = vm::setCropBorders,
-            onDimming = vm::setDimming,
+            onDimmingPreview = { dimmingPreview = it },
+            onDimmingCommit = {
+                dimmingPreview = null
+                vm.setDimming(it)
+            },
             onKeepAwake = vm::setKeepAwake,
             onPreload = vm::setPreloadPages,
             onDoublePageLandscape = vm::setDoublePageLandscape,
+            onDoublePageRtl = vm::setDoublePageRtl,
             onIncognito = vm::setIncognito,
-            dismiss = { showSettings = false },
+            dismiss = {
+                dimmingPreview = null
+                showSettings = false
+            },
         )
     }
 
@@ -579,6 +669,10 @@ private fun WebtoonReaderCanvas(
     sidePaddingDp: Int,
     cropBorders: Boolean,
     bitmapCache: MangaBitmapCache,
+    decodeDispatcher: CoroutineDispatcher,
+    canvasTextColor: Color,
+    canvasMutedColor: Color,
+    canvasLineColor: Color,
     streamPrevChapter: MangaChapterEntity?,
     streamNextChapter: MangaChapterEntity?,
     loadingNextChapter: Boolean,
@@ -633,13 +727,14 @@ private fun WebtoonReaderCanvas(
         if (found >= 0) found else 1.coerceAtMost(rowItems.lastIndex.coerceAtLeast(0))
     }
 
-    val listState: LazyListState = remember(streamGeneration) {
+    val listState: LazyListState = rememberSaveable(streamGeneration, saver = LazyListState.Saver) {
         LazyListState(firstVisibleItemIndex = initialRowIndex)
     }
 
     // Mid-scroll pinch-to-zoom, 2D zoomed panning with inertial horizontal momentum, and strict tap/double-tap disambiguation.
     var zoom by remember(streamGeneration) { mutableFloatStateOf(1f) }
     var panX by remember(streamGeneration) { mutableFloatStateOf(0f) }
+    val latestSidePaddingPx by rememberUpdatedState(with(density) { sidePaddingDp.dp.toPx() })
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
     val gestureHolder = remember(streamGeneration) { MangaGestureJobHolder() }
     val decaySpec = remember {
@@ -684,6 +779,17 @@ private fun WebtoonReaderCanvas(
     }
     val loadedChapterOrder = remember(loadedChapters) { loadedChapters.map { it.chapter.id } }
 
+    val latestRowItems by rememberUpdatedState(rowItems)
+    val latestRowMeta by rememberUpdatedState(rowMeta)
+    val latestLoadedChapterOrder by rememberUpdatedState(loadedChapterOrder)
+    val latestStreamNextChapter by rememberUpdatedState(streamNextChapter)
+    val latestLoadingNextChapter by rememberUpdatedState(loadingNextChapter)
+    val latestNextChapterError by rememberUpdatedState(nextChapterError)
+    val latestOnPageVisible by rememberUpdatedState(onPageVisible)
+    val latestOnChapterCompleted by rememberUpdatedState(onChapterCompleted)
+    val latestOnPreloadNext by rememberUpdatedState(onPreloadNext)
+    val latestScreenHeightPx by rememberUpdatedState(screenHeightPx)
+
     var hasUserScrolled by remember(streamGeneration) { mutableStateOf(false) }
     LaunchedEffect(listState, streamGeneration) {
         snapshotFlow {
@@ -697,45 +803,45 @@ private fun WebtoonReaderCanvas(
 
     val bottomTolerancePx = remember(density) { with(density) { 12.dp.roundToPx() } }
 
-    LaunchedEffect(listState, rowMeta, loadedChapterOrder, streamNextChapter, loadingNextChapter, nextChapterError) {
+    LaunchedEffect(listState, streamGeneration) {
         snapshotFlow {
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo.map { VisibleWebtoonRow(it.index, it.offset, it.size) }
             evaluateWebtoonViewport(
-                rows = rowMeta,
-                loadedChapterOrder = loadedChapterOrder,
+                rows = latestRowMeta,
+                loadedChapterOrder = latestLoadedChapterOrder,
                 visibleRows = visible,
                 firstVisibleIndex = listState.firstVisibleItemIndex,
                 viewportStartOffset = info.viewportStartOffset,
                 viewportEndOffset = info.viewportEndOffset,
                 canScrollForward = listState.canScrollForward,
                 hasUserScrolled = hasUserScrolled,
-                hasMoreStreamChapters = streamNextChapter != null,
-                loadingNextChapter = loadingNextChapter,
-                hasNextChapterError = nextChapterError != null,
+                hasMoreStreamChapters = latestStreamNextChapter != null,
+                loadingNextChapter = latestLoadingNextChapter,
+                hasNextChapterError = latestNextChapterError != null,
                 bottomTolerancePx = bottomTolerancePx,
             )
         }
             .distinctUntilChanged()
             .collect { progress ->
                 if (progress != null) {
-                    onPageVisible(
+                    latestOnPageVisible(
                         progress.activeChapterId,
                         progress.activePageIndex,
                         progress.visiblePageRangeEnd,
                         progress.activeChapterId in progress.completedChapterIds,
                     )
-                    progress.completedChapterIds.forEach(onChapterCompleted)
+                    progress.completedChapterIds.forEach(latestOnChapterCompleted)
                     if (progress.shouldPreloadNext) {
-                        onPreloadNext()
+                        latestOnPreloadNext()
                     }
                 }
             }
     }
 
-    LaunchedEffect(jumpRequests, rowItems) {
+    LaunchedEffect(jumpRequests, listState) {
         jumpRequests.collect { (targetChapterId, targetPage) ->
-            val rowIdx = rowItems.indexOfFirst {
+            val rowIdx = latestRowItems.indexOfFirst {
                 when (it) {
                     is WebtoonRowItem.Slice -> it.chapterId == targetChapterId && it.page.index == targetPage
                     is WebtoonRowItem.Placeholder -> it.chapterId == targetChapterId && it.page.index == targetPage
@@ -746,9 +852,9 @@ private fun WebtoonReaderCanvas(
         }
     }
 
-    LaunchedEffect(volumeKeyEvents, listState, screenHeightPx) {
+    LaunchedEffect(volumeKeyEvents, listState) {
         volumeKeyEvents.collect { code ->
-            val stepPx = screenHeightPx * 0.72f
+            val stepPx = latestScreenHeightPx * 0.72f
             val delta = if (code == KeyEvent.KEYCODE_VOLUME_DOWN) stepPx else -stepPx
             scope.launch { listState.animateScrollBy(delta) }
         }
@@ -787,6 +893,7 @@ private fun WebtoonReaderCanvas(
                     var lastUpTime = downInitial.uptimeMillis
                     var prevPinchSpan = 0f
                     var prevPinchCentroidX = 0f
+                    var prevPinchCentroidY = 0f
 
                     while (true) {
                         val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
@@ -805,10 +912,12 @@ private fun WebtoonReaderCanvas(
                                 (p0.position.y - p1.position.y).toDouble(),
                             ).toFloat()
                             val currCentroidX = (p0.position.x + p1.position.x) / 2f
+                            val currCentroidY = (p0.position.y + p1.position.y) / 2f
                             if (prevPinchSpan > 1f && currSpan > 1f) {
                                 val oldZoom = zoom
                                 val nextZoom = (oldZoom * (currSpan / prevPinchSpan)).coerceIn(1f, 3.5f)
-                                val maxPanX = ZoomPanMath.maxPan(size.width.toFloat(), size.width.toFloat(), nextZoom)
+                                val contentW = (size.width.toFloat() - latestSidePaddingPx * 2f).coerceAtLeast(1f)
+                                val maxPanX = ZoomPanMath.maxPan(contentW, size.width.toFloat(), nextZoom)
                                 zoom = nextZoom
                                 panX = if (nextZoom <= 1.01f) {
                                     0f
@@ -822,9 +931,18 @@ private fun WebtoonReaderCanvas(
                                         viewportCenter = size.width / 2f,
                                     ).coerceIn(-maxPanX, maxPanX)
                                 }
+                                // Keep pinch centroid anchored vertically in LazyColumn.
+                                val viewportCenterY = size.height / 2f
+                                val zoomScrollDelta = (currCentroidY - viewportCenterY) * (nextZoom / oldZoom - 1f) / nextZoom
+                                val panScrollDelta = (prevPinchCentroidY - currCentroidY) / nextZoom
+                                val verticalScroll = zoomScrollDelta + panScrollDelta
+                                if (abs(verticalScroll) > 0.25f) {
+                                    listState.dispatchRawDelta(verticalScroll)
+                                }
                             }
                             prevPinchSpan = currSpan
                             prevPinchCentroidX = currCentroidX
+                            prevPinchCentroidY = currCentroidY
                             // Consume in Initial so LazyColumn never scrolls during a 2-finger pinch.
                             initialEvent.changes.forEach { it.consume() }
                         } else {
@@ -870,7 +988,8 @@ private fun WebtoonReaderCanvas(
                                     horizontalPanUnlocked = true
                                 }
                                 if (horizontalPanUnlocked && dx != 0f) {
-                                    val maxPanX = ZoomPanMath.maxPan(size.width.toFloat(), size.width.toFloat(), zoom)
+                                    val contentW = (size.width.toFloat() - latestSidePaddingPx * 2f).coerceAtLeast(1f)
+                                    val maxPanX = ZoomPanMath.maxPan(contentW, size.width.toFloat(), zoom)
                                     panX = (panX + dx).coerceIn(-maxPanX, maxPanX)
                                     didHorizontalPan = true
                                 }
@@ -889,7 +1008,8 @@ private fun WebtoonReaderCanvas(
                         val rawVel = velocityTracker.calculateVelocity()
                         val rawFlingVx = ZoomPanMath.computeAxisFlingVelocity(rawVel.x)
                         val w = size.width.toFloat()
-                        val initialMaxPanX = ZoomPanMath.maxPan(w, w, zoom)
+                        val contentW = (w - latestSidePaddingPx * 2f).coerceAtLeast(1f)
+                        val initialMaxPanX = ZoomPanMath.maxPan(contentW, w, zoom)
                         val flingVx = if ((panX <= -initialMaxPanX + 0.5f && rawFlingVx < 0f) || (panX >= initialMaxPanX - 0.5f && rawFlingVx > 0f)) {
                             0f
                         } else {
@@ -901,7 +1021,7 @@ private fun WebtoonReaderCanvas(
                             gestureHolder.flingJob = scope.launch {
                                 try {
                                     AnimationState(initialValue = panX, initialVelocity = flingVx).animateDecay(decaySpec) {
-                                        val maxPanX = ZoomPanMath.maxPan(w, w, zoom)
+                                        val maxPanX = ZoomPanMath.maxPan(contentW, w, zoom)
                                         val clamped = value.coerceIn(-maxPanX, maxPanX)
                                         panX = clamped
                                         gestureHolder.flingVx = velocity
@@ -921,6 +1041,7 @@ private fun WebtoonReaderCanvas(
                                 val animateZoom = ValueAnimator.areAnimatorsEnabled()
                                 val w = size.width.toFloat()
                                 val h = size.height.toFloat()
+                                val contentW = (w - latestSidePaddingPx * 2f).coerceAtLeast(1f)
                                 if (zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) {
                                     val startZoom = zoom
                                     val startPanX = panX
@@ -936,7 +1057,7 @@ private fun WebtoonReaderCanvas(
                                     }
                                 } else {
                                     val targetZoom = 2.25f
-                                    val maxPanX = ZoomPanMath.maxPan(w, w, targetZoom)
+                                    val maxPanX = ZoomPanMath.maxPan(contentW, w, targetZoom)
                                     val targetPanX = ZoomPanMath.doubleTapTranslation(lastUpPos.x, w / 2f, targetZoom, maxPanX)
                                     val verticalDelta = (lastUpPos.y - h / 2f) * (targetZoom - 1f) / targetZoom
                                     val startZoom = zoom
@@ -970,6 +1091,11 @@ private fun WebtoonReaderCanvas(
                 }
             },
     ) {
+        val zoomVerticalPadDp = with(density) {
+            if (zoom > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) {
+                (((zoom - 1f) * screenHeightPx) / (2f * zoom)).toDp()
+            } else 0.dp
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -980,7 +1106,10 @@ private fun WebtoonReaderCanvas(
                     translationX = panX
                 },
             verticalArrangement = Arrangement.spacedBy(0.dp),
-            contentPadding = PaddingValues(horizontal = sidePaddingDp.dp),
+            contentPadding = PaddingValues(
+                horizontal = sidePaddingDp.dp,
+                vertical = zoomVerticalPadDp,
+            ),
         ) {
             items(
                 items = rowItems,
@@ -1012,6 +1141,9 @@ private fun WebtoonReaderCanvas(
                                 label = title,
                                 subtitle = subtitle,
                                 muted = false,
+                                textColor = canvasTextColor,
+                                mutedColor = canvasMutedColor,
+                                lineColor = canvasLineColor,
                                 onClick = onLoadPreviousAtEnd,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                             )
@@ -1019,6 +1151,9 @@ private fun WebtoonReaderCanvas(
                             MinimalChapterBoundary(
                                 label = "No previous chapter",
                                 muted = true,
+                                textColor = canvasTextColor,
+                                mutedColor = canvasMutedColor,
+                                lineColor = canvasLineColor,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
                             )
                         }
@@ -1029,6 +1164,9 @@ private fun WebtoonReaderCanvas(
                             label = title,
                             subtitle = subtitle,
                             muted = false,
+                            textColor = canvasTextColor,
+                            mutedColor = canvasMutedColor,
+                            lineColor = canvasLineColor,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 44.dp),
                         )
                     }
@@ -1040,11 +1178,15 @@ private fun WebtoonReaderCanvas(
                             targetWidthPx = effectiveTargetWidthPx,
                             cropBorders = cropBorders,
                             bitmapCache = bitmapCache,
+                            decodeDispatcher = decodeDispatcher,
+                            mutedColor = canvasMutedColor,
+                            onRetry = { onRetryPage(row.chapterId, row.page.index) },
                         )
                     }
                     is WebtoonRowItem.Placeholder -> {
                         MangaPagePlaceholder(
                             page = row.page,
+                            mutedColor = canvasMutedColor,
                             modifier = Modifier.fillMaxWidth().height(380.dp),
                             onRetry = { onRetryPage(row.chapterId, row.page.index) },
                         )
@@ -1057,6 +1199,9 @@ private fun WebtoonReaderCanvas(
                                 label = title,
                                 subtitle = subtitle,
                                 muted = false,
+                                textColor = canvasTextColor,
+                                mutedColor = canvasMutedColor,
+                                lineColor = canvasLineColor,
                                 loading = row.loading,
                                 error = row.error,
                                 onRetry = onPreloadNext,
@@ -1067,6 +1212,9 @@ private fun WebtoonReaderCanvas(
                             MinimalChapterBoundary(
                                 label = "No next chapter",
                                 muted = true,
+                                textColor = canvasTextColor,
+                                mutedColor = canvasMutedColor,
+                                lineColor = canvasLineColor,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
                             )
                         }
@@ -1097,18 +1245,25 @@ private fun WebtoonSliceTile(
     targetWidthPx: Int,
     cropBorders: Boolean,
     bitmapCache: MangaBitmapCache,
+    decodeDispatcher: CoroutineDispatcher,
+    mutedColor: Color,
+    onRetry: () -> Unit,
 ) {
     val file = page.file ?: return
     val cacheKey = MangaBitmapCache.sliceKey(chapterId, slice.key, targetWidthPx, cropBorders)
     var bitmap by remember(cacheKey) { mutableStateOf(bitmapCache.get(cacheKey)) }
+    var decodeFailed by remember(cacheKey) { mutableStateOf(false) }
 
     LaunchedEffect(cacheKey, file.path) {
         if (bitmap == null) {
-            val decoded = bitmapCache.getOrDecode(cacheKey, Dispatchers.IO) {
+            decodeFailed = false
+            val decoded = bitmapCache.getOrDecode(cacheKey, decodeDispatcher) {
                 MangaImageTiling.decodeSliceBitmap(file, slice, targetWidthPx, cropBorders)
             }
             if (decoded != null) {
                 bitmap = decoded
+            } else {
+                decodeFailed = true
             }
         }
     }
@@ -1123,15 +1278,21 @@ private fun WebtoonSliceTile(
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
-        if (bmp != null && !bmp.isRecycled) {
-            Image(
+        when {
+            bmp != null && !bmp.isRecycled -> Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "Page ${page.index + 1}",
                 contentScale = ContentScale.FillWidth,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
-            CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent.copy(alpha = .5f), strokeWidth = 1.6.dp)
+            decodeFailed -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                Text("Page ${page.index + 1} could not be decoded", color = mutedColor, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
+                    Text("Retry", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            else -> CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent.copy(alpha = .5f), strokeWidth = 1.6.dp)
         }
     }
 }
@@ -1155,12 +1316,17 @@ private sealed interface PagedSlot {
 private fun PagedReaderCanvas(
     streamGeneration: Int,
     mode: MangaReaderMode,
+    isRtl: Boolean,
     loadedChapters: List<LoadedChapterBlock>,
     initialFocusChapterId: String,
     initialFocusPage: Int,
     tapZones: Boolean,
     cropBorders: Boolean,
     bitmapCache: MangaBitmapCache,
+    decodeDispatcher: CoroutineDispatcher,
+    canvasTextColor: Color,
+    canvasMutedColor: Color,
+    canvasLineColor: Color,
     streamPrevChapter: MangaChapterEntity?,
     streamNextChapter: MangaChapterEntity?,
     loadingNextChapter: Boolean,
@@ -1174,7 +1340,6 @@ private fun PagedReaderCanvas(
     jumpRequests: MutableSharedFlow<Pair<String, Int>>,
     volumeKeyEvents: MutableSharedFlow<Int>,
 ) {
-    val isRtl = mode == MangaReaderMode.PAGED_RTL || mode == MangaReaderMode.DOUBLE_PAGE
     val slots = remember(mode, loadedChapters, streamPrevChapter, streamNextChapter, loadingNextChapter, nextChapterError) {
         buildList {
             add(PagedSlot.StartBoundary(streamPrevChapter))
@@ -1195,6 +1360,15 @@ private fun PagedReaderCanvas(
         }
     }
 
+    val latestSlots by rememberUpdatedState(slots)
+    val latestLoadedChapters by rememberUpdatedState(loadedChapters)
+    val latestStreamPrevChapter by rememberUpdatedState(streamPrevChapter)
+    val latestStreamNextChapter by rememberUpdatedState(streamNextChapter)
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+    val latestOnChapterCompleted by rememberUpdatedState(onChapterCompleted)
+    val latestOnPreloadNext by rememberUpdatedState(onPreloadNext)
+    val latestOnLoadPreviousAtEnd by rememberUpdatedState(onLoadPreviousAtEnd)
+
     key(streamGeneration, mode) {
         val initialSlot = remember {
             val found = slots.indexOfFirst { slot ->
@@ -1202,44 +1376,44 @@ private fun PagedReaderCanvas(
             }
             if (found >= 0) found else 1.coerceAtMost(slots.lastIndex.coerceAtLeast(0))
         }
-        val pagerState: PagerState = rememberPagerState(initialPage = initialSlot) { slots.size }
+        val pagerState: PagerState = rememberPagerState(initialPage = initialSlot) { latestSlots.size }
         val scope = rememberCoroutineScope()
 
         val navigateForward: () -> Unit = {
-            if (pagerState.currentPage < slots.lastIndex) {
+            if (pagerState.currentPage < latestSlots.lastIndex) {
                 scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-            } else if (streamNextChapter != null) {
-                onPreloadNext()
+            } else if (latestStreamNextChapter != null) {
+                latestOnPreloadNext()
             }
         }
         val navigateBackward: () -> Unit = {
             if (pagerState.currentPage > 0) {
                 scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-            } else if (streamPrevChapter != null) {
-                onLoadPreviousAtEnd()
+            } else if (latestStreamPrevChapter != null) {
+                latestOnLoadPreviousAtEnd()
             }
         }
 
-        LaunchedEffect(pagerState, slots, loadedChapters) {
+        LaunchedEffect(pagerState) {
             snapshotFlow { pagerState.currentPage }
                 .distinctUntilChanged()
                 .collect { slotIdx ->
-                    when (val slot = slots.getOrNull(slotIdx)) {
+                    when (val slot = latestSlots.getOrNull(slotIdx)) {
                         is PagedSlot.Spread -> {
                             val maxPage = slot.spread.pageIndices.lastOrNull() ?: slot.spread.primaryPage
                             val reachedEnd = slot.pages.isNotEmpty() && maxPage >= slot.pages.lastIndex
-                            onPageChanged(slot.chapterId, slot.spread.primaryPage, maxPage, reachedEnd)
+                            latestOnPageChanged(slot.chapterId, slot.spread.primaryPage, maxPage, reachedEnd)
                         }
                         is PagedSlot.ChapterDivider -> {
-                            val nextIdx = loadedChapters.indexOfFirst { it.chapter.id == slot.nextChapter.id }
+                            val nextIdx = latestLoadedChapters.indexOfFirst { it.chapter.id == slot.nextChapter.id }
                             if (nextIdx > 0) {
-                                onChapterCompleted(loadedChapters[nextIdx - 1].chapter.id)
+                                latestOnChapterCompleted(latestLoadedChapters[nextIdx - 1].chapter.id)
                             }
                         }
                         is PagedSlot.EndBoundary -> {
-                            loadedChapters.lastOrNull()?.chapter?.id?.let(onChapterCompleted)
+                            latestLoadedChapters.lastOrNull()?.chapter?.id?.let(latestOnChapterCompleted)
                             if (slot.nextChapter != null && !slot.loading && slot.error == null) {
-                                onPreloadNext()
+                                latestOnPreloadNext()
                             }
                         }
                         else -> Unit
@@ -1247,9 +1421,9 @@ private fun PagedReaderCanvas(
                 }
         }
 
-        LaunchedEffect(jumpRequests, slots) {
+        LaunchedEffect(jumpRequests, pagerState) {
             jumpRequests.collect { (targetChapterId, targetPage) ->
-                val slotIdx = slots.indexOfFirst {
+                val slotIdx = latestSlots.indexOfFirst {
                     it is PagedSlot.Spread && it.chapterId == targetChapterId && targetPage in it.spread.pageIndices
                 }
                 if (slotIdx >= 0 && slotIdx != pagerState.currentPage) {
@@ -1258,7 +1432,7 @@ private fun PagedReaderCanvas(
             }
         }
 
-        LaunchedEffect(volumeKeyEvents, pagerState, slots) {
+        LaunchedEffect(volumeKeyEvents, pagerState) {
             volumeKeyEvents.collect { code ->
                 if (code == KeyEvent.KEYCODE_VOLUME_DOWN) navigateForward() else navigateBackward()
             }
@@ -1300,6 +1474,8 @@ private fun PagedReaderCanvas(
                         tapZones = tapZones,
                         cropBorders = cropBorders,
                         bitmapCache = bitmapCache,
+                        decodeDispatcher = decodeDispatcher,
+                        mutedColor = canvasMutedColor,
                         shouldResetZoom = isSettledElsewhere,
                         onZoomChanged = { zoomed ->
                             if (isCurrentSlot) {
@@ -1321,11 +1497,16 @@ private fun PagedReaderCanvas(
                         label = title,
                         subtitle = subtitle,
                         muted = prev == null,
+                        textColor = canvasTextColor,
+                        mutedColor = canvasMutedColor,
+                        lineColor = canvasLineColor,
+                        actionLabel = if (prev != null) "Open previous chapter" else null,
+                        onAction = if (prev != null) onLoadPreviousAtEnd else null,
                         tapZones = tapZones,
                         isRtl = isRtl,
                         onTapLeft = { if (isRtl) navigateForward() else if (prev != null) onLoadPreviousAtEnd() else navigateBackward() },
                         onTapRight = { if (isRtl) { if (prev != null) onLoadPreviousAtEnd() else navigateBackward() } else navigateForward() },
-                        onTapCenter = if (prev != null) onLoadPreviousAtEnd else onToggleControls,
+                        onTapCenter = onToggleControls,
                     )
                 }
                 is PagedSlot.ChapterDivider -> {
@@ -1334,6 +1515,9 @@ private fun PagedReaderCanvas(
                         label = title,
                         subtitle = subtitle,
                         muted = false,
+                        textColor = canvasTextColor,
+                        mutedColor = canvasMutedColor,
+                        lineColor = canvasLineColor,
                         tapZones = tapZones,
                         isRtl = isRtl,
                         onTapLeft = { if (isRtl) navigateForward() else navigateBackward() },
@@ -1348,6 +1532,9 @@ private fun PagedReaderCanvas(
                         label = title,
                         subtitle = subtitle,
                         muted = next == null,
+                        textColor = canvasTextColor,
+                        mutedColor = canvasMutedColor,
+                        lineColor = canvasLineColor,
                         loading = slot.loading,
                         error = slot.error,
                         onRetry = if (next != null) onPreloadNext else null,
@@ -1368,9 +1555,14 @@ private fun PagedBoundarySlot(
     label: String,
     subtitle: String? = null,
     muted: Boolean,
+    textColor: Color = Ink.Text,
+    mutedColor: Color = Ink.Muted,
+    lineColor: Color = Ink.Line,
     loading: Boolean = false,
     error: String? = null,
     onRetry: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
     tapZones: Boolean,
     isRtl: Boolean,
     onTapLeft: () -> Unit,
@@ -1402,9 +1594,14 @@ private fun PagedBoundarySlot(
             label = label,
             subtitle = subtitle,
             muted = muted,
+            textColor = textColor,
+            mutedColor = mutedColor,
+            lineColor = lineColor,
             loading = loading,
             error = error,
             onRetry = onRetry,
+            actionLabel = actionLabel,
+            onAction = onAction,
         )
     }
 }
@@ -1453,6 +1650,8 @@ private fun ZoomableSpreadPage(
     tapZones: Boolean,
     cropBorders: Boolean,
     bitmapCache: MangaBitmapCache,
+    decodeDispatcher: CoroutineDispatcher,
+    mutedColor: Color,
     shouldResetZoom: Boolean,
     onZoomChanged: (Boolean) -> Unit,
     onRetryPage: (Int) -> Unit,
@@ -1709,20 +1908,28 @@ private fun ZoomableSpreadPage(
                                 val focusX = lastUpPos.x
                                 val focusY = lastUpPos.y
                                 val startScale = scale
+                                val startOffsetX = offsetX
+                                val startOffsetY = offsetY
                                 val animateZoom = ValueAnimator.areAnimatorsEnabled()
                                 gestureHolder.zoomAnimJob = scope.launch {
                                     if (animateZoom) {
-                                        animate(
-                                            initialValue = startScale,
-                                            targetValue = targetScale,
-                                            animationSpec = tween(210, easing = FastOutSlowInEasing),
-                                        ) { nextScale, _ ->
-                                            val prevScale = scale
-                                            scale = nextScale
-                                            if (nextScale <= 1.001f) {
-                                                offsetX = 0f
-                                                offsetY = 0f
-                                            } else {
+                                        if (targetScale <= 1.001f) {
+                                            animate(0f, 1f, animationSpec = tween(210, easing = FastOutSlowInEasing)) { t, _ ->
+                                                scale = startScale + (1f - startScale) * t
+                                                offsetX = startOffsetX * (1f - t)
+                                                offsetY = startOffsetY * (1f - t)
+                                            }
+                                            scale = 1f
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        } else {
+                                            animate(
+                                                initialValue = startScale,
+                                                targetValue = targetScale,
+                                                animationSpec = tween(210, easing = FastOutSlowInEasing),
+                                            ) { nextScale, _ ->
+                                                val prevScale = scale
+                                                scale = nextScale
                                                 val (cw, ch) = ZoomPanMath.fittedContentSize(w, h, latestPageDimensions)
                                                 val maxX = ZoomPanMath.maxPan(cw, w, nextScale)
                                                 val maxY = ZoomPanMath.maxPan(ch, h, nextScale)
@@ -1763,18 +1970,19 @@ private fun ZoomableSpreadPage(
                                 gestureHolder.cancelPendingTap()
                                 val tapX = lastUpPos.x
                                 val viewportW = size.width.coerceAtLeast(1)
-                                gestureHolder.pendingTapJob = scope.launch {
-                                    delay(ReaderGestureConfig.DOUBLE_TAP_TIMEOUT_MS)
+                                val fracX = tapX / viewportW.toFloat()
+                                val inTurnZone = latestTapZones &&
+                                    scale <= ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD &&
+                                    (fracX < 0.28f || fracX > 0.72f)
+                                if (inTurnZone) {
+                                    // Instant page turning in left/right tap zones without 260ms delay or double-tap zoom conflict.
                                     tapClassifier.clearTapHistory()
-                                    if (!latestTapZones || scale > ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD) {
+                                    if (fracX < 0.28f) latestOnTapLeft() else latestOnTapRight()
+                                } else {
+                                    gestureHolder.pendingTapJob = scope.launch {
+                                        delay(ReaderGestureConfig.DOUBLE_TAP_TIMEOUT_MS)
+                                        tapClassifier.clearTapHistory()
                                         latestOnTapCenter()
-                                    } else {
-                                        val fracX = tapX / viewportW.toFloat()
-                                        when {
-                                            fracX < 0.28f -> latestOnTapLeft()
-                                            fracX > 0.72f -> latestOnTapRight()
-                                            else -> latestOnTapCenter()
-                                        }
                                     }
                                 }
                             }
@@ -1806,10 +2014,14 @@ private fun ZoomableSpreadPage(
                             page = page,
                             cropBorders = cropBorders,
                             bitmapCache = bitmapCache,
+                            decodeDispatcher = decodeDispatcher,
+                            mutedColor = mutedColor,
+                            onRetry = { onRetryPage(page.index) },
                         )
                     } else {
                         MangaPagePlaceholder(
                             page = page,
+                            mutedColor = mutedColor,
                             modifier = Modifier.fillMaxSize(),
                             onRetry = { onRetryPage(page.index) },
                         )
@@ -1826,14 +2038,19 @@ private fun DecodedPageImage(
     page: MangaPageEntry,
     cropBorders: Boolean,
     bitmapCache: MangaBitmapCache,
+    decodeDispatcher: CoroutineDispatcher,
+    mutedColor: Color,
+    onRetry: () -> Unit,
 ) {
     val file = page.file ?: return
     val cacheKey = MangaBitmapCache.pageKey(chapterId, page.index, cropBorders)
     var bitmap by remember(cacheKey) { mutableStateOf(bitmapCache.get(cacheKey)) }
+    var decodeFailed by remember(cacheKey) { mutableStateOf(false) }
 
     LaunchedEffect(cacheKey, file.path) {
         if (bitmap == null) {
-            val decoded = bitmapCache.getOrDecode(cacheKey, Dispatchers.IO) {
+            decodeFailed = false
+            val decoded = bitmapCache.getOrDecode(cacheKey, decodeDispatcher) {
                 MangaImageTiling.decodePageBitmap(
                     file = file,
                     maxSidePx = 2400,
@@ -1844,33 +2061,42 @@ private fun DecodedPageImage(
             }
             if (decoded != null) {
                 bitmap = decoded
+            } else {
+                decodeFailed = true
             }
         }
     }
 
     val bmp = bitmap
-    if (bmp != null && !bmp.isRecycled) {
-        Image(
+    when {
+        bmp != null && !bmp.isRecycled -> Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = "Page ${page.index + 1}",
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
-    } else {
-        CircularProgressIndicator(Modifier.size(24.dp), color = Ink.Accent, strokeWidth = 2.dp)
+        decodeFailed -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+            Text("Page ${page.index + 1} could not be decoded", color = mutedColor, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
+                Text("Retry", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        else -> CircularProgressIndicator(Modifier.size(24.dp), color = Ink.Accent, strokeWidth = 2.dp)
     }
 }
 
 @Composable
 private fun MangaPagePlaceholder(
     page: MangaPageEntry,
+    mutedColor: Color = Ink.Muted,
     modifier: Modifier = Modifier,
     onRetry: () -> Unit,
 ) {
     Box(modifier, contentAlignment = Alignment.Center) {
         if (page.error != null) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                Text("Page ${page.index + 1} failed to load", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text("Page ${page.index + 1} failed to load", color = mutedColor, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
                     Text("Retry", style = MaterialTheme.typography.labelMedium)
@@ -1880,7 +2106,7 @@ private fun MangaPagePlaceholder(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(Modifier.size(22.dp), color = Ink.Accent.copy(alpha = .75f), strokeWidth = 1.8.dp)
                 Spacer(Modifier.height(8.dp))
-                Text("${page.index + 1}", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                Text("${page.index + 1}", color = mutedColor, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -1903,9 +2129,14 @@ private fun MinimalChapterBoundary(
     label: String,
     subtitle: String? = null,
     muted: Boolean = false,
+    textColor: Color = Ink.Text,
+    mutedColor: Color = Ink.Muted,
+    lineColor: Color = Ink.Line,
     loading: Boolean = false,
     error: String? = null,
     onRetry: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -1920,12 +2151,12 @@ private fun MinimalChapterBoundary(
             Modifier
                 .width(32.dp)
                 .height(1.dp)
-                .background(Ink.Line.copy(alpha = .7f)),
+                .background(lineColor.copy(alpha = .7f)),
         )
         Spacer(Modifier.height(14.dp))
         Text(
             label,
-            color = if (muted) Ink.Muted else Ink.Text.copy(alpha = .88f),
+            color = if (muted) mutedColor else textColor.copy(alpha = .9f),
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
             maxLines = 2,
@@ -1935,7 +2166,7 @@ private fun MinimalChapterBoundary(
             Spacer(Modifier.height(4.dp))
             Text(
                 subtitle,
-                color = Ink.Muted,
+                color = mutedColor,
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -1944,11 +2175,20 @@ private fun MinimalChapterBoundary(
         }
         if (loading) {
             Spacer(Modifier.height(12.dp))
-            CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Muted, strokeWidth = 1.6.dp)
+            CircularProgressIndicator(Modifier.size(16.dp), color = mutedColor, strokeWidth = 1.6.dp)
         } else if (error != null && onRetry != null) {
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = onRetry) {
                 Text("Retry", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+            }
+        } else if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onAction,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(.5.dp, lineColor),
+            ) {
+                Text(actionLabel, color = textColor, style = MaterialTheme.typography.labelMedium)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1956,7 +2196,7 @@ private fun MinimalChapterBoundary(
             Modifier
                 .width(32.dp)
                 .height(1.dp)
-                .background(Ink.Line.copy(alpha = .7f)),
+                .background(lineColor.copy(alpha = .7f)),
         )
     }
 }
@@ -2026,23 +2266,31 @@ private fun MangaChapterPickerSheet(
 @Composable
 private fun MangaReaderSettingsSheet(
     mode: MangaReaderMode,
+    isLandscapeAutoDouble: Boolean,
     prefs: AppPreferences,
     onMode: (MangaReaderMode) -> Unit,
     onBackground: (MangaBackground) -> Unit,
     onTapZones: (Boolean) -> Unit,
     onSidePadding: (Int) -> Unit,
     onCropBorders: (Boolean) -> Unit,
-    onDimming: (Float) -> Unit,
+    onDimmingPreview: (Float) -> Unit,
+    onDimmingCommit: (Float) -> Unit,
     onKeepAwake: (Boolean) -> Unit,
     onPreload: (Int) -> Unit,
     onDoublePageLandscape: (Boolean) -> Unit,
+    onDoublePageRtl: (Boolean) -> Unit,
     onIncognito: (Boolean) -> Unit,
     dismiss: () -> Unit,
 ) {
+    var localDimming by remember(prefs.mangaDimming) { mutableFloatStateOf(prefs.mangaDimming) }
     ReaderSheet(dismiss) {
         Text("Reader settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text("Reading mode (saved for this series)", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (isLandscapeAutoDouble) "Reading mode (auto double-page in landscape)" else "Reading mode (saved for this series)",
+                color = Ink.Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
             Spacer(Modifier.height(10.dp))
             MangaReaderModePicker(mode, onMode)
 
@@ -2058,13 +2306,31 @@ private fun MangaReaderSettingsSheet(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         rowBgs.forEach { bg ->
                             val active = bg == prefs.mangaReaderBackground
+                            val swatch = when (bg) {
+                                MangaBackground.INK -> Ink.Background
+                                MangaBackground.DARK_INK -> Color(0xFF0D1011)
+                                MangaBackground.BLACK -> Color.Black
+                                MangaBackground.GRAY -> Color(0xFF1E2224)
+                            }
                             Surface(
                                 onClick = { onBackground(bg) },
                                 modifier = Modifier.weight(1f).heightIn(min = 42.dp).semantics { selected = active },
                                 shape = RoundedCornerShape(9.dp),
                                 color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(swatch)
+                                            .border(.5.dp, Ink.Line, CircleShape),
+                                    )
+                                    Spacer(Modifier.width(7.dp))
                                     Text(bg.label, color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
                             }
@@ -2091,11 +2357,15 @@ private fun MangaReaderSettingsSheet(
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text("${(prefs.mangaDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text("${(localDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
-                value = prefs.mangaDimming,
-                onValueChange = onDimming,
+                value = localDimming,
+                onValueChange = {
+                    localDimming = it
+                    onDimmingPreview(it)
+                },
+                onValueChangeFinished = { onDimmingCommit(localDimming) },
                 valueRange = 0f..0.75f,
             )
 
@@ -2116,6 +2386,14 @@ private fun MangaReaderSettingsSheet(
             ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.mangaTapZones, onTapZones)
             ReaderSettingsSwitchRow("Crop borders", "Trim solid white or black edges", prefs.mangaCropBorders, onCropBorders)
             ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.mangaDoublePageLandscape, onDoublePageLandscape)
+            if (mode == MangaReaderMode.DOUBLE_PAGE || prefs.mangaDoublePageLandscape) {
+                ReaderSettingsSwitchRow(
+                    "Right-to-left spreads",
+                    "Turn off for Western comics or left-to-right double pages",
+                    prefs.mangaDoublePageRtl,
+                    onDoublePageRtl,
+                )
+            }
             ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
             ReaderSettingsSwitchRow("Incognito mode", "Pause history & progress sync", prefs.mangaIncognito, onIncognito)
         }

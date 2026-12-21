@@ -124,6 +124,7 @@ class SecureConnectionStore(context: Context) {
             val catalog = ConnectionCodec.decode(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
             mutableServers.value = catalog.servers
             mutable.value = catalog.active
+            unreadable = false
         } catch (_: Exception) { unreadable = true }
     }
 

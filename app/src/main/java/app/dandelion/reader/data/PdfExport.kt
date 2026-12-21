@@ -96,6 +96,11 @@ object PdfExport {
         return target
     }
 
+    fun removeStagedShare(context: Context, bookId: String) {
+        val bucket = File(File(context.cacheDir, SHARED_DIR), stableHash(bookId).take(12))
+        if (bucket.exists()) bucket.deleteRecursively()
+    }
+
     internal fun pruneStaleSharedEntries(sharedRoot: File, nowMs: Long) {
         val cutoff = nowMs - STALE_SHARE_AGE_MS
         sharedRoot.listFiles()?.forEach { entry ->

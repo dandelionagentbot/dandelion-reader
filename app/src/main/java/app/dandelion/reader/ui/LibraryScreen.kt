@@ -193,7 +193,7 @@ fun LibraryScreen(
                                 title = pageDestination.label,
                                 activeMode = AppMode.BOOKS,
                                 onSwitchMode = onSwitchMode,
-                                leadingActions = if (connection == null) {
+                                leadingActions = if (connection == null || importingLocal) {
                                     {
                                         IconButton(onOpenLocalPdf, enabled = !importingLocal) {
                                             if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
@@ -232,6 +232,14 @@ fun LibraryScreen(
                                                     onClick = { vm.setDownloadedOnly(false) },
                                                     label = { Text("Downloaded") },
                                                     trailingIcon = { Icon(Symbols.Close, "Clear downloaded filter", Modifier.size(14.dp)) },
+                                                )
+                                            }
+                                            if (ui.query.hideNonPdf) {
+                                                InputChip(
+                                                    selected = true,
+                                                    onClick = { vm.setBookHideNonPdf(false) },
+                                                    label = { Text("PDF only") },
+                                                    trailingIcon = { Icon(Symbols.Close, "Clear PDF-only filter", Modifier.size(14.dp)) },
                                                 )
                                             }
                                             if (ui.query.effectiveAuthor.isNotBlank()) {
@@ -277,6 +285,11 @@ fun LibraryScreen(
                             }
 
                             Spacer(Modifier.height(16.dp))
+                            val sortLabel = if (pageDestination == Destination.READING && ui.query.sort == BookSort.ALPHABETICAL && ui.query.ascending) {
+                                "Recent"
+                            } else {
+                                ui.query.sort.label
+                            }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(when {
                                     ui.query.text.isNotEmpty() -> "Search results"
@@ -284,7 +297,7 @@ fun LibraryScreen(
                                     pageDestination == Destination.READING -> "In progress"
                                     else -> "On this device"
                                 }, style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                                Text("${pageBooks.size} · ${ui.query.sort.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                Text("${pageBooks.size} · $sortLabel", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -304,11 +317,24 @@ fun LibraryScreen(
                                 pageDestination == Destination.READING -> "Books you start will appear here."
                                 pageDestination == Destination.DOWNLOADED -> "Open a PDF to keep it for offline reading."
                                 status.active -> "You can browse as books arrive."
-                                else -> "Refresh to look for books."
+                                connection == null -> "Import a local PDF or connect a Calibre-Web server."
+                                else -> "Pull down to refresh your library."
                             }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                             if (ui.query.hasActiveFilters) {
                                 Spacer(Modifier.height(14.dp))
                                 TextButton(vm::clearFilters) { Text("Clear filters") }
+                            } else if (connection == null && pageDestination == Destination.LIBRARY) {
+                                Spacer(Modifier.height(16.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    FilledTonalButton(onClick = onOpenLocalPdf, shape = RoundedCornerShape(12.dp)) {
+                                        Icon(Symbols.File, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Import PDF")
+                                    }
+                                    OutlinedButton(onClick = { vm.addServer(true) }, shape = RoundedCornerShape(12.dp)) {
+                                        Text("Connect server")
+                                    }
+                                }
                             }
                         }
                     }
@@ -318,21 +344,26 @@ fun LibraryScreen(
                         else onDetails(item.book.id)
                     }
 
-                    PullToRefreshBox(
-                        isRefreshing = status.active,
-                        onRefresh = vm.repository::refresh,
-                        state = pullState,
-                        modifier = Modifier.fillMaxSize(),
-                        indicator = {
-                            PullToRefreshDefaults.Indicator(
-                                state = pullState,
-                                isRefreshing = status.active,
-                                modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
-                                containerColor = Ink.Raised,
-                                color = Ink.Accent,
-                            )
-                        },
-                    ) {
+                    val fastScrollBooks = remember(pageBooks, groupedBooks, showSeriesGroups) {
+                        if (!showSeriesGroups) pageBooks else groupedBooks.flatMap { it.second }
+                    }
+                    val fastScrollIndexMap = remember(groupedBooks, showSeriesGroups) {
+                        if (!showSeriesGroups) null
+                        else {
+                            val indices = ArrayList<Int>()
+                            var cursor = 1 // header item at 0
+                            for ((_, groupList) in groupedBooks) {
+                                cursor += 1 // series_header
+                                repeat(groupList.size) {
+                                    indices += cursor
+                                    cursor += 1
+                                }
+                            }
+                            indices
+                        }
+                    }
+
+                    val listContainer: @Composable () -> Unit = {
                         Box(Modifier.fillMaxSize()) {
                             if (isListLayout) {
                                 LazyColumn(
@@ -359,25 +390,26 @@ fun LibraryScreen(
                                                 )
                                             }
                                             items(booksInSeries, key = { it.book.id }, contentType = { "book_row" }) { item ->
-                                                BookListRow(item, context, onClick = { openBook(item) }, onLongClick = { onDetails(item.book.id) })
+                                                BookListRow(item, context, onClick = { openBook(item) }, onDetails = { onDetails(item.book.id) })
                                             }
                                         }
                                     } else {
                                         items(pageBooks, key = { it.book.id }, contentType = { "book_row" }) { item ->
-                                            BookListRow(item, context, onClick = { openBook(item) }, onLongClick = { onDetails(item.book.id) })
+                                            BookListRow(item, context, onClick = { openBook(item) }, onDetails = { onDetails(item.book.id) })
                                         }
                                     }
                                 }
                                 LazyListFastScrollbar(
                                     state = listState,
-                                    itemCount = pageBooks.size,
+                                    itemCount = fastScrollBooks.size,
                                     headerCount = 1,
+                                    listIndexForItem = fastScrollIndexMap?.let { map -> { idx -> map.getOrElse(idx) { idx + 1 } } },
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
                                     labelForItem = { idx ->
-                                        val b = pageBooks.getOrNull(idx)?.book ?: return@LazyListFastScrollbar ""
-                                        fastScrollLabelForBook(b, ui.query.sort)
+                                        val b = fastScrollBooks.getOrNull(idx) ?: return@LazyListFastScrollbar ""
+                                        fastScrollLabelForBook(b, ui.query.sort, showSeriesGroups)
                                     },
                                 )
                             } else {
@@ -418,18 +450,41 @@ fun LibraryScreen(
                                 }
                                 LazyGridFastScrollbar(
                                     state = gridState,
-                                    itemCount = pageBooks.size,
+                                    itemCount = fastScrollBooks.size,
                                     headerCount = 1,
+                                    listIndexForItem = fastScrollIndexMap?.let { map -> { idx -> map.getOrElse(idx) { idx + 1 } } },
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
                                     labelForItem = { idx ->
-                                        val b = pageBooks.getOrNull(idx)?.book ?: return@LazyGridFastScrollbar ""
-                                        fastScrollLabelForBook(b, ui.query.sort)
+                                        val b = fastScrollBooks.getOrNull(idx) ?: return@LazyGridFastScrollbar ""
+                                        fastScrollLabelForBook(b, ui.query.sort, showSeriesGroups)
                                     },
                                 )
                             }
                         }
+                    }
+
+                    if (connection != null) {
+                        PullToRefreshBox(
+                            isRefreshing = status.active,
+                            onRefresh = vm.repository::refresh,
+                            state = pullState,
+                            modifier = Modifier.fillMaxSize(),
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = pullState,
+                                    isRefreshing = status.active,
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = insets.calculateTopPadding()),
+                                    containerColor = Ink.Raised,
+                                    color = Ink.Accent,
+                                )
+                            },
+                        ) {
+                            listContainer()
+                        }
+                    } else {
+                        listContainer()
                     }
                 }
             }
@@ -501,7 +556,7 @@ fun SearchField(
         when {
             trailing != null -> trailing()
             onFilters != null -> IconButton(onFilters) {
-                Icon(Symbols.Filter, "Filter by author or tag", Modifier.size(22.dp), tint = if (filterActive) Ink.Accent else Ink.Muted)
+                Icon(Symbols.Filter, "Display, sort and filter", Modifier.size(22.dp), tint = if (filterActive) Ink.Accent else Ink.Muted)
             }
             else -> Spacer(Modifier.width(12.dp))
         }
@@ -538,10 +593,25 @@ private fun SeriesSectionHeader(title: String, count: Int, onClick: (() -> Unit)
     }
 }
 
-private fun fastScrollLabelForBook(book: BookEntity, sort: BookSort): String = when (sort) {
-    BookSort.AUTHOR -> book.author.trim().take(1).uppercase().ifBlank { "#" }
-    BookSort.SERIES -> book.series.trim().ifBlank { "Standalone" }
-    else -> book.title.trim().take(1).uppercase().ifBlank { "#" }
+private fun fastScrollLabelForBook(item: LibraryBook, sort: BookSort, groupedBySeries: Boolean): String {
+    if (groupedBySeries) return item.book.series.trim().ifBlank { "Standalone" }
+    return when (sort) {
+        BookSort.AUTHOR -> item.book.author.trim().take(1).uppercase().ifBlank { "#" }
+        BookSort.SERIES -> item.book.series.trim().ifBlank { "Standalone" }
+        BookSort.UNREAD_FIRST -> when {
+            item.progress == null || !item.progress.started -> "Unread"
+            !item.progress.finished -> "Reading"
+            else -> "Finished"
+        }
+        BookSort.LAST_READ -> if (item.progress?.started == true) "Read" else "Unread"
+        BookSort.RECENTLY_ADDED -> item.book.title.trim().take(1).uppercase().ifBlank { "#" }
+        BookSort.ALPHABETICAL -> item.book.title.trim().take(1).uppercase().ifBlank { "#" }
+    }
+}
+
+private fun unavailableFormatLabel(book: BookEntity): String {
+    val nonPdf = book.formats.filterNot { it.equals("PDF", ignoreCase = true) }
+    return if (nonPdf.isNotEmpty()) "${nonPdf.joinToString("/")} only" else "PDF unavailable"
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -550,21 +620,50 @@ private fun BookListRow(
     item: LibraryBook,
     context: android.content.Context,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onDetails: () -> Unit,
 ) {
     val progress = item.progress
     val downloaded = item.download?.state == DownloadEntity.READY
+    val downloadFailed = item.download?.state == DownloadEntity.FAILED
+    val downloadActive = item.download?.active == true
+    val rowDescription = buildString {
+        append(item.book.title)
+        if (item.book.author.isNotBlank()) append(", ${item.book.author}")
+        if (downloaded) append(", offline")
+        if (downloadFailed) append(", download failed")
+    }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Ink.Surface.copy(alpha = .65f))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Book details")
-            .padding(10.dp),
+            .combinedClickable(onClick = onClick, onLongClick = onDetails, onLongClickLabel = "Book details")
+            .semantics(mergeDescendants = true) { contentDescription = rowDescription }
+            .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BookCover(item.book, context, Modifier.width(44.dp).height(64.dp))
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+        Box {
+            BookCover(item.book, context, Modifier.width(44.dp).height(64.dp))
+            if (downloadActive) {
+                val dl = item.download!!
+                if (dl.total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (dl.bytes.toFloat() / dl.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.align(Alignment.BottomStart).width(44.dp).height(3.dp),
+                        color = Ink.Warm,
+                        trackColor = Ink.Line,
+                        drawStopIndicator = {},
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.align(Alignment.BottomStart).width(44.dp).height(3.dp),
+                        color = Ink.Warm,
+                        trackColor = Ink.Line,
+                    )
+                }
+            }
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
             Text(item.book.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val meta = buildList {
                 if (item.book.author.isNotBlank()) add(item.book.author) else if (item.book.isLocal) add("Local PDF")
@@ -575,7 +674,11 @@ private fun BookListRow(
             }
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (item.book.pdfUrl == null && !downloaded) {
-                    Text("PDF unavailable", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                    Text(unavailableFormatLabel(item.book), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                } else if (downloadActive) {
+                    Text("Downloading…", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                } else if (downloadFailed) {
+                    Text("Download failed", color = Ink.Error, style = MaterialTheme.typography.labelSmall)
                 } else if (progress?.started == true) {
                     Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
                 }
@@ -584,7 +687,9 @@ private fun BookListRow(
                 }
             }
         }
-        Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Muted)
+        IconButton(onClick = onDetails) {
+            Icon(Symbols.More, "Book details", Modifier.size(18.dp), tint = Ink.Muted)
+        }
     }
 }
 
@@ -599,10 +704,12 @@ private fun BookTile(
 ) {
     val progress = item.progress
     val downloaded = item.download?.state == DownloadEntity.READY
+    val downloadFailed = item.download?.state == DownloadEntity.FAILED
     val label = buildString {
         append(item.book.title); if (item.book.author.isNotEmpty()) append(", ${item.book.author}")
         if (downloaded) append(", downloaded")
-        if (item.book.pdfUrl == null && !downloaded) append(", PDF unavailable")
+        if (downloadFailed) append(", download failed")
+        if (item.book.pdfUrl == null && !downloaded) append(", ${unavailableFormatLabel(item.book)}")
         if (progress?.started == true) append(if (progress.finished) ", finished" else ", ${(progress.fraction * 100).roundToInt()} percent read")
     }
     Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Book details")
@@ -611,6 +718,8 @@ private fun BookTile(
             BookCover(item.book, context, Modifier.fillMaxWidth().aspectRatio(2f / 3))
             if (downloaded) Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(if (dense) 20.dp else 24.dp), color = Ink.Background.copy(alpha = .88f), shape = RoundedCornerShape(50)) {
                 Box(contentAlignment = Alignment.Center) { Icon(Symbols.Downloaded, null, Modifier.size(if (dense) 12.dp else 14.dp), tint = Ink.Accent) }
+            } else if (downloadFailed) Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp).size(if (dense) 20.dp else 24.dp), color = Ink.Background.copy(alpha = .92f), shape = RoundedCornerShape(50)) {
+                Box(contentAlignment = Alignment.Center) { Icon(Symbols.Close, null, Modifier.size(if (dense) 11.dp else 13.dp), tint = Ink.Error) }
             }
             if (progress?.started == true) LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Background.copy(alpha = .4f), drawStopIndicator = {})
             if (item.download?.active == true) {
@@ -628,7 +737,8 @@ private fun BookTile(
             if (item.book.author.isNotEmpty()) Text(item.book.author, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             else if (item.book.isLocal) Text("Local PDF", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (item.book.pdfUrl == null && !downloaded) Text("PDF unavailable", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
+        if (item.book.pdfUrl == null && !downloaded) Text(unavailableFormatLabel(item.book), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
+        else if (downloadFailed) Text("Download failed", Modifier.padding(top = 3.dp), color = Ink.Error, fontSize = 10.sp, lineHeight = 14.sp)
         else if (progress?.started == true) Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
@@ -658,12 +768,15 @@ private fun ContinueReading(item: LibraryBook, context: android.content.Context,
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = details, onLongClickLabel = "Book details"), verticalAlignment = Alignment.CenterVertically) {
             BookCover(item.book, context, Modifier.width(54.dp).height(78.dp))
-            Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            Column(Modifier.weight(1f).padding(start = 16.dp, end = 4.dp)) {
                 Text(item.book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(5.dp))
                 Text("Page ${(item.progress?.page ?: 0) + 1} · ${((item.progress?.fraction ?: 0f) * 100).roundToInt()}% read", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
-            Icon(Symbols.Forward, "Resume reading", Modifier.size(22.dp), tint = Ink.Accent)
+            IconButton(onClick = details) {
+                Icon(Symbols.More, "Book details", Modifier.size(18.dp), tint = Ink.Muted)
+            }
+            Icon(Symbols.Forward, "Resume reading", Modifier.size(20.dp), tint = Ink.Accent)
         }
     }
 }

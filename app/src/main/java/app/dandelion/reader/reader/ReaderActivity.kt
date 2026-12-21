@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
@@ -21,6 +22,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,15 +44,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -58,6 +66,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -80,7 +91,9 @@ import kotlin.math.roundToInt
 
 class ReaderActivity : ComponentActivity() {
     internal val volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    internal val navKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     @Volatile internal var volumeKeyNavEnabled: Boolean = true
+    @Volatile internal var keyboardNavEnabled: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,12 +102,23 @@ class ReaderActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
-        setContent { DandelionTheme { ReaderScreen(this) } }
+        setContent { DandelionTheme(darkSystemBars = true) { ReaderScreen(this) } }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (volumeKeyNavEnabled && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             volumeKeyEvents.tryEmit(keyCode)
+            return true
+        }
+        if (keyboardNavEnabled && keyCode in setOf(
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_SPACE,
+            )
+        ) {
+            navKeyEvents.tryEmit(keyCode)
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -118,6 +142,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val mode by vm.mode.collectAsStateWithLifecycle()
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val passwordRequired by vm.passwordRequired.collectAsStateWithLifecycle()
+    val passwordError by vm.passwordError.collectAsStateWithLifecycle()
+    val unlocking by vm.unlocking.collectAsStateWithLifecycle()
+    val bookTitle by vm.bookTitle.collectAsStateWithLifecycle()
     val pageError by vm.pageError.collectAsStateWithLifecycle()
     val toc by vm.toc.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
@@ -136,25 +164,24 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var controls by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showContents by rememberSaveable { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
-    var showJump by remember { mutableStateOf(false) }
+    var showJump by rememberSaveable { mutableStateOf(false) }
     val palette = LocalAppPalette.current
-    var pendingExternalUri by remember { mutableStateOf<String?>(null) }
+    var pendingExternalUri by rememberSaveable { mutableStateOf<String?>(null) }
     var slider by remember { mutableStateOf<Float?>(null) }
     var lastScrubbedPage by remember { mutableStateOf<Int?>(null) }
     var visiblePages by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var selectionBounds by remember { mutableStateOf<RectF?>(null) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    var dimmingPreview by remember { mutableStateOf<Float?>(null) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
+    var hasInitializedMode by remember { mutableStateOf(false) }
 
-    val effectiveMode = if (
-        isLandscape && preferences.pdfDoublePageLandscape &&
+    val autoDoublePageActive = isLandscape && preferences.pdfDoublePageLandscape &&
         (mode == ReadingMode.BOOK || mode == ReadingMode.BOOK_RTL)
-    ) {
-        ReadingMode.DOUBLE_PAGE
-    } else {
-        mode
-    }
+    val effectiveMode = if (autoDoublePageActive) ReadingMode.DOUBLE_PAGE else mode
     val effectiveRtl = when {
         mode == ReadingMode.BOOK_RTL -> true
         effectiveMode == ReadingMode.DOUBLE_PAGE -> preferences.pdfDoublePageRtl
@@ -180,18 +207,39 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     }
     LaunchedEffect(jumpMatch) {
         jumpMatch?.let { match ->
+            reference.view?.position()?.let { cur ->
+                if (cur.page != match.page && vm.returnAnchor.value == null) {
+                    vm.recordReturnPoint(cur, destinationPage = match.page)
+                }
+            }
             reference.view?.jumpToMatch(match)
             vm.jumpMatch.value = null
         }
     }
     LaunchedEffect(effectiveMode, effectiveRtl) {
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) { modeOpacity.snapTo(.5f); modeOpacity.animateTo(1f, tween(140)) }
-        else modeOpacity.snapTo(1f)
+        if (!hasInitializedMode) {
+            hasInitializedMode = true
+        } else if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            modeOpacity.snapTo(.5f)
+            modeOpacity.animateTo(1f, tween(140))
+        } else {
+            modeOpacity.snapTo(1f)
+        }
     }
     LaunchedEffect(activity.volumeKeyEvents) {
         activity.volumeKeyEvents.collect { code ->
             if (code == KeyEvent.KEYCODE_VOLUME_DOWN) reference.view?.stepForward()
             else reference.view?.stepBackward()
+        }
+    }
+    LaunchedEffect(activity.navKeyEvents, effectiveRtl) {
+        activity.navKeyEvents.collect { code ->
+            when (code) {
+                KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_SPACE -> reference.view?.stepForward()
+                KeyEvent.KEYCODE_PAGE_UP -> reference.view?.stepBackward()
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (effectiveRtl) reference.view?.stepBackward() else reference.view?.stepForward()
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (effectiveRtl) reference.view?.stepForward() else reference.view?.stepBackward()
+            }
         }
     }
 
@@ -218,9 +266,15 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             lifecycle.lifecycle.removeObserver(observer)
         }
     }
+    val modalActive = error != null || passwordRequired || showSettings || showContents ||
+        showJump || searchOpen || pendingExternalUri != null || showModeMenu
     SideEffect {
-        activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation
-        val visible = controls || searchOpen || error != null
+        activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && document != null && !modalActive
+        activity.keyboardNavEnabled = document != null && !modalActive
+        val visible = controls || searchOpen || error != null || passwordRequired
+        val lightBars = palette.isLight && (controls || searchOpen || error != null || passwordRequired)
+        bars.isAppearanceLightStatusBars = lightBars
+        bars.isAppearanceLightNavigationBars = lightBars
         if (reference.barsVisible != visible) {
             reference.barsVisible = visible
             bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -229,12 +283,29 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     }
     DisposableEffect(activity) { onDispose { bars.show(WindowInsetsCompat.Type.systemBars()) } }
 
-    Box(Modifier.fillMaxSize().background(Color(PageThemeFilter.backdropColor(preferences.pageTheme)))) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { rootSize = it }
+            .background(
+                if (error != null || passwordRequired) Ink.Background
+                else Color(PageThemeFilter.backdropColor(preferences.pageTheme)),
+            ),
+    ) {
         when {
+            passwordRequired -> PasswordPromptScreen(
+                title = bookTitle.ifBlank { "Protected PDF" },
+                error = passwordError,
+                unlocking = unlocking,
+                onUnlock = vm::unlockWithPassword,
+                onBack = { activity.finish() },
+            )
             error != null -> Column(Modifier.align(Alignment.Center).safeDrawingPadding().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Unable to open PDF", style = MaterialTheme.typography.headlineMedium)
-                Spacer(Modifier.height(14.dp)); Text(error.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(20.dp)); TextButton({ activity.finish() }) { Text("Back to library") }
+                Text("Unable to open PDF", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                Spacer(Modifier.height(14.dp))
+                Text(error.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(20.dp))
+                TextButton({ activity.finish() }) { Text("Back to library") }
             }
             document == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = Ink.Accent, strokeWidth = 2.dp)
             else -> {
@@ -243,15 +314,17 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     factory = { ctx -> PdfReaderView(ctx).also { view ->
                         reference.view = view
                         view.onTap = { controls = !controls }
-                        view.onPosition = vm::position
+                        view.onPosition = { anchor, count, finished -> vm.position(anchor, count, finished, persistNow = false) }
+                        view.onPositionSettled = { anchor, count, finished -> vm.position(anchor, count, finished, persistNow = true) }
                         view.onVisiblePagesChanged = { pages -> visiblePages = pages }
                         view.onLongPressPage = { page, pt -> controls = false; vm.selectWord(page, pt) }
                         view.onDragSelection = vm::updateSelection
-                        view.onSelectionCleared = vm::clearSelection
+                        view.onSelectionCleared = { selectionBounds = null; vm.clearSelection() }
+                        view.onSelectionBoundsChanged = { bounds -> selectionBounds = bounds }
                         view.onLinkTapped = { link ->
                             when (val target = link.target) {
                                 is PdfLinkTarget.InternalPage -> {
-                                    vm.recordReturnPoint(view.position())
+                                    vm.recordReturnPoint(view.position(), destinationPage = target.page)
                                     view.jumpTo(target.page)
                                 }
                                 is PdfLinkTarget.ExternalUri -> {
@@ -290,15 +363,14 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             isRtl = effectiveRtl,
                             tapZones = preferences.pdfTapZones,
                         )
-                        view.setReadingMode(effectiveMode, effectiveRtl)
-                        view.setTapZonesEnabled(preferences.pdfTapZones)
                         view.setSearchResults(searchMatches, activeMatchIndex)
                         view.setSelection(selection)
                     },
                     onRelease = { view ->
                         view.savePosition()
-                        view.onPosition = null; view.onTap = null; view.onVisiblePagesChanged = null
-                        view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null; view.onLinkTapped = null
+                        view.onPosition = null; view.onPositionSettled = null; view.onTap = null; view.onVisiblePagesChanged = null
+                        view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null
+                        view.onSelectionBoundsChanged = null; view.onLinkTapped = null
                         if (reference.view === view) reference.view = null
                     },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
@@ -307,12 +379,13 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
 
         // Brightness dimming filter overlay (non-touch-intercepting, matching Manga reader).
-        if (preferences.pdfDimming > 0.01f) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = preferences.pdfDimming.coerceIn(0f, 0.75f))))
+        val effectiveDimming = dimmingPreview ?: preferences.pdfDimming
+        if (effectiveDimming > 0.01f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = effectiveDimming.coerceIn(0f, 0.75f))))
         }
 
-        // Subtle always-on mini-HUD (when enabled in Global Settings and full controls are hidden)
-        if (preferences.readerMiniHud && !controls && !searchOpen && document != null && progress.pageCount > 0) {
+        // Subtle always-on mini-HUD (kept mounted while enabled so BroadcastReceiver isn't re-registered per tap)
+        if (preferences.readerMiniHud && document != null && progress.pageCount > 0) {
             val miniProgress = if (effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2) {
                 "${activePages.first() + 1}–${activePages.last() + 1}/${progress.pageCount}"
             } else {
@@ -320,6 +393,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
             ReaderMiniHud(
                 progressText = miniProgress,
+                visible = !controls && !searchOpen,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -373,40 +447,48 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
-        // Selection floating copy pill
-        AnimatedVisibility(
-            visible = selection != null && !searchOpen,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(100)),
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
-        ) {
-            Surface(
-                color = Ink.Surface.copy(alpha = .96f),
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(.5.dp, Ink.Line),
-                tonalElevation = 4.dp,
-            ) {
-                Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        selection?.text?.let { selectedText ->
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Selected PDF text", selectedText))
-                            vm.clearSelection()
-                            coroutineScope.launch { snackbar.showSnackbar("Copied to clipboard") }
-                        }
-                    }) {
-                        Icon(Symbols.Copy, null, Modifier.size(17.dp), tint = Ink.Accent)
-                        Spacer(Modifier.width(7.dp))
-                        Text("Copy", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+        // Draggable text-anchored selection action pill (ephemeral actions only: Copy, Share, Search)
+        if (selection != null) {
+            DraggableSelectionActionPill(
+                selection = selection!!,
+                bounds = selectionBounds,
+                rootSize = rootSize,
+                topClearancePx = with(LocalDensity.current) {
+                    val statusTop = WindowInsets.statusBars.getTop(this)
+                    statusTop + if (searchOpen || controls) 68.dp.roundToPx() else 16.dp.roundToPx()
+                },
+                bottomClearancePx = with(LocalDensity.current) {
+                    WindowInsets.navigationBars.getBottom(this) + 18.dp.roundToPx()
+                },
+                onCopy = { selectedText ->
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("Selected PDF text", selectedText))
+                    vm.clearSelection()
+                    coroutineScope.launch { snackbar.showSnackbar("Copied to clipboard") }
+                },
+                onShare = { selectedText ->
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, selectedText)
                     }
-                    IconButton({ vm.clearSelection() }) {
-                        Icon(Symbols.Close, "Clear selection", Modifier.size(17.dp), tint = Ink.Muted)
+                    vm.clearSelection()
+                    runCatching { context.startActivity(Intent.createChooser(send, "Share text")) }
+                        .onFailure { coroutineScope.launch { snackbar.showSnackbar("No app found to share text") } }
+                },
+                onSearch = { selectedText ->
+                    val query = selectedText.replace(Regex("\\s+"), " ").trim().take(120)
+                    vm.clearSelection()
+                    if (query.isNotEmpty()) {
+                        searchOpen = true
+                        controls = false
+                        vm.search(query)
                     }
-                }
-            }
+                },
+                onDismiss = vm::clearSelection,
+            )
         }
 
-        // Floating jump-back pill after following an internal PDF link, TOC entry, or bookmark
+        // Floating jump-back pill after following an internal PDF link, TOC entry, search match, or bookmark
         AnimatedVisibility(
             visible = returnAnchor != null && !controls && !searchOpen && selection == null,
             enter = fadeIn(tween(120)),
@@ -423,7 +505,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 ) {
                     Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
-                            reference.view?.jumpTo(prev.page)
+                            reference.view?.jumpTo(prev.page, fraction = prev.fraction)
                             vm.clearReturnPoint()
                         }) {
                             Icon(Symbols.Back, null, Modifier.size(16.dp), tint = Ink.Accent)
@@ -510,13 +592,23 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                     containerColor = Ink.Raised,
                                 ) {
                                     ReadingMode.entries.forEach { choice ->
-                                        val isSelected = choice == mode
+                                        val isSelected = choice == effectiveMode
+                                        val autoTag = autoDoublePageActive && choice == ReadingMode.DOUBLE_PAGE
                                         DropdownMenuItem(
                                             text = {
-                                                Text(
-                                                    choice.label,
-                                                    color = if (isSelected) Ink.Accent else Ink.Text,
-                                                )
+                                                Column {
+                                                    Text(
+                                                        choice.label,
+                                                        color = if (isSelected) Ink.Accent else Ink.Text,
+                                                    )
+                                                    if (autoTag) {
+                                                        Text(
+                                                            "Auto in landscape",
+                                                            color = Ink.Muted,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    }
+                                                }
                                             },
                                             trailingIcon = if (isSelected) {
                                                 { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) }
@@ -524,6 +616,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                             onClick = {
                                                 showModeMenu = false
                                                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                if (autoDoublePageActive && choice != ReadingMode.DOUBLE_PAGE) {
+                                                    vm.setDoublePageLandscape(false)
+                                                }
                                                 vm.changeMode(choice, reference.view?.position())
                                             },
                                         )
@@ -572,7 +667,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (returnAnchor != null && !controls) 70.dp else 16.dp))
     }
 
     if (showContents) {
@@ -583,7 +678,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             currentPage = progress.page,
             onSelectPage = { page ->
                 showContents = false
-                reference.view?.position()?.let { if (it.page != page) vm.recordReturnPoint(it) }
+                reference.view?.position()?.let { if (it.page != page) vm.recordReturnPoint(it, destinationPage = page) }
                 reference.view?.jumpTo(page)
             },
             onRemoveBookmark = vm::removeBookmark,
@@ -593,23 +688,36 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
 
     if (showSettings) {
         PdfReaderSettingsSheet(
-            mode = mode,
+            mode = effectiveMode,
             prefs = preferences,
+            dimming = (dimmingPreview ?: preferences.pdfDimming).coerceIn(0f, 0.75f),
             onMode = { choice ->
                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (autoDoublePageActive && choice != ReadingMode.DOUBLE_PAGE) {
+                    vm.setDoublePageLandscape(false)
+                }
                 vm.changeMode(choice, reference.view?.position())
             },
             onPageTheme = { choice ->
                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 vm.changePageTheme(choice)
             },
-            onDimming = vm::setDimming,
+            onDimmingChange = { dimmingPreview = it },
+            onDimmingFinished = {
+                val finalVal = dimmingPreview
+                dimmingPreview = null
+                if (finalVal != null) vm.setDimming(finalVal)
+            },
             onTapZones = vm::setTapZones,
             onCropMargins = vm::setCropMargins,
             onDoublePageLandscape = vm::setDoublePageLandscape,
             onDoublePageRtl = vm::setDoublePageRtl,
             onKeepAwake = vm::setKeepAwake,
-            dismiss = { showSettings = false },
+            dismiss = {
+                dimmingPreview?.let(vm::setDimming)
+                dimmingPreview = null
+                showSettings = false
+            },
         )
     }
 
@@ -634,8 +742,12 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         var page by remember { mutableStateOf((progress.page + 1).toString()) }
         val valid = page.toIntOrNull()?.let { it in 1..progress.pageCount } == true
         val jump = {
-            page.toIntOrNull()?.takeIf { it in 1..progress.pageCount }?.let {
-                reference.view?.jumpTo(it - 1)
+            page.toIntOrNull()?.takeIf { it in 1..progress.pageCount }?.let { targetOneBased ->
+                val targetZeroBased = targetOneBased - 1
+                reference.view?.position()?.let { cur ->
+                    if (cur.page != targetZeroBased) vm.recordReturnPoint(cur, destinationPage = targetZeroBased)
+                }
+                reference.view?.jumpTo(targetZeroBased)
                 showJump = false
             }
         }
@@ -660,12 +772,246 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
 }
 
 @Composable
+private fun PasswordPromptScreen(
+    title: String,
+    error: String?,
+    unlocking: Boolean,
+    onUnlock: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    val submit = {
+        if (!unlocking && password.isNotEmpty()) onUnlock(password)
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ink.Background)
+            .safeDrawingPadding()
+            .imePadding()
+            .padding(28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = Ink.Surface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(.5.dp, Ink.Line),
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Ink.Raised,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Symbols.Lock, null, Modifier.size(22.dp), tint = Ink.Accent)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Password required",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Ink.Text,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Ink.Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(20.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("PDF password") },
+                    singleLine = true,
+                    enabled = !unlocking,
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }, enabled = !unlocking) {
+                            Icon(
+                                if (visible) Symbols.EyeOff else Symbols.Eye,
+                                contentDescription = if (visible) "Hide password" else "Show password",
+                                modifier = Modifier.size(19.dp),
+                                tint = Ink.Muted,
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = Ink.Background.copy(alpha = .5f),
+                        focusedContainerColor = Ink.Background.copy(alpha = .5f),
+                        unfocusedBorderColor = Ink.Line,
+                        focusedBorderColor = Ink.Accent,
+                        unfocusedLabelColor = Ink.Muted,
+                    ),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                )
+                if (error != null) {
+                    Text(
+                        error,
+                        color = Ink.Error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = submit,
+                    enabled = !unlocking && password.isNotEmpty(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                ) {
+                    if (unlocking) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
+                    } else {
+                        Text("Unlock PDF")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onBack, enabled = !unlocking) {
+                    Text("Back to library", color = Ink.Muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraggableSelectionActionPill(
+    selection: PdfSelection,
+    bounds: RectF?,
+    rootSize: IntSize,
+    topClearancePx: Int,
+    bottomClearancePx: Int,
+    onCopy: (String) -> Unit,
+    onShare: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapPx = with(density) { 14.dp.roundToPx() }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragOffset by remember(selection.page) { mutableStateOf(Offset.Zero) }
+    val currentSelection by rememberUpdatedState(selection)
+
+    val anchorOffset = remember(bounds, rootSize, pillSize, topClearancePx, bottomClearancePx) {
+        val w = rootSize.width.coerceAtLeast(1)
+        val h = rootSize.height.coerceAtLeast(1)
+        val pw = pillSize.width.coerceAtLeast(with(density) { 220.dp.roundToPx() })
+        val ph = pillSize.height.coerceAtLeast(with(density) { 46.dp.roundToPx() })
+        val maxX = (w - pw - marginPx).coerceAtLeast(marginPx)
+        val maxY = (h - ph - bottomClearancePx).coerceAtLeast(topClearancePx)
+        if (bounds == null) {
+            IntOffset(((w - pw) / 2).coerceIn(marginPx, maxX), topClearancePx)
+        } else {
+            val preferredX = (bounds.centerX() - pw / 2f).roundToInt().coerceIn(marginPx, maxX)
+            val aboveY = (bounds.top - ph - gapPx).roundToInt()
+            val belowY = (bounds.bottom + gapPx).roundToInt()
+            val preferredY = when {
+                aboveY >= topClearancePx -> aboveY
+                belowY <= maxY -> belowY
+                else -> aboveY.coerceIn(topClearancePx, maxY)
+            }
+            IntOffset(preferredX, preferredY)
+        }
+    }
+
+    val clampedOffset = remember(anchorOffset, dragOffset, rootSize, pillSize, topClearancePx, bottomClearancePx) {
+        val w = rootSize.width.coerceAtLeast(1)
+        val h = rootSize.height.coerceAtLeast(1)
+        val pw = pillSize.width.coerceAtLeast(1)
+        val ph = pillSize.height.coerceAtLeast(1)
+        val maxX = (w - pw - marginPx).coerceAtLeast(marginPx)
+        val maxY = (h - ph - bottomClearancePx).coerceAtLeast(topClearancePx)
+        IntOffset(
+            x = (anchorOffset.x + dragOffset.x.roundToInt()).coerceIn(marginPx, maxX),
+            y = (anchorOffset.y + dragOffset.y.roundToInt()).coerceIn(topClearancePx, maxY),
+        )
+    }
+
+    Surface(
+        color = Ink.Surface.copy(alpha = .97f),
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(.75.dp, Ink.Line),
+        shadowElevation = 6.dp,
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .offset { clampedOffset }
+            .onSizeChanged { pillSize = it }
+            .pointerInput(selection.page) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    dragOffset += dragAmount
+                }
+            }
+            .semantics { contentDescription = "Selected text actions. Drag to move." },
+    ) {
+        Row(
+            Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Symbols.Drag,
+                contentDescription = "Drag action bar",
+                modifier = Modifier.size(16.dp),
+                tint = Ink.Muted.copy(alpha = .7f),
+            )
+            TextButton(
+                onClick = { onCopy(currentSelection.text) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(Symbols.Copy, null, Modifier.size(16.dp), tint = Ink.Accent)
+                Spacer(Modifier.width(5.dp))
+                Text("Copy", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+            }
+            TextButton(
+                onClick = { onShare(currentSelection.text) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(Symbols.Share, null, Modifier.size(16.dp), tint = Ink.Accent)
+                Spacer(Modifier.width(5.dp))
+                Text("Share", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+            }
+            TextButton(
+                onClick = { onSearch(currentSelection.text) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Accent)
+                Spacer(Modifier.width(5.dp))
+                Text("Find", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                Icon(Symbols.Close, "Clear selection", Modifier.size(16.dp), tint = Ink.Muted)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PdfReaderSettingsSheet(
     mode: ReadingMode,
     prefs: AppPreferences,
+    dimming: Float,
     onMode: (ReadingMode) -> Unit,
     onPageTheme: (PageTheme) -> Unit,
-    onDimming: (Float) -> Unit,
+    onDimmingChange: (Float) -> Unit,
+    onDimmingFinished: () -> Unit,
     onTapZones: (Boolean) -> Unit,
     onCropMargins: (Boolean) -> Unit,
     onDoublePageLandscape: (Boolean) -> Unit,
@@ -688,11 +1034,12 @@ private fun PdfReaderSettingsSheet(
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                Text("${(prefs.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text("${(dimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
-                value = prefs.pdfDimming,
-                onValueChange = onDimming,
+                value = dimming,
+                onValueChange = onDimmingChange,
+                onValueChangeFinished = onDimmingFinished,
                 valueRange = 0f..0.75f,
             )
 
@@ -700,7 +1047,7 @@ private fun PdfReaderSettingsSheet(
             ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.pdfTapZones, onTapZones)
             ReaderSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", prefs.cropMargins, onCropMargins)
             ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.pdfDoublePageLandscape, onDoublePageLandscape)
-            if (mode == ReadingMode.DOUBLE_PAGE) {
+            if (mode == ReadingMode.DOUBLE_PAGE || prefs.pdfDoublePageLandscape) {
                 ReaderSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", prefs.pdfDoublePageRtl, onDoublePageRtl)
             }
             ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
@@ -733,7 +1080,10 @@ private fun ReaderSearchBar(
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
             cursorBrush = SolidColor(Ink.Accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            onKeyboardAction = { focusManager.clearFocus() },
+            onKeyboardAction = {
+                focusManager.clearFocus()
+                if (count > 0) onNext()
+            },
             decorator = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (state.text.isEmpty()) Text("Search in document", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
@@ -742,7 +1092,15 @@ private fun ReaderSearchBar(
             },
         )
         if (searching) {
-            CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(16.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+            if (count > 0) {
+                Text(
+                    "${activeIndex + 1}/$count…",
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+            CircularProgressIndicator(Modifier.padding(horizontal = 6.dp).size(16.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
         } else if (state.text.isNotBlank()) {
             Text(
                 if (count > 0) "${activeIndex + 1}/$count" else "0",
@@ -751,11 +1109,11 @@ private fun ReaderSearchBar(
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
         }
-        IconButton(onPrevious, enabled = count > 1) {
-            Icon(Symbols.Up, "Previous match", tint = if (count > 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
+        IconButton(onPrevious, enabled = count >= 1) {
+            Icon(Symbols.Up, "Previous match", tint = if (count >= 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
         }
-        IconButton(onNext, enabled = count > 1) {
-            Icon(Symbols.Down, "Next match", tint = if (count > 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
+        IconButton(onNext, enabled = count >= 1) {
+            Icon(Symbols.Down, "Next match", tint = if (count >= 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
         }
     }
 }

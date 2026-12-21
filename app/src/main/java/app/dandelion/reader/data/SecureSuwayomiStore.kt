@@ -122,6 +122,7 @@ class SecureSuwayomiStore(context: Context) {
             val catalog = SuwayomiConnectionCodec.decode(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
             mutableServers.value = catalog.servers
             mutable.value = catalog.active
+            unreadable = false
         } catch (_: Exception) {
             unreadable = true
         }
@@ -147,7 +148,7 @@ class SecureSuwayomiStore(context: Context) {
         val existing = mutableServers.value
         val target = existing.firstOrNull { it.id == serverId } ?: return
         val updatedServer = target.withRoute(route)
-        if (updatedServer.endpoint == target.endpoint) return
+        if (updatedServer.endpoint == target.endpoint && updatedServer.allowHttp == target.allowHttp) return
         val updated = existing.map { if (it.id == serverId) updatedServer else it }
         val activeId = mutable.value?.id ?: serverId
         persist(StoredSuwayomiCatalog(activeId, updated))

@@ -28,10 +28,17 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
         app.initialized.await()
         val repository = app.repository
         val id = inputData.getString("bookId") ?: return@withContext Result.failure()
-        val book = repository.dao.book(id) ?: return@withContext Result.failure()
+        val book = repository.dao.book(id)
+        if (book == null) {
+            repository.dao.deleteDownload(id)
+            return@withContext Result.failure()
+        }
         val connection = repository.connections.servers.value.firstOrNull { it.libraryKey == book.libraryKey }
             ?: repository.connections.connection.value
-            ?: return@withContext Result.failure()
+        if (connection == null) {
+            repository.dao.putDownload(DownloadEntity(id, DownloadEntity.FAILED, error = "Reconnect to download this PDF."))
+            return@withContext Result.failure()
+        }
         if (book.libraryKey != connection.libraryKey) {
             repository.dao.putDownload(DownloadEntity(id, DownloadEntity.FAILED, error = "Reconnect to this book's server to download it."))
             return@withContext Result.failure()
@@ -74,15 +81,26 @@ class PdfDownloadWorker(context: Context, parameters: WorkerParameters) : Corout
         } catch (e: Exception) {
             val retry = e is IOException && e !is AuthenticationException && e !is CatalogException &&
                 e !is InsufficientStorageException && e !is InvalidPdfException && runAttemptCount < 3
+            val partialBytes = if (retry) PdfDownload.resumablePartialFile(file).takeIf { it.isFile }?.length() ?: 0L else 0L
             if (!retry) repository.deletePartialFiles(id)
-            repository.failDownload(id, owner, DownloadEntity(id, if (retry) DownloadEntity.QUEUED else DownloadEntity.FAILED,
-                error = when (e) {
-                    is AuthenticationException -> "Sign in again to download this PDF."
-                    is SecurityException -> "This PDF is password-protected or uses unsupported security."
-                    is InsufficientStorageException -> "Not enough storage for this PDF."
-                    is InvalidPdfException -> "The server returned an incomplete or invalid PDF. Try downloading it again."
-                    else -> LibraryRepository.userMessage(e)
-                }))
+            val prevTotal = repository.dao.download(id)?.total?.takeIf { it > 0L } ?: book.pdfBytes
+            repository.failDownload(
+                id,
+                owner,
+                DownloadEntity(
+                    bookId = id,
+                    state = if (retry) DownloadEntity.QUEUED else DownloadEntity.FAILED,
+                    bytes = partialBytes,
+                    total = if (retry) maxOf(prevTotal, partialBytes) else 0L,
+                    error = when (e) {
+                        is AuthenticationException -> "Sign in again to download this PDF."
+                        is SecurityException -> "This PDF is password-protected or uses unsupported security."
+                        is InsufficientStorageException -> "Not enough storage for this PDF."
+                        is InvalidPdfException -> "The server returned an incomplete or invalid PDF. Try downloading it again."
+                        else -> LibraryRepository.userMessage(e)
+                    },
+                ),
+            )
             if (retry) Result.retry() else Result.failure()
         }
     }

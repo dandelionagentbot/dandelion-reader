@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +23,29 @@ import app.dandelion.reader.R
 import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.RouteDraft
 
+internal val RouteDraftListSaver = listSaver<List<RouteDraft>, String>(
+    save = { list -> list.flatMap { listOf(it.address, it.allowHttp.toString()) } },
+    restore = { flat ->
+        flat.chunked(2).mapNotNull { pair ->
+            if (pair.size == 2) RouteDraft(pair[0], pair[1].toBooleanStrictOrNull() ?: false) else null
+        }.ifEmpty { listOf(RouteDraft("", false)) }
+    },
+)
+
+internal fun looksLikeBareLanAddress(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.contains("://")) return false
+    val hostPort = trimmed.substringBefore('/')
+    val host = hostPort.substringBefore(':').lowercase()
+    return host == "localhost" ||
+        host.endsWith(".local") ||
+        host.startsWith("192.168.") ||
+        host.startsWith("10.") ||
+        host.startsWith("127.") ||
+        Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host) ||
+        hostPort.contains(':')
+}
+
 @Composable
 fun ConnectionScreen(
     existing: Connection?,
@@ -29,8 +53,10 @@ fun ConnectionScreen(
     isAdding: Boolean = false,
     busy: Boolean,
     error: String?,
+    testResult: String? = null,
     onBack: () -> Unit,
     onConnect: (List<RouteDraft>, String, String, String) -> Unit,
+    onTestConnection: ((List<RouteDraft>, String, String) -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     onOpenLocalPdf: (() -> Unit)? = null,
     onConnectShelfmark: (() -> Unit)? = null,
@@ -40,20 +66,22 @@ fun ConnectionScreen(
         existing?.allRoutes?.map { RouteDraft(it.endpoint, it.allowHttp) } ?: listOf(RouteDraft("", false))
     }
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
-    var routes by remember(existing?.id) { mutableStateOf(initialRoutes) }
-    var username by remember(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
-    // Passwords deliberately never enter SavedStateHandle, a saved Bundle, or screenshots of a revealed field.
+    var routes by rememberSaveable(existing?.id, stateSaver = RouteDraftListSaver) { mutableStateOf(initialRoutes) }
+    var username by rememberSaveable(existing?.id) { mutableStateOf(existing?.username.orEmpty()) }
+    // Passwords deliberately never enter SavedStateHandle or a saved Bundle.
     var password by remember(existing?.id) { mutableStateOf(existing?.password.orEmpty()) }
     var confirmRemove by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val hasValidRoute = routes.any { it.address.isNotBlank() }
+    val sanitizedRoutes = {
+        routes.filter { it.address.isNotBlank() }.map { draft ->
+            RouteDraft(draft.address, draft.allowHttp && draft.address.trim().startsWith("http://", true))
+        }
+    }
     val submit = {
         if (!busy && hasValidRoute) {
             focus.clearFocus()
-            val sanitized = routes.filter { it.address.isNotBlank() }.map { draft ->
-                RouteDraft(draft.address, draft.allowHttp && draft.address.trim().startsWith("http://", true))
-            }
-            onConnect(sanitized, username, password, name)
+            onConnect(sanitizedRoutes(), username, password, name)
         }
     }
     if (canGoBack) BackHandler(onBack = onBack)
@@ -97,6 +125,29 @@ fun ConnectionScreen(
                         }
                     } else null,
                 )
+                if (looksLikeBareLanAddress(draft.address)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "No scheme defaults to HTTPS. Using local HTTP?",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Muted,
+                        )
+                        TextButton(
+                            onClick = {
+                                routes = routes.toMutableList().also { list ->
+                                    list[index] = list[index].copy(address = "http://${draft.address.trim()}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Use http://", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                        }
+                    }
+                }
                 if (draft.address.trim().startsWith("http://", true)) {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(
@@ -134,10 +185,13 @@ fun ConnectionScreen(
             Spacer(Modifier.height(12.dp))
             ConnectionField(name, { name = it }, "Server name (optional)", KeyboardType.Text, ImeAction.Next, enabled = !busy)
             Spacer(Modifier.height(12.dp))
-            ConnectionField(username, { username = it }, "Username", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+            ConnectionField(username, { username = it }, "Username (optional for open OPDS)", KeyboardType.Text, ImeAction.Next, enabled = !busy)
             Spacer(Modifier.height(12.dp))
             ConnectionField(password, { password = it }, "Password", KeyboardType.Password, ImeAction.Done, true, !busy, submit)
             if (error != null) Text(error, Modifier.padding(top = 16.dp), color = Ink.Error, style = MaterialTheme.typography.bodyMedium)
+            if (testResult != null && error == null) {
+                Text(testResult, Modifier.padding(top = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.bodyMedium)
+            }
             Spacer(Modifier.height(24.dp))
             Button(
                 submit,
@@ -156,13 +210,29 @@ fun ConnectionScreen(
                     Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
                 }
             }
+            if (onTestConnection != null) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        focus.clearFocus()
+                        onTestConnection(sanitizedRoutes(), username, password)
+                    },
+                    enabled = !busy && hasValidRoute,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Text),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text("Test connection", style = MaterialTheme.typography.labelLarge)
+                }
+            }
             Spacer(Modifier.height(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(7.dp))
                 Text("Stored securely on this device.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
             }
-            if (existing == null && !canGoBack && onOpenLocalPdf != null) {
+            if (existing == null && !isAdding && onOpenLocalPdf != null) {
                 Spacer(Modifier.height(20.dp))
                 OutlinedButton(
                     onClick = onOpenLocalPdf,
@@ -177,7 +247,7 @@ fun ConnectionScreen(
                     Text("Open a local PDF", style = MaterialTheme.typography.labelLarge)
                 }
             }
-            if (existing == null && !canGoBack && onConnectShelfmark != null) {
+            if (existing == null && !isAdding && onConnectShelfmark != null) {
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onConnectShelfmark,
@@ -192,7 +262,7 @@ fun ConnectionScreen(
                     Text("Connect Shelfmark (Browse Books)", style = MaterialTheme.typography.labelLarge)
                 }
             }
-            if (existing == null && !canGoBack && onSwitchToManga != null) {
+            if (existing == null && !isAdding && onSwitchToManga != null) {
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onSwitchToManga,

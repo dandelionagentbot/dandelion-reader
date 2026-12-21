@@ -141,20 +141,36 @@ object MarginCropDetector {
     private const val MIN_TRIM = 0.02f
     private const val MIN_WIDTH = 0.50f
     private const val MIN_HEIGHT = 0.45f
-    private val pixelBuffer = ThreadLocal<IntArray>()
+    private val bufferLock = Any()
+    private val bufferPool = ArrayDeque<IntArray>(2)
+
+    private fun acquireBuffer(needed: Int): IntArray {
+        val reused = synchronized(bufferLock) {
+            if (bufferPool.isNotEmpty()) bufferPool.removeLast() else null
+        }
+        return if (reused != null && reused.size >= needed) reused else IntArray(needed)
+    }
+
+    private fun releaseBuffer(buffer: IntArray) {
+        // Only pool reasonably sized preview buffers (<= 1M pixels ≈ 4 MB) up to 2 slots.
+        if (buffer.size > 1_048_576) return
+        synchronized(bufferLock) {
+            if (bufferPool.size < 2) bufferPool.addLast(buffer)
+        }
+    }
 
     fun detect(bitmap: Bitmap): PageCrop {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 8 || h < 8) return PageCrop()
         val needed = w * h
-        var pixels = pixelBuffer.get()
-        if (pixels == null || pixels.size < needed) {
-            pixels = IntArray(needed)
-            pixelBuffer.set(pixels)
+        val pixels = acquireBuffer(needed)
+        return try {
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            detect(w, h, pixels)
+        } finally {
+            releaseBuffer(pixels)
         }
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        return detect(w, h, pixels)
     }
 
     private fun isInkPixel(color: Int): Boolean {
@@ -568,59 +584,61 @@ object PdfDocumentTools {
         if (needle.isBlank()) return@withContext emptyList()
         val results = ArrayList<PdfSearchMatch>()
         val docKey = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
-        runCatching {
-            val cachedPlain = plainTextCache.get(docKey)?.takeIf { it.size >= pages.size }
-            val plainArray = cachedPlain ?: arrayOfNulls<String>(pages.size)
-            var doc: PDDocument? = null
-            var fastStripper: PDFTextStripper? = null
-            fun openDoc(): PDDocument {
-                doc?.let { return it }
-                return PDDocument.load(file, memorySetting()).also { doc = it }
-            }
-            try {
-                val total = pages.size
-                var dirty = false
-                for (pageIndex in 0 until total) {
-                    currentCoroutineContext().ensureActive()
-                    var normalizedPage = plainArray[pageIndex]
-                    if (normalizedPage == null) {
-                        val opened = openDoc()
-                        if (pageIndex >= opened.numberOfPages) break
-                        val stripper = fastStripper ?: PDFTextStripper().apply {
-                            sortByPosition = false
-                        }.also { fastStripper = it }
-                        stripper.startPage = pageIndex + 1
-                        stripper.endPage = pageIndex + 1
-                        normalizedPage = normalizeSearch(stripper.getText(opened))
-                        plainArray[pageIndex] = normalizedPage
-                    }
-                    if (!normalizedPage.contains(needle)) continue
+        val cachedPlain = plainTextCache.get(docKey)?.takeIf { it.size >= pages.size }
+        val plainArray = cachedPlain ?: arrayOfNulls<String>(pages.size)
+        var doc: PDDocument? = null
+        var fastStripper: PDFTextStripper? = null
+        fun openDoc(): PDDocument {
+            doc?.let { return it }
+            return PDDocument.load(file, memorySetting()).also { doc = it }
+        }
+        try {
+            val total = pages.size
+            var dirty = false
+            for (pageIndex in 0 until total) {
+                currentCoroutineContext().ensureActive()
+                var normalizedPage = plainArray[pageIndex]
+                if (normalizedPage == null) {
+                    val opened = openDoc()
+                    if (pageIndex >= opened.numberOfPages) break
+                    val stripper = fastStripper ?: PDFTextStripper().apply {
+                        sortByPosition = true
+                    }.also { fastStripper = it }
+                    stripper.startPage = pageIndex + 1
+                    stripper.endPage = pageIndex + 1
+                    normalizedPage = normalizeSearch(stripper.getText(opened))
+                    plainArray[pageIndex] = normalizedPage
+                }
+                if (!normalizedPage.contains(needle)) continue
 
-                    val pageCacheKey = "$docKey:$pageIndex"
-                    val extracted = pageTextCache.get(pageCacheKey) ?: run {
-                        val opened = openDoc()
-                        if (pageIndex >= opened.numberOfPages) null
-                        else extractPage(opened, pageIndex, pages[pageIndex]).also {
-                            pageTextCache.put(pageCacheKey, it)
-                        }
-                    } ?: continue
-                    val pageMatches = findMatches(extracted, pageIndex, needle)
-                    if (pageMatches.isNotEmpty()) {
-                        results += pageMatches
-                        dirty = true
+                val pageCacheKey = "$docKey:$pageIndex"
+                val extracted = pageTextCache.get(pageCacheKey) ?: run {
+                    val opened = openDoc()
+                    if (pageIndex >= opened.numberOfPages) null
+                    else extractPage(opened, pageIndex, pages[pageIndex]).also {
+                        pageTextCache.put(pageCacheKey, it)
                     }
-                    if (dirty && (results.size % 6 == 0 || pageIndex == total - 1)) {
-                        onBatch(results.toList())
-                        dirty = false
-                    }
+                } ?: continue
+                val pageMatches = findMatches(extracted, pageIndex, needle)
+                if (pageMatches.isNotEmpty()) {
+                    results += pageMatches
+                    dirty = true
                 }
-                if (dirty) onBatch(results.toList())
-                if (cachedPlain == null && plainArray.any { it != null }) {
-                    plainTextCache.put(docKey, plainArray)
+                if (dirty && (results.size % 6 == 0 || pageIndex == total - 1)) {
+                    onBatch(results.toList())
+                    dirty = false
                 }
-            } finally {
-                doc?.close()
             }
+            if (dirty) onBatch(results.toList())
+            if (cachedPlain == null && plainArray.any { it != null }) {
+                plainTextCache.put(docKey, plainArray)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Return matches gathered before error.
+        } finally {
+            doc?.close()
         }
         results
     }
@@ -664,12 +682,40 @@ object PdfDocumentTools {
         val text = StringBuilder()
         val rects = ArrayList<RectF?>()
         val pdPage = doc.getPage(pageIndex)
-        val cropBox = pdPage.cropBox ?: pdPage.mediaBox
-        val rotated = pdPage.rotation % 180 != 0
+        val mediaBox = pdPage.mediaBox
+        val cropBox = pdPage.cropBox ?: mediaBox
+        val rotation = ((pdPage.rotation % 360) + 360) % 360
+        val rotated = rotation % 180 != 0
         val boxW = (if (rotated) cropBox.height else cropBox.width).coerceAtLeast(1f)
         val boxH = (if (rotated) cropBox.width else cropBox.height).coerceAtLeast(1f)
         val scaleX = pageSize.width / boxW
         val scaleY = pageSize.height / boxH
+        // PDFTextStripper's xDirAdj/yDirAdj are measured from mediaBox's visual top-left; adjust for inset cropBox.
+        val cropOffsetX: Float
+        val cropOffsetY: Float
+        if (mediaBox != null) {
+            when (rotation) {
+                90 -> {
+                    cropOffsetX = cropBox.lowerLeftY - mediaBox.lowerLeftY
+                    cropOffsetY = cropBox.lowerLeftX - mediaBox.lowerLeftX
+                }
+                180 -> {
+                    cropOffsetX = mediaBox.upperRightX - cropBox.upperRightX
+                    cropOffsetY = cropBox.lowerLeftY - mediaBox.lowerLeftY
+                }
+                270 -> {
+                    cropOffsetX = mediaBox.upperRightY - cropBox.upperRightY
+                    cropOffsetY = mediaBox.upperRightX - cropBox.upperRightX
+                }
+                else -> {
+                    cropOffsetX = cropBox.lowerLeftX - mediaBox.lowerLeftX
+                    cropOffsetY = mediaBox.upperRightY - cropBox.upperRightY
+                }
+            }
+        } else {
+            cropOffsetX = 0f
+            cropOffsetY = 0f
+        }
 
         val stripper = object : PDFTextStripper() {
             init {
@@ -684,10 +730,12 @@ object PdfDocumentTools {
                     if (unicode.isEmpty()) continue
                     val h = max(tp.heightDir, tp.fontSizeInPt * 0.7f).coerceAtLeast(2f)
                     val w = tp.widthDirAdj.coerceAtLeast(1f)
-                    val left = (tp.xDirAdj * scaleX).coerceIn(0f, pageSize.width)
-                    val right = ((tp.xDirAdj + w) * scaleX).coerceIn(left, pageSize.width)
-                    val top = ((tp.yDirAdj - h) * scaleY).coerceIn(0f, pageSize.height)
-                    val bottom = ((tp.yDirAdj + h * 0.25f) * scaleY).coerceIn(top, pageSize.height)
+                    val adjX = tp.xDirAdj - cropOffsetX
+                    val adjY = tp.yDirAdj - cropOffsetY
+                    val left = (adjX * scaleX).coerceIn(0f, pageSize.width)
+                    val right = ((adjX + w) * scaleX).coerceIn(left, pageSize.width)
+                    val top = ((adjY - h) * scaleY).coerceIn(0f, pageSize.height)
+                    val bottom = ((adjY + h * 0.25f) * scaleY).coerceIn(top, pageSize.height)
                     val rect = RectF(left, top, right, bottom)
                     for (ch in unicode) {
                         text.append(ch)
@@ -712,28 +760,41 @@ object PdfDocumentTools {
 
     internal fun findMatches(extracted: ExtractedPageText, pageIndex: Int, normalizedNeedle: String): List<PdfSearchMatch> {
         if (normalizedNeedle.isBlank() || extracted.text.isEmpty()) return emptyList()
-        val normBuilder = StringBuilder(extracted.text.length)
-        val normToRaw = IntArray(extracted.text.length * 2)
+        val rawText = extracted.text
+        val normBuilder = StringBuilder(rawText.length)
+        var normToRaw = IntArray((rawText.length * 2).coerceAtLeast(16))
         var normLen = 0
         var lastWasSpace = true
-        for (i in extracted.text.indices) {
-            val ch = extracted.text[i]
-            if (ch.isWhitespace()) {
+        fun appendNormChar(ch: Char, rawIndex: Int) {
+            if (normLen >= normToRaw.size) {
+                normToRaw = normToRaw.copyOf(normToRaw.size * 2)
+            }
+            normToRaw[normLen++] = rawIndex
+            normBuilder.append(ch)
+        }
+        var i = 0
+        while (i < rawText.length) {
+            val ch = rawText[i]
+            val step = if (Character.isHighSurrogate(ch) && i + 1 < rawText.length && Character.isLowSurrogate(rawText[i + 1])) 2 else 1
+            if (step == 1 && ch.isWhitespace()) {
                 if (!lastWasSpace) {
-                    if (normLen < normToRaw.size) normToRaw[normLen] = i
-                    normBuilder.append(' ')
-                    normLen++
+                    appendNormChar(' ', i)
                     lastWasSpace = true
                 }
-            } else {
-                val folded = normalizeSearch(ch.toString())
-                for (fc in folded) {
-                    if (normLen < normToRaw.size) normToRaw[normLen] = i
-                    normBuilder.append(fc)
-                    normLen++
-                }
+            } else if (step == 1 && ch.code in 0x21..0x7E) {
+                // Fast ASCII path: avoids Normalizer/String allocation for >95% of characters.
+                appendNormChar(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch, i)
                 lastWasSpace = false
+            } else {
+                val folded = normalizeSearch(rawText.substring(i, i + step))
+                if (folded.isNotEmpty()) {
+                    for (fc in folded) {
+                        appendNormChar(fc, i)
+                    }
+                    lastWasSpace = false
+                }
             }
+            i += step
         }
         val haystack = normBuilder.toString()
         val matches = ArrayList<PdfSearchMatch>()

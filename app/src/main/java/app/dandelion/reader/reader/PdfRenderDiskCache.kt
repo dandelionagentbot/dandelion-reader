@@ -47,11 +47,13 @@ class PdfRenderDiskCache(
             }
             if (key.x != PdfEngine.FULL_PAGE_TILE || key.y != PdfEngine.FULL_PAGE_TILE) return null
             val tag = cropTag(crop)
-            // Exact match first, then ±1 (1/8-octave ≈ ±9% scale) so minor inset/cutout changes still hit cache.
+            // Exact match first, then +1 / +2 / -1 (matching PdfEngine.isAcceptableFullPageLevel).
             val exact = fullPageFileName(key.page, key.level, tag)
             if (knownFiles.contains(exact)) return key to exact
             val sharper = fullPageFileName(key.page, key.level + 1, tag)
             if (knownFiles.contains(sharper)) return key.copy(level = key.level + 1) to sharper
+            val sharpest = fullPageFileName(key.page, key.level + 2, tag)
+            if (knownFiles.contains(sharpest)) return key.copy(level = key.level + 2) to sharpest
             if (key.level > 1) {
                 val softer = fullPageFileName(key.page, key.level - 1, tag)
                 if (knownFiles.contains(softer)) return key.copy(level = key.level - 1) to softer
@@ -119,7 +121,13 @@ class PdfRenderDiskCache(
         fun readToc(): List<TocEntry>? = cache.readTocFromDir(docDir)
 
         fun writeToc(entries: List<TocEntry>) = cache.writeTocToDir(docDir, entries)
+
+        internal fun forgetFile(fileName: String) {
+            knownFiles.remove(fileName)
+        }
     }
+
+    private val openHandles = ConcurrentHashMap<String, java.lang.ref.WeakReference<DocumentHandle>>()
 
     fun openDocument(file: File): DocumentHandle {
         val pathPrefix = pathPrefix(file)
@@ -143,7 +151,9 @@ class PdfRenderDiskCache(
                 }
             }
         }
-        return DocumentHandle(this, docDir, known)
+        val handle = DocumentHandle(this, docDir, known)
+        openHandles[docDir.name] = java.lang.ref.WeakReference(handle)
+        return handle
     }
 
     fun readToc(file: File): List<TocEntry>? = readTocFromDir(File(rootDir, docDirName(file)))
@@ -177,7 +187,7 @@ class PdfRenderDiskCache(
                 arr.put(JSONArray().put(entry.title).put(entry.page).put(entry.depth))
             }
             val target = File(docDir, TOC_FILE_NAME)
-            val tmp = File(docDir, "$TOC_FILE_NAME.tmp")
+            val tmp = File(docDir, "$TOC_FILE_NAME.${System.nanoTime()}.tocpart")
             tmp.writeText(arr.toString(), Charsets.UTF_8)
             if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) tmp.delete()
@@ -205,6 +215,7 @@ class PdfRenderDiskCache(
             if (!rootDir.isDirectory) return
             val entries = ArrayList<File>()
             var totalBytes = 0L
+            val staleCutoff = System.currentTimeMillis() - 60_000L
             rootDir.listFiles()?.forEach { docDir ->
                 if (!docDir.isDirectory) return@forEach
                 val children = docDir.listFiles() ?: return@forEach
@@ -216,7 +227,7 @@ class PdfRenderDiskCache(
                     if (f.isFile && f.name.endsWith(".png")) {
                         totalBytes += f.length()
                         entries += f
-                    } else if (f.isFile && f.name.endsWith(".tmp")) {
+                    } else if (f.isFile && (f.name.endsWith(".tmp") || f.name.endsWith(".tocpart")) && f.lastModified() < staleCutoff) {
                         f.delete()
                     }
                 }
@@ -227,8 +238,12 @@ class PdfRenderDiskCache(
             for (f in entries) {
                 if (totalBytes <= targetBytes) break
                 val len = f.length()
+                val dirName = f.parentFile?.name
                 if (f.delete()) {
                     totalBytes -= len
+                    if (dirName != null) {
+                        openHandles[dirName]?.get()?.forgetFile(f.name)
+                    }
                 }
             }
             rootDir.listFiles()?.forEach { docDir ->

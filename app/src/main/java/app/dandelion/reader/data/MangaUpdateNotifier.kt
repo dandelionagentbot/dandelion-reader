@@ -168,6 +168,10 @@ class MangaUpdateCheckWorker(
         return try {
             app.mangaRepository.refreshUpdates(notifyIfNew = true)
             Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: app.dandelion.reader.network.AuthenticationException) {
+            Result.failure()
         } catch (_: Exception) {
             Result.retry()
         }

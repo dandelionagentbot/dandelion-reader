@@ -50,12 +50,14 @@ class MangaDownloadWorker(
             ?: return@withContext Result.failure()
         if (series.serverId != connection.id) {
             repo.dao.updateChapterDownload(chapterId, MangaChapterEntity.FAILED, null, 0L)
+            repo.recomputeSeriesCounts(series.id)
             return@withContext Result.failure()
         }
         val existingPages = repo.localChapterPages(chapter)
         if (existingPages.isNotEmpty()) {
             val dir = repo.chapterDirectory(series.id, chapter.remoteId)
             repo.dao.updateChapterDownload(chapterId, MangaChapterEntity.READY, dir.path, existingPages.sumOf { it.length() })
+            repo.recomputeSeriesCounts(series.id)
             return@withContext Result.success()
         }
 

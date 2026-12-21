@@ -106,6 +106,7 @@ fun DandelionApp(
     val adding by vm.addingServer.collectAsStateWithLifecycle()
     val connecting by vm.connectionBusy.collectAsStateWithLifecycle()
     val error by vm.connectionError.collectAsStateWithLifecycle()
+    val connectionTestResult by vm.connectionTestResult.collectAsStateWithLifecycle()
     val open by vm.openReader.collectAsStateWithLifecycle()
     val pendingShare by vm.shareIntent.collectAsStateWithLifecycle()
     val download by vm.downloadFocus.collectAsStateWithLifecycle()
@@ -119,7 +120,7 @@ fun DandelionApp(
     val shelfmarkEditing by shelfmarkVm.editingConnection.collectAsStateWithLifecycle()
     val shelfmarkConnecting by shelfmarkVm.connectionBusy.collectAsStateWithLifecycle()
     val shelfmarkError by shelfmarkVm.connectionError.collectAsStateWithLifecycle()
-    val shelfmarkStatus by shelfmarkVm.status.collectAsStateWithLifecycle()
+    val shelfmarkTestResult by shelfmarkVm.connectionTestResult.collectAsStateWithLifecycle()
     val shelfmarkReleases by shelfmarkVm.releasesUi.collectAsStateWithLifecycle()
     val shelfmarkActivityOpen by shelfmarkVm.activitySheetOpen.collectAsStateWithLifecycle()
     val shelfmarkMessage by shelfmarkVm.message.collectAsStateWithLifecycle()
@@ -131,6 +132,7 @@ fun DandelionApp(
     val mangaAdding by mangaVm.addingServer.collectAsStateWithLifecycle()
     val mangaConnecting by mangaVm.connectionBusy.collectAsStateWithLifecycle()
     val mangaError by mangaVm.connectionError.collectAsStateWithLifecycle()
+    val mangaTestResult by mangaVm.connectionTestResult.collectAsStateWithLifecycle()
     val mangaOpenChapter by mangaVm.openChapter.collectAsStateWithLifecycle()
     val mangaUi by mangaVm.libraryUi.collectAsStateWithLifecycle()
     val mangaMessage by mangaVm.message.collectAsStateWithLifecycle()
@@ -141,20 +143,19 @@ fun DandelionApp(
     val lifecycle = LocalLifecycleOwner.current
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var onboardingCalibre by rememberSaveable { mutableStateOf(false) }
-    val seenCompletedShelfmarkIds = remember { mutableStateListOf<String>() }
-    var shelfmarkCompletedPrimed by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val openLocalPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+    val openLocalPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
             vm.appMode(AppMode.BOOKS)
-            vm.importLocalPdf(uri)
+            vm.importLocalPdfs(uris)
         }
     }
     val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf")) }
-    var pendingExportBook by remember { mutableStateOf<LibraryBook?>(null) }
+    var pendingExportBookId by rememberSaveable { mutableStateOf<String?>(null) }
     val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        val book = pendingExportBook
-        pendingExportBook = null
+        val bookId = pendingExportBookId
+        pendingExportBookId = null
+        val book = bookId?.let { id -> ui.allBooks.firstOrNull { it.book.id == id } }
         if (uri != null && book != null) {
             vm.exportPdfToUri(book, uri)
         }
@@ -163,17 +164,23 @@ fun DandelionApp(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             vm.exportPdfToDownloads(book)
         } else {
-            pendingExportBook = book
+            pendingExportBookId = book.book.id
             exportPdfLauncher.launch(PdfExport.sanitizePdfFileName(book.book.title))
         }
     }
 
     DisposableEffect(lifecycle, vm, shelfmarkVm, mangaVm) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                vm.onResume()
-                shelfmarkVm.onResume()
-                mangaVm.onResume()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    vm.onResume()
+                    shelfmarkVm.onResume()
+                    mangaVm.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    shelfmarkVm.onPause()
+                }
+                else -> {}
             }
         }
         lifecycle.lifecycle.addObserver(observer)
@@ -226,34 +233,6 @@ fun DandelionApp(
     LaunchedEffect(shelfmarkMessage) { shelfmarkMessage?.let { snackbar.showSnackbar(it); shelfmarkVm.message.value = null } }
     LaunchedEffect(mangaMessage) { mangaMessage?.let { snackbar.showSnackbar(it); mangaVm.message.value = null } }
 
-    // Close the Shelfmark -> Calibre-Web loop: auto-trigger incremental OPDS refresh when a download hits COMPLETE.
-    LaunchedEffect(shelfmarkStatus.completed, connection?.libraryKey) {
-        val completed = shelfmarkStatus.completed
-        if (!shelfmarkCompletedPrimed) {
-            seenCompletedShelfmarkIds.clear()
-            seenCompletedShelfmarkIds.addAll(completed.map { it.id })
-            shelfmarkCompletedPrimed = true
-            return@LaunchedEffect
-        }
-        val newlyCompleted = completed.filter { it.id !in seenCompletedShelfmarkIds }
-        if (newlyCompleted.isNotEmpty()) {
-            seenCompletedShelfmarkIds.addAll(newlyCompleted.map { it.id })
-            if (connection != null) {
-                vm.repository.refresh(forceFull = false)
-                // Give Calibre-Web-Automated ingest a few seconds if not immediately indexed on first refresh.
-                delay(10_000L)
-                val currentBooks = vm.ui.value.allBooks
-                val stillMissing = newlyCompleted.any { item ->
-                    val authors = item.author.split(",", "&").map { it.trim() }.filter { it.isNotBlank() }
-                    findMatchingLibraryBook(item.title, authors, currentBooks) == null
-                }
-                if (stillMissing && connection != null) {
-                    vm.repository.refresh(forceFull = false)
-                }
-            }
-        }
-    }
-
     val openLibraryBookFromShelfmark: (app.dandelion.reader.data.LibraryBook) -> Unit = { book ->
         shelfmarkVm.closeBook()
         shelfmarkVm.closeActivitySheet()
@@ -265,7 +244,7 @@ fun DandelionApp(
         }
     }
 
-    val isFreshInstall = connection == null && !hasLocalBooks && shelfmarkConnection == null && mangaConnection == null
+    val isFreshInstall = connection == null && !hasLocalBooks && shelfmarkConnection == null && mangaConnection == null && error == null && shelfmarkError == null
 
     when {
         !ready -> Box(Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) {
@@ -282,6 +261,7 @@ fun DandelionApp(
                         isAdding = mangaAdding,
                         busy = mangaConnecting,
                         error = mangaError,
+                        testResult = mangaTestResult,
                         onBack = {
                             if (mangaConnection != null) {
                                 mangaVm.editConnection(false)
@@ -294,6 +274,9 @@ fun DandelionApp(
                         onSwitchToBooks = { onboardingCalibre = false; vm.appMode(AppMode.BOOKS) },
                         onConnect = { routes, authMode, user, pass, token, name ->
                             mangaVm.connect(routes, authMode, user, pass, token, target?.id, name)
+                        },
+                        onTestConnection = { routes, authMode, user, pass, token ->
+                            mangaVm.testConnection(routes, authMode, user, pass, token)
                         },
                         onRemove = target?.let { server -> { mangaVm.removeServer(server.id) } },
                     )
@@ -347,11 +330,15 @@ fun DandelionApp(
                     existing = shelfmarkConnection,
                     busy = shelfmarkConnecting,
                     error = shelfmarkError,
+                    testResult = shelfmarkTestResult,
                     onBack = { shelfmarkVm.editConnection(false) },
-                    onConnect = { address, apiKey, allowHttp, name ->
-                        shelfmarkVm.connect(address, apiKey, allowHttp, name) {
+                    onConnect = { routes, apiKey, name ->
+                        shelfmarkVm.connect(routes, apiKey, name) {
                             vm.destination(Destination.BROWSE)
                         }
+                    },
+                    onTestConnection = { routes, apiKey ->
+                        shelfmarkVm.testConnection(routes, apiKey)
                     },
                     onRemove = shelfmarkConnection?.let { { shelfmarkVm.disconnect() } },
                 )
@@ -373,13 +360,15 @@ fun DandelionApp(
 
         (connection == null && !hasLocalBooks && shelfmarkConnection == null) || editing || adding -> {
             val target = if (adding) null else connection
+            val canGoBackFromConnection = connection != null || hasLocalBooks || shelfmarkConnection != null || onboardingCalibre || mangaConnection != null
             Box(Modifier.fillMaxSize()) {
                 ConnectionScreen(
                     existing = target,
-                    canGoBack = true,
+                    canGoBack = canGoBackFromConnection,
                     isAdding = adding,
                     busy = connecting,
                     error = error,
+                    testResult = connectionTestResult,
                     onBack = {
                         if (connection != null || hasLocalBooks || shelfmarkConnection != null) {
                             vm.editConnection(false)
@@ -393,6 +382,9 @@ fun DandelionApp(
                     onConnect = { routes, user, pass, name ->
                         onboardingCalibre = false
                         vm.connect(routes, user, pass, target?.id, name)
+                    },
+                    onTestConnection = { routes, user, pass ->
+                        vm.testConnection(routes, user, pass)
                     },
                     onRemove = target?.let { server -> { vm.removeServer(server.id) } },
                     onOpenLocalPdf = openLocalPdf,

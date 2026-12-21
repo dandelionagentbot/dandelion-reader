@@ -1,9 +1,13 @@
 package app.dandelion.reader.network
 
 import app.dandelion.reader.BuildConfig
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -16,6 +20,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
@@ -23,6 +28,8 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+class ShelfmarkHttpException(val statusCode: Int, message: String) : CatalogException(message)
 
 data class ShelfmarkSortOption(
     val label: String,
@@ -236,7 +243,11 @@ class ShelfmarkClient(
 
     suspend fun getReleaseSources(useProbe: Boolean = false): List<ShelfmarkReleaseSource> {
         val raw = getJson("/api/release-sources", useProbe = useProbe)
-        val arr = JSONArray(raw)
+        val arr = try {
+            JSONArray(raw)
+        } catch (e: JSONException) {
+            throw CatalogException("Shelfmark returned an unreadable response. Check your server URL.", e)
+        }
         return parseReleaseSources(arr)
     }
 
@@ -245,7 +256,37 @@ class ShelfmarkClient(
         page: Int = 1,
         limit: Int = 24,
         sort: String = "relevance",
+        directMode: Boolean = false,
+        source: String? = null,
     ): ShelfmarkSearchPage {
+        if (directMode) {
+            val builder = checkedUrl("/api/search").newBuilder()
+                .addQueryParameter("query", query.trim())
+                .addQueryParameter("content_type", "ebook")
+            if (!source.isNullOrBlank()) builder.addQueryParameter("source", source)
+            val raw = getJson(builder.build().toString())
+            val trimmed = raw.trim()
+            return if (trimmed.startsWith("[")) {
+                val arr = try {
+                    JSONArray(trimmed)
+                } catch (e: JSONException) {
+                    throw CatalogException("Shelfmark returned an unreadable search response.", e)
+                }
+                parseDirectSearchArray(arr, fallbackQuery = query, fallbackPage = page, fallbackSource = source.orEmpty())
+            } else {
+                val json = try {
+                    JSONObject(trimmed)
+                } catch (e: JSONException) {
+                    throw CatalogException("Shelfmark returned an unreadable search response.", e)
+                }
+                if (json.has("books")) {
+                    parseSearchPage(json, fallbackQuery = query, fallbackPage = page)
+                } else {
+                    val arr = json.optJSONArray("results") ?: json.optJSONArray("releases") ?: JSONArray()
+                    parseDirectSearchArray(arr, fallbackQuery = query, fallbackPage = page, fallbackSource = source.orEmpty())
+                }
+            }
+        }
         val url = checkedUrl("/api/metadata/search").newBuilder()
             .addQueryParameter("query", query.trim())
             .addQueryParameter("limit", limit.coerceIn(1, 50).toString())
@@ -285,8 +326,8 @@ class ShelfmarkClient(
         return try {
             val json = getJsonObject("/api/activity/snapshot", useProbe = true)
             parseActivitySnapshot(json)
-        } catch (e: CatalogException) {
-            if (e.message?.contains("HTTP 404") == true || e.message?.contains("not found", ignoreCase = true) == true) {
+        } catch (e: ShelfmarkHttpException) {
+            if (e.statusCode == 404) {
                 val json = getJsonObject("/api/status", useProbe = true)
                 parseStatus(json)
             } else {
@@ -314,28 +355,40 @@ class ShelfmarkClient(
     }
 
     suspend fun fetchCoverBytes(coverUrl: String, maxBytes: Long = 5L * 1024 * 1024): ByteArray? = withContext(Dispatchers.IO) {
-        val url = runCatching { checkedUrl(coverUrl) }.getOrNull() ?: return@withContext null
-        val request = buildRequest(url, method = "GET", accept = "image/*")
-        val call = probeClient.newCall(request)
-        val response = call.await()
-        response.use { resp ->
-            if (!resp.isSuccessful) return@withContext null
-            val body = resp.body ?: return@withContext null
-            if (body.contentLength() > maxBytes) return@withContext null
-            val source = body.source()
-            val buffer = okio.Buffer()
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val read = source.read(buffer, 8192)
-                if (read == -1L) break
-                if (buffer.size > maxBytes) return@withContext null
-            }
-            buffer.readByteArray()
+        val resolved = connection.resolvePath(coverUrl)
+        var url = resolved.toHttpUrlOrNull() ?: return@withContext null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return@withContext null
+        if (!url.isHttps && !(ServerAddress.sameOrigin(connection.url, url) && connection.allowHttp)) {
+            return@withContext null
         }
+        repeat(5) {
+            val sameOrigin = ServerAddress.sameOrigin(connection.url, url)
+            val request = buildRequest(url, method = "GET", accept = "image/*", includeApiKey = sameOrigin)
+            val call = probeClient.newCall(request)
+            val response = call.await()
+            if (response.code in listOf(301, 302, 303, 307, 308)) {
+                val next = response.header("Location")?.let(url::resolve)
+                response.close()
+                if (next == null || next.username.isNotEmpty() || next.password.isNotEmpty()) return@withContext null
+                if (!next.isHttps && !(ServerAddress.sameOrigin(connection.url, next) && connection.allowHttp)) {
+                    return@withContext null
+                }
+                url = next
+            } else {
+                return@withContext readBytesCancellable(response, call, maxBytes)
+            }
+        }
+        null
     }
 
-    private suspend fun getJsonObject(pathOrUrl: String, useProbe: Boolean = false): JSONObject =
-        JSONObject(getJson(pathOrUrl, useProbe = useProbe))
+    private suspend fun getJsonObject(pathOrUrl: String, useProbe: Boolean = false): JSONObject {
+        val raw = getJson(pathOrUrl, useProbe = useProbe)
+        return try {
+            JSONObject(raw)
+        } catch (e: JSONException) {
+            throw CatalogException("Shelfmark returned an unreadable response. Check your server URL or proxy.", e)
+        }
+    }
 
     private suspend fun getJson(pathOrUrl: String, useProbe: Boolean = false): String =
         requestText("GET", pathOrUrl, body = null, useProbe = useProbe)
@@ -348,11 +401,12 @@ class ShelfmarkClient(
         pathOrUrl: String,
         body: String?,
         useProbe: Boolean,
+        maxBytes: Long = MAX_JSON_BYTES,
     ): String = withContext(Dispatchers.IO) {
         var url = checkedUrl(pathOrUrl)
         val http = if (useProbe) probeClient else client
         repeat(5) {
-            val request = buildRequest(url, method = method, body = body, accept = "application/json")
+            val request = buildRequest(url, method = method, body = body, accept = "application/json", includeApiKey = true)
             val call = http.newCall(request)
             val response = call.await()
             if (response.code in listOf(301, 302, 303, 307, 308)) {
@@ -360,20 +414,72 @@ class ShelfmarkClient(
                 response.close()
                 url = checkedUrl(next?.toString() ?: throw CatalogException("Shelfmark returned an invalid redirect."))
             } else {
-                response.use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (resp.code == 401 || resp.code == 403) {
-                        throw AuthenticationException()
-                    }
-                    if (!resp.isSuccessful) {
-                        val serverError = extractServerError(text)
-                        throw CatalogException(serverError ?: "Shelfmark returned HTTP ${resp.code}.")
-                    }
-                    return@withContext text
+                val code = response.code
+                val text = readTextCancellable(response, call, maxBytes)
+                if (code == 401 || code == 403) {
+                    throw AuthenticationException()
                 }
+                if (code !in 200..299) {
+                    val serverError = extractServerError(text)
+                    throw ShelfmarkHttpException(code, serverError ?: "Shelfmark returned HTTP $code.")
+                }
+                return@withContext text
             }
         }
         throw CatalogException("Shelfmark redirected too many times.")
+    }
+
+    private suspend fun readTextCancellable(response: Response, call: Call, maxBytes: Long): String = coroutineScope {
+        val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            response.use { resp ->
+                val body = resp.body ?: return@use ""
+                if (body.contentLength() > maxBytes) throw CatalogException("Shelfmark response is too large.")
+                val source = body.source()
+                val buffer = okio.Buffer()
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = source.read(buffer, 8192)
+                    if (read == -1L) break
+                    if (buffer.size > maxBytes) throw CatalogException("Shelfmark response is too large.")
+                }
+                buffer.readString(body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            cancellation.cancel()
+        }
+    }
+
+    private suspend fun readBytesCancellable(response: Response, call: Call, maxBytes: Long): ByteArray? = coroutineScope {
+        val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            response.use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body ?: return@use null
+                if (body.contentLength() > maxBytes) return@use null
+                val source = body.source()
+                val buffer = okio.Buffer()
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = source.read(buffer, 8192)
+                    if (read == -1L) break
+                    if (buffer.size > maxBytes) return@use null
+                }
+                buffer.readByteArray()
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        } finally {
+            cancellation.cancel()
+        }
     }
 
     private fun buildRequest(
@@ -381,12 +487,13 @@ class ShelfmarkClient(
         method: String,
         body: String? = null,
         accept: String = "application/json",
+        includeApiKey: Boolean = true,
     ): Request {
         val builder = Request.Builder()
             .url(url)
             .header("Accept", accept)
             .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}")
-        if (connection.apiKey.isNotBlank()) {
+        if (includeApiKey && connection.apiKey.isNotBlank()) {
             builder.header("X-Api-Key", connection.apiKey)
         }
         when (method) {
@@ -398,6 +505,7 @@ class ShelfmarkClient(
     }
 
     companion object {
+        private const val MAX_JSON_BYTES = 12L * 1024 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val FORMAT_TOKEN_REGEX = Regex("""\b(pdf|epub|mobi|azw3|fb2|djvu|cbz|cbr)\b""", RegexOption.IGNORE_CASE)
 
@@ -629,11 +737,59 @@ class ShelfmarkClient(
             return fromTitle?.uppercase(Locale.ROOT).orEmpty()
         }
 
+        internal fun parseDirectSearchArray(
+            arr: JSONArray,
+            fallbackQuery: String,
+            fallbackPage: Int,
+            fallbackSource: String,
+        ): ShelfmarkSearchPage {
+            val books = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optNullableString("title") ?: continue
+                    val id = obj.optNullableString("id") ?: obj.optNullableString("source_id") ?: continue
+                    val source = obj.optNullableString("source") ?: fallbackSource.ifBlank { "direct" }
+                    val authors = obj.optStringList("authors").ifEmpty {
+                        listOfNotNull(obj.optNullableString("author"))
+                    }
+                    val format = obj.optNullableString("format")?.uppercase(Locale.ROOT)
+                    val size = obj.optNullableString("size")
+                    val fields = buildList {
+                        if (!format.isNullOrBlank()) add(ShelfmarkDisplayField(label = "Format", value = format))
+                        if (!size.isNullOrBlank()) add(ShelfmarkDisplayField(label = "Size", value = size))
+                    }
+                    add(
+                        ShelfmarkBook(
+                            provider = source,
+                            providerDisplayName = source.replaceFirstChar { it.uppercase(Locale.ROOT) },
+                            providerId = id,
+                            title = title,
+                            authors = authors,
+                            coverUrl = obj.optNullableString("preview") ?: obj.optNullableString("cover_url"),
+                            publishYear = obj.optString("year").toIntOrNull(),
+                            publisher = obj.optNullableString("publisher"),
+                            displayFields = fields,
+                        ),
+                    )
+                }
+            }
+            return ShelfmarkSearchPage(
+                books = books,
+                page = fallbackPage,
+                hasMore = false,
+                totalFound = books.size,
+                provider = fallbackSource.ifBlank { "direct" },
+                query = fallbackQuery,
+            )
+        }
+
         internal fun buildDownloadPayload(book: ShelfmarkBook, release: ShelfmarkRelease): JSONObject {
             val extra = runCatching { JSONObject(release.extraJson) }.getOrElse { JSONObject() }
             return JSONObject().apply {
                 put("source", release.source)
                 put("source_id", release.sourceId)
+                if (book.provider.isNotBlank()) put("provider", book.provider)
+                if (book.providerId.isNotBlank()) put("provider_id", book.providerId)
                 put("title", book.title)
                 put("author", book.authorText)
                 book.publishYear?.let { put("year", it.toString()) }

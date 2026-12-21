@@ -54,6 +54,38 @@ class LibraryRepository(
     suspend fun connect(address: String, username: String, password: String, allowHttp: Boolean): Connection =
         connect(listOf(RouteDraft(address, allowHttp)), username, password)
 
+    suspend fun testConnection(
+        routes: List<RouteDraft>,
+        username: String,
+        password: String,
+    ): String = withContext(Dispatchers.IO) {
+        val cleaned = routes.filter { it.address.isNotBlank() }
+        require(cleaned.isNotEmpty()) { "Enter your server address." }
+        val planned = cleaned.map { draft ->
+            val candidates = ServerAddress.candidates(draft.address, draft.allowHttp)
+            Triple(draft, candidates, draft.allowHttp && candidates.first().scheme == "http")
+        }
+        val trimmedUser = username.trim()
+        var failure: Exception? = null
+        var reachable = 0
+        for ((index, entry) in planned.withIndex()) {
+            val (_, candidates, allowHttp) = entry
+            val client = if (index < planned.lastIndex) TrustedHttp.probeClient else TrustedHttp.baseClient
+            for (url in candidates) {
+                val tentative = Connection(url.toString(), trimmedUser, password, allowHttp)
+                try {
+                    OpdsClient(TrustedHttp(tentative, client)).validate()
+                    reachable++
+                    break
+                } catch (e: CancellationException) { throw e }
+                catch (e: AuthenticationException) { throw e }
+                catch (e: Exception) { if (failure == null) failure = e }
+            }
+        }
+        if (reachable == 0) throw (failure ?: CatalogException("Could not connect to the OPDS catalog."))
+        if (planned.size > 1) "Connected ($reachable of ${planned.size} routes reachable)" else "Connection successful"
+    }
+
     suspend fun connect(
         routes: List<RouteDraft>,
         username: String,
@@ -69,29 +101,27 @@ class LibraryRepository(
             Triple(draft, candidates, draft.allowHttp && candidates.first().scheme == "http")
         }
         val trimmedUser = username.trim()
-        var validatedRoute: ServerRoute? = null
-        var validatedIndex = -1
+        val validatedByIndex = HashMap<Int, ServerRoute>()
         var failure: Exception? = null
         for ((index, entry) in planned.withIndex()) {
             val (_, candidates, allowHttp) = entry
-            val client = if (index < planned.lastIndex) TrustedHttp.probeClient else TrustedHttp.baseClient
+            val client = if (validatedByIndex.isNotEmpty() || index < planned.lastIndex) TrustedHttp.probeClient else TrustedHttp.baseClient
             for (url in candidates) {
                 val tentative = Connection(url.toString(), trimmedUser, password, allowHttp)
                 try {
                     val (validated, _) = OpdsClient(TrustedHttp(tentative, client)).validate()
-                    validatedRoute = ServerRoute(validated.endpoint, allowHttp, validated.searchTemplate)
-                    validatedIndex = index
+                    validatedByIndex[index] = ServerRoute(validated.endpoint, allowHttp, validated.searchTemplate)
                     break
                 } catch (e: CancellationException) { throw e }
                 catch (e: AuthenticationException) { throw e }
                 catch (e: Exception) { if (failure == null) failure = e }
             }
-            if (validatedRoute != null) break
         }
-        val active = validatedRoute ?: throw (failure ?: CatalogException("Could not connect to the OPDS catalog."))
+        val activeIndex = (planned.indices).firstOrNull { it in validatedByIndex }
+            ?: throw (failure ?: CatalogException("Could not connect to the OPDS catalog."))
+        val active = validatedByIndex.getValue(activeIndex)
         val finalRoutes = planned.mapIndexed { index, (_, candidates, allowHttp) ->
-            if (index == validatedIndex) active
-            else ServerRoute(candidates.first().toString().trimEnd('/'), allowHttp)
+            validatedByIndex[index] ?: ServerRoute(candidates.first().toString().trimEnd('/'), allowHttp)
         }.distinctBy { it.endpoint }
 
         val serverId = existingId ?: run {
@@ -131,6 +161,7 @@ class LibraryRepository(
             removeDownload(book.id)
             book.coverPath?.let { File(it).delete() }
             markUnread(book.id)
+            dao.deleteBookmarksForBook(book.id)
         }
         dao.deleteBooksForLibrary(serverId)
         preferences.clearValidator(serverId)
@@ -151,7 +182,7 @@ class LibraryRepository(
         var lastError: Exception? = null
         for ((index, route) in routes.withIndex()) {
             val routed = connection.withRoute(route)
-            val client = if (index < routes.lastIndex) TrustedHttp.probeClient else TrustedHttp.baseClient
+            val client = if (index < routes.lastIndex) TrustedHttp.failoverClient else TrustedHttp.baseClient
             val http = TrustedHttp(routed, client)
             try {
                 val result = block(routed, http)
@@ -173,9 +204,15 @@ class LibraryRepository(
     private fun isFailoverEligible(error: Exception): Boolean =
         error is IOException &&
             error !is AuthenticationException &&
-            error !is CatalogException &&
             error !is InsufficientStorageException &&
-            error !is InvalidPdfException
+            error !is InvalidPdfException &&
+            (error !is CatalogException || isTransientCatalogError(error))
+
+    private fun isTransientCatalogError(error: CatalogException): Boolean {
+        val msg = error.message.orEmpty()
+        return msg.contains("HTTP 502") || msg.contains("HTTP 503") || msg.contains("HTTP 504") ||
+            msg.contains("not found", ignoreCase = true) || msg.contains("unreadable", ignoreCase = true)
+    }
 
     @Synchronized fun refresh() = refresh(forceFull = true)
 
@@ -211,7 +248,19 @@ class LibraryRepository(
                     count = 0
                     val syncResult = OpdsClient(clientHttp).synchronizeIncremental(generation, validator) { batch ->
                         currentCoroutineContext().ensureActive()
-                        val merged = batch.map { book -> book.copy(coverPath = old[book.id]?.coverPath?.takeIf { File(it).isFile }) }
+                        val merged = batch.map { book ->
+                            val prev = old[book.id]
+                            val effectivePublishedAt = when {
+                                book.publishedAt > 0L -> book.publishedAt
+                                prev != null && prev.publishedAt > 0L -> prev.publishedAt
+                                prev != null && prev.seenAt > 0L -> prev.seenAt
+                                else -> generation
+                            }
+                            book.copy(
+                                coverPath = prev?.coverPath?.takeIf { File(it).isFile },
+                                publishedAt = effectivePublishedAt,
+                            )
+                        }
                         dao.upsertBooks(merged)
                         count += batch.size
                         mutableSync.value = SyncStatus(active = true, count = count)
@@ -273,12 +322,20 @@ class LibraryRepository(
     suspend fun searchServer(query: String) = withContext(Dispatchers.IO) {
         val connection = connections.connection.value ?: return@withContext
         withFailover(connection) { _, http ->
+            val coversToCache = ArrayList<BookEntity>()
             OpdsClient(http).search(query) { batch ->
                 val merged = batch.map { incoming -> dao.book(incoming.id)?.let {
-                    incoming.copy(coverPath = it.coverPath?.takeIf { path -> File(path).isFile }, seenAt = it.seenAt)
+                    incoming.copy(
+                        coverPath = it.coverPath?.takeIf { path -> File(path).isFile },
+                        seenAt = it.seenAt,
+                        publishedAt = incoming.publishedAt.takeIf { ts -> ts > 0L } ?: it.publishedAt,
+                    )
                 } ?: incoming }
                 dao.upsertBooks(merged)
-                merged.filter { it.coverUrl != null && it.coverPath == null }.forEach { cacheCover(http, it) }
+                coversToCache += merged.filter { it.coverUrl != null && it.coverPath == null }
+            }
+            if (coversToCache.isNotEmpty()) {
+                scheduleCoverSync(http, coversToCache.distinctBy { it.id })
             }
         }
     }
@@ -375,7 +432,7 @@ class LibraryRepository(
         }
     }
 
-    suspend fun cancelDownload(id: String) {
+    suspend fun cancelDownload(id: String) = withContext(Dispatchers.IO) {
         work.cancelUniqueWork(workName(id)).result.awaitResult()
         downloadMutation.withLock {
             downloadOwners.remove(id)
@@ -391,6 +448,7 @@ class LibraryRepository(
         cancelDownload(id)
         downloadMutation.withLock {
             deletePartialFiles(id)
+            PdfExport.removeStagedShare(context, id)
             val file = pdfFile(id)
             onPdfRemoved?.invoke(id, file)
             if (file.exists() && !file.delete()) throw IOException("Could not remove this local PDF.")
@@ -443,6 +501,7 @@ class LibraryRepository(
             val authors = info.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
             val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: renderLocalCover(bookId, destination)?.path
             val searchText = normalizeSearch("$title ${authors.joinToString(" ")} local")
+            val now = System.currentTimeMillis()
             val entity = BookEntity(
                 id = bookId,
                 libraryKey = LOCAL_LIBRARY_KEY,
@@ -458,8 +517,10 @@ class LibraryRepository(
                 pdfBytes = destination.length(),
                 revision = contentHash.take(12),
                 searchText = searchText,
-                seenAt = System.currentTimeMillis(),
+                seenAt = now,
                 available = true,
+                publishedAt = existing?.publishedAt?.takeIf { it > 0L } ?: now,
+                formats = listOf("PDF"),
             )
             dao.upsertBooks(listOf(entity))
             entity
@@ -470,6 +531,34 @@ class LibraryRepository(
             temp.delete()
             throw e
         }
+    }
+
+    suspend fun updateLocalBookMetadata(
+        id: String,
+        title: String,
+        authors: List<String>,
+        series: String,
+        tags: List<String>,
+        description: String,
+    ) = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim().ifBlank { "Untitled" }
+        val cleanAuthors = authors.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanSeries = series.trim()
+        val cleanTags = tags.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanDescription = description.trim()
+        val searchText = normalizeSearch(
+            listOf(cleanTitle, cleanAuthors.joinToString(" "), cleanTags.joinToString(" "), cleanSeries, cleanDescription, "local")
+                .joinToString(" "),
+        )
+        dao.updateLocalBookMetadata(
+            id = id,
+            title = cleanTitle,
+            authors = cleanAuthors,
+            series = cleanSeries,
+            tags = cleanTags,
+            description = cleanDescription,
+            searchText = searchText,
+        )
     }
 
     suspend fun removeLocalBook(id: String) = withContext(Dispatchers.IO) {
@@ -648,6 +737,7 @@ class LibraryRepository(
         fun workName(id: String) = "pdf-${stableHash(id)}"
         fun userMessage(error: Throwable): String = when (error) {
             is AuthenticationException -> "Check your username and password."
+            is SecurityException -> "This PDF is password-protected."
             is InsufficientStorageException -> "Not enough storage for this PDF."
             is InvalidPdfException -> "The server returned an incomplete or invalid PDF. Try downloading it again."
             is javax.net.ssl.SSLException -> "The server's TLS certificate could not be verified."

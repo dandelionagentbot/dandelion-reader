@@ -2,6 +2,9 @@
 <network-security-config>
     <!-- Local HTTP is gated by the encrypted per-origin user approval in TrustedHttp. -->
     <base-config cleartextTrafficPermitted="true">
-        <trust-anchors><certificates src="system" /></trust-anchors>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
     </base-config>
 </network-security-config>

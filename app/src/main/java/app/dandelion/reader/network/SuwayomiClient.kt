@@ -1,10 +1,16 @@
 package app.dandelion.reader.network
 
 import app.dandelion.reader.BuildConfig
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -14,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -71,7 +78,33 @@ data class RemoteMangaChapter(
     val lastPageRead: Int = 0,
     val lastReadAt: Long = 0L,
     val isDownloaded: Boolean = false,
+    val sourceOrder: Int = 0,
 )
+
+data class SuwayomiLibraryUpdateStatus(
+    val isRunning: Boolean = false,
+    val totalJobs: Int = 0,
+    val finishedJobs: Int = 0,
+    val failedJobs: Int = 0,
+    val skippedJobs: Int = 0,
+)
+
+data class SuwayomiServerDownloadItem(
+    val chapterRemoteId: Int,
+    val mangaRemoteId: Int,
+    val mangaTitle: String,
+    val chapterName: String,
+    val state: String,
+    val progress: Float,
+    val tries: Int = 0,
+)
+
+data class SuwayomiServerDownloadStatus(
+    val state: String = "STOPPED",
+    val queue: List<SuwayomiServerDownloadItem> = emptyList(),
+) {
+    val isRunning: Boolean get() = state.equals("STARTED", ignoreCase = true)
+}
 
 data class RemoteMangaUpdate(
     val chapter: RemoteMangaChapter,
@@ -124,6 +157,9 @@ class SuwayomiClient(
     var connection: SuwayomiConnection = connection
         private set
 
+    private val authMutex = Mutex()
+    private val sessionCookies = ConcurrentHashMap<String, String>()
+
     fun checkedUrl(value: String): HttpUrl {
         val resolved = connection.resolveMediaUrl(value)
         val url = resolved.toHttpUrlOrNull() ?: throw CatalogException("Suwayomi returned an invalid URL.")
@@ -136,11 +172,75 @@ class SuwayomiClient(
     }
 
     suspend fun authenticateIfNeeded(): SuwayomiConnection {
-        if (connection.authMode == SuwayomiAuthMode.SIMPLE_LOGIN && connection.bearerToken.isBlank()) {
-            val tokens = login(connection.username, connection.password)
-            updateTokens(tokens.accessToken, tokens.refreshToken)
+        when (connection.authMode) {
+            SuwayomiAuthMode.SIMPLE_LOGIN -> {
+                if (connection.bearerToken.isBlank()) {
+                    authMutex.withLock {
+                        if (connection.bearerToken.isBlank()) {
+                            val tokens = login(connection.username, connection.password)
+                            updateTokens(tokens.accessToken, tokens.refreshToken)
+                        }
+                    }
+                }
+            }
+            SuwayomiAuthMode.COOKIE_LOGIN -> {
+                if (sessionCookies.isEmpty()) {
+                    authMutex.withLock {
+                        if (sessionCookies.isEmpty()) {
+                            loginWithCookie(connection.username, connection.password)
+                        }
+                    }
+                }
+            }
+            else -> Unit
         }
         return connection
+    }
+
+    internal suspend fun loginWithCookie(username: String, password: String): Boolean = withContext(Dispatchers.IO) {
+        val loginUrl = checkedUrl("/login.html")
+        val form = FormBody.Builder()
+            .add("user", username)
+            .add("pass", password)
+            .build()
+        val request = Request.Builder()
+            .url(loginUrl)
+            .post(form)
+            .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}")
+            .build()
+        val call = client.newCall(request)
+        val response = call.awaitResponse()
+        response.use { resp ->
+            captureCookies(resp)
+            if (resp.code == 401 || resp.code == 403) throw AuthenticationException()
+            val location = resp.header("Location").orEmpty()
+            if (location.contains("login", ignoreCase = true) && sessionCookies.isEmpty()) {
+                throw AuthenticationException()
+            }
+            if (resp.code !in 200..399) {
+                throw CatalogException("Suwayomi cookie login returned HTTP ${resp.code}.")
+            }
+            if (sessionCookies.isEmpty()) {
+                throw AuthenticationException()
+            }
+            true
+        }
+    }
+
+    private fun captureCookies(response: Response) {
+        for (raw in response.headers("Set-Cookie")) {
+            val pair = raw.substringBefore(';').trim()
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val name = pair.substring(0, eq).trim()
+                val value = pair.substring(eq + 1).trim()
+                if (value.isEmpty() || raw.contains("Max-Age=0", ignoreCase = true)) {
+                    sessionCookies.remove(name)
+                } else {
+                    sessionCookies[name] = value
+                }
+            }
+        }
     }
 
     suspend fun aboutServer(): SuwayomiServerInfo {
@@ -250,12 +350,18 @@ class SuwayomiClient(
                     vars,
                 ).optJSONObject("fetchMangaAndChapters")?.optJSONObject("manga")
             } catch (e: CatalogException) {
-                try {
-                    executeGraphQLWithFallback(FETCH_MANGA_MUTATION, FETCH_MANGA_FALLBACK_MUTATION, vars)
-                        .optJSONObject("fetchManga")
-                        ?.optJSONObject("manga")
-                } catch (_: CatalogException) {
-                    executeGraphQLWithFallback(MANGA_DETAIL_QUERY, MANGA_DETAIL_FALLBACK_QUERY, vars).optJSONObject("manga")
+                if (isFieldUndefinedError(e)) {
+                    try {
+                        executeGraphQLWithFallback(FETCH_MANGA_MUTATION, FETCH_MANGA_FALLBACK_MUTATION, vars)
+                            .optJSONObject("fetchManga")
+                            ?.optJSONObject("manga")
+                    } catch (e2: CatalogException) {
+                        if (isFieldUndefinedError(e2)) {
+                            executeGraphQLWithFallback(MANGA_DETAIL_QUERY, MANGA_DETAIL_FALLBACK_QUERY, vars).optJSONObject("manga")
+                        } else throw e2
+                    }
+                } else {
+                    throw e
                 }
             }
         } else {
@@ -334,13 +440,93 @@ class SuwayomiClient(
     suspend fun fetchRecentUpdates(limit: Int = 100): List<RemoteMangaUpdate> {
         val vars = JSONObject().put("first", limit)
         val data = try {
-            executeGraphQL(RECENT_UPDATES_QUERY, vars)
+            executeGraphQLWithFallback(RECENT_UPDATES_QUERY, RECENT_UPDATES_COMPAT_QUERY, vars)
         } catch (e: CatalogException) {
-            // Compatibility fallback for Suwayomi schemas without `inLibrary` on ChapterFilterInput.
-            executeGraphQL(RECENT_UPDATES_FALLBACK_QUERY, vars)
+            if (isFieldUndefinedError(e)) {
+                // Compatibility fallback for Suwayomi schemas without `inLibrary` on ChapterFilterInput.
+                executeGraphQLWithFallback(RECENT_UPDATES_FALLBACK_QUERY, RECENT_UPDATES_FALLBACK_COMPAT_QUERY, vars)
+            } else {
+                throw e
+            }
         }
         val nodes = data.optJSONObject("chapters")?.optJSONArray("nodes") ?: JSONArray()
         return parseRecentUpdates(nodes)
+    }
+
+    suspend fun fetchLibraryUpdateStatus(): SuwayomiLibraryUpdateStatus {
+        val data = try {
+            executeGraphQL(LIBRARY_UPDATE_STATUS_QUERY)
+        } catch (e: CatalogException) {
+            if (isFieldUndefinedError(e)) {
+                executeGraphQL(LIBRARY_UPDATE_STATUS_FALLBACK_QUERY)
+            } else {
+                throw e
+            }
+        }
+        val status = data.optJSONObject("libraryUpdateStatus") ?: return SuwayomiLibraryUpdateStatus()
+        val jobs = status.optJSONObject("jobsInfo")
+        val isRunning = if (jobs != null && jobs.has("isRunning")) {
+            jobs.optBoolean("isRunning", false)
+        } else {
+            status.optBoolean("isRunning", false)
+        }
+        val total = jobs?.optInt("totalJobs", 0) ?: 0
+        val finished = jobs?.optInt("finishedJobs", 0) ?: 0
+        val failed = status.optJSONObject("failedJobs")?.optJSONObject("mangas")?.optInt("totalCount", 0) ?: 0
+        val skipped = status.optJSONObject("skippedJobs")?.optJSONObject("mangas")?.optInt("totalCount", 0) ?: 0
+        return SuwayomiLibraryUpdateStatus(
+            isRunning = isRunning,
+            totalJobs = total,
+            finishedJobs = finished,
+            failedJobs = failed,
+            skippedJobs = skipped,
+        )
+    }
+
+    suspend fun fetchDownloadStatus(): SuwayomiServerDownloadStatus {
+        val data = executeGraphQL(DOWNLOAD_STATUS_QUERY)
+        val status = data.optJSONObject("downloadStatus") ?: return SuwayomiServerDownloadStatus()
+        val state = status.optString("state", "STOPPED")
+        val queueArr = status.optJSONArray("queue") ?: JSONArray()
+        val items = buildList {
+            for (i in 0 until queueArr.length()) {
+                val entry = queueArr.optJSONObject(i) ?: continue
+                val chapter = entry.optJSONObject("chapter") ?: continue
+                val manga = entry.optJSONObject("manga")
+                add(
+                    SuwayomiServerDownloadItem(
+                        chapterRemoteId = chapter.optInt("id", 0),
+                        mangaRemoteId = manga?.optInt("id", 0) ?: chapter.optInt("mangaId", 0),
+                        mangaTitle = manga?.optString("title", "Manga").orEmpty(),
+                        chapterName = chapter.optString("name", "Chapter"),
+                        state = entry.optString("state", "QUEUED"),
+                        progress = entry.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
+                        tries = entry.optInt("tries", 0),
+                    ),
+                )
+            }
+        }
+        return SuwayomiServerDownloadStatus(state = state, queue = items)
+    }
+
+    suspend fun startServerDownloader() {
+        executeGraphQL(START_DOWNLOADER_MUTATION)
+    }
+
+    suspend fun stopServerDownloader() {
+        executeGraphQL(STOP_DOWNLOADER_MUTATION)
+    }
+
+    suspend fun clearServerDownloader() {
+        executeGraphQL(CLEAR_DOWNLOADER_MUTATION)
+    }
+
+    suspend fun dequeueServerDownloads(chapterIds: List<Int>) {
+        if (chapterIds.isEmpty()) return
+        val arr = JSONArray()
+        chapterIds.distinct().forEach { arr.put(it) }
+        val input = JSONObject().put("ids", arr)
+        executeGraphQL(DEQUEUE_CHAPTER_DOWNLOADS_MUTATION, JSONObject().put("input", input))
     }
 
     suspend fun fetchSources(): List<RemoteMangaSource> {
@@ -546,52 +732,108 @@ class SuwayomiClient(
             ).build()
             val call = client.newCall(request)
             val response = call.awaitResponse()
+            captureCookies(response)
             if (response.code in listOf(301, 302, 303, 307, 308)) {
-                val next = response.header("Location")?.let(url::resolve)
+                val location = response.header("Location")
                 response.close()
+                if (connection.authMode == SuwayomiAuthMode.COOKIE_LOGIN && location?.contains("login", ignoreCase = true) == true) {
+                    if (allowRelogin && tryRefreshOrRelogin()) {
+                        return downloadMediaAttempt(urlOrPath, destination, maxBytes, allowRelogin = false)
+                    }
+                    throw AuthenticationException()
+                }
+                val next = location?.let(url::resolve)
                 url = checkedUrl(next?.toString() ?: throw CatalogException("Suwayomi returned an invalid redirect."))
             } else {
-                return response.use { resp ->
-                    if (resp.code == 401 || resp.code == 403) {
-                        if (allowRelogin && tryRefreshOrRelogin()) {
-                            return@use downloadMediaAttempt(urlOrPath, destination, maxBytes, allowRelogin = false)
-                        }
-                        throw AuthenticationException()
+                val code = response.code
+                if (code == 401 || code == 403) {
+                    response.close()
+                    if (allowRelogin && tryRefreshOrRelogin()) {
+                        return downloadMediaAttempt(urlOrPath, destination, maxBytes, allowRelogin = false)
                     }
-                    if (!resp.isSuccessful) {
-                        throw CatalogException("Image request failed with HTTP ${resp.code}.")
-                    }
-                    val body = resp.body ?: throw IOException("Empty image response.")
-                    if (body.contentLength() > maxBytes) throw IOException("Image exceeds maximum allowed size.")
-                    destination.parentFile?.mkdirs()
-                    val temp = File(destination.parentFile, "${destination.name}.${System.nanoTime()}.part")
-                    try {
-                        var total = 0L
-                        body.byteStream().use { input ->
-                            temp.outputStream().use { output ->
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    currentCoroutineContext().ensureActive()
-                                    val n = input.read(buf)
-                                    if (n == -1) break
-                                    total += n
-                                    if (total > maxBytes) throw IOException("Image exceeds maximum allowed size.")
-                                    output.write(buf, 0, n)
-                                }
-                            }
-                        }
-                        if (total <= 0L) throw IOException("Empty image file.")
-                        if (destination.exists()) destination.delete()
-                        if (!temp.renameTo(destination)) throw IOException("Could not save downloaded image.")
-                        total
-                    } catch (e: Exception) {
-                        temp.delete()
-                        throw e
-                    }
+                    throw AuthenticationException()
                 }
+                if (code !in 200..299) {
+                    response.close()
+                    throw CatalogException("Image request failed with HTTP $code.")
+                }
+                return streamMediaToFileCancellable(response, call, destination, maxBytes)
             }
         }
         throw CatalogException("Too many redirects while loading image.")
+    }
+
+    private suspend fun streamMediaToFileCancellable(
+        response: Response,
+        call: Call,
+        destination: File,
+        maxBytes: Long,
+    ): Long = coroutineScope {
+        val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            response.use { resp ->
+                val body = resp.body ?: throw IOException("Empty image response.")
+                if (body.contentLength() > maxBytes) throw IOException("Image exceeds maximum allowed size.")
+                destination.parentFile?.mkdirs()
+                val temp = File(destination.parentFile, "${destination.name}.${System.nanoTime()}.part")
+                try {
+                    var total = 0L
+                    body.byteStream().use { input ->
+                        temp.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                total += n
+                                if (total > maxBytes) throw IOException("Image exceeds maximum allowed size.")
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    if (total <= 0L) throw IOException("Empty image file.")
+                    if (destination.exists()) destination.delete()
+                    if (!temp.renameTo(destination)) throw IOException("Could not save downloaded image.")
+                    total
+                } catch (e: Exception) {
+                    temp.delete()
+                    throw e
+                }
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            cancellation.cancel()
+        }
+    }
+
+    private suspend fun readGraphQLBodyCancellable(response: Response, call: Call, maxBytes: Long = MAX_GRAPHQL_BYTES): String = coroutineScope {
+        val cancellation = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            response.use { resp ->
+                val body = resp.body ?: return@use ""
+                if (body.contentLength() > maxBytes) throw CatalogException("Suwayomi response is too large.")
+                val source = body.source()
+                val buffer = okio.Buffer()
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = source.read(buffer, 8192)
+                    if (n == -1L) break
+                    if (buffer.size > maxBytes) throw CatalogException("Suwayomi response is too large.")
+                }
+                buffer.readString(body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            cancellation.cancel()
+        }
     }
 
     private suspend fun executeGraphQLWithFallback(
@@ -610,6 +852,7 @@ class SuwayomiClient(
         skipAuthHeader: Boolean = false,
         allowRelogin: Boolean = true,
     ): JSONObject = withContext(Dispatchers.IO) {
+        if (!skipAuthHeader) authenticateIfNeeded()
         val payload = JSONObject().put("query", query)
         if (variables != null) payload.put("variables", variables)
         val bodyBytes = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
@@ -625,13 +868,21 @@ class SuwayomiClient(
             ).build()
             val call = client.newCall(request)
             val response = call.awaitResponse()
+            captureCookies(response)
             if (response.code in listOf(301, 302, 303, 307, 308)) {
-                val next = response.header("Location")?.let(url::resolve)
+                val location = response.header("Location")
                 response.close()
+                if (connection.authMode == SuwayomiAuthMode.COOKIE_LOGIN && location?.contains("login", ignoreCase = true) == true) {
+                    if (allowRelogin && tryRefreshOrRelogin()) {
+                        return@withContext executeGraphQL(query, variables, skipAuthHeader = false, allowRelogin = false)
+                    }
+                    throw AuthenticationException()
+                }
+                val next = location?.let(url::resolve)
                 url = checkedUrl(next?.toString() ?: throw CatalogException("Suwayomi returned an invalid redirect."))
             } else {
                 val code = response.code
-                val rawBody = response.use { it.body?.string().orEmpty() }
+                val rawBody = readGraphQLBodyCancellable(response, call)
                 if (code == 401 || code == 403) {
                     if (allowRelogin && tryRefreshOrRelogin()) {
                         return@withContext executeGraphQL(query, variables, skipAuthHeader = false, allowRelogin = false)
@@ -657,7 +908,18 @@ class SuwayomiClient(
                         throw AuthenticationException()
                     }
                     val dataObj = root.optJSONObject("data")
-                    if (dataObj == null || dataObj.length() == 0) {
+                    val hasAnyNonNullData = dataObj != null && dataObj.length() > 0 && run {
+                        var nonNull = false
+                        val keys = dataObj.keys()
+                        while (keys.hasNext()) {
+                            if (!dataObj.isNull(keys.next())) {
+                                nonNull = true
+                                break
+                            }
+                        }
+                        nonNull
+                    }
+                    if (!hasAnyNonNullData) {
                         throw CatalogException(firstMsg.ifBlank { "Suwayomi GraphQL query failed." })
                     }
                 }
@@ -668,23 +930,31 @@ class SuwayomiClient(
         throw CatalogException("Suwayomi redirected too many times.")
     }
 
-    private suspend fun tryRefreshOrRelogin(): Boolean {
-        if (connection.authMode != SuwayomiAuthMode.SIMPLE_LOGIN) return false
-        if (connection.refreshToken.isNotBlank()) {
-            val refreshed = runCatching { refreshAccessToken(connection.refreshToken) }.getOrNull()
-            if (!refreshed.isNullOrBlank()) {
-                updateTokens(refreshed, connection.refreshToken)
-                return true
+    private suspend fun tryRefreshOrRelogin(): Boolean = authMutex.withLock {
+        when (connection.authMode) {
+            SuwayomiAuthMode.SIMPLE_LOGIN -> {
+                if (connection.refreshToken.isNotBlank()) {
+                    val refreshed = runCatching { refreshAccessToken(connection.refreshToken) }.getOrNull()
+                    if (!refreshed.isNullOrBlank()) {
+                        updateTokens(refreshed, connection.refreshToken)
+                        return@withLock true
+                    }
+                }
+                if (connection.username.isNotBlank() || connection.password.isNotBlank()) {
+                    val tokens = runCatching { login(connection.username, connection.password) }.getOrNull()
+                    if (tokens != null) {
+                        updateTokens(tokens.accessToken, tokens.refreshToken)
+                        return@withLock true
+                    }
+                }
+                false
             }
-        }
-        if (connection.username.isNotBlank() || connection.password.isNotBlank()) {
-            val tokens = runCatching { login(connection.username, connection.password) }.getOrNull()
-            if (tokens != null) {
-                updateTokens(tokens.accessToken, tokens.refreshToken)
-                return true
+            SuwayomiAuthMode.COOKIE_LOGIN -> {
+                sessionCookies.clear()
+                runCatching { loginWithCookie(connection.username, connection.password) }.getOrDefault(false)
             }
+            else -> false
         }
-        return false
     }
 
     private fun updateTokens(accessToken: String, refreshToken: String) {
@@ -704,18 +974,28 @@ class SuwayomiClient(
                     builder.header("Authorization", "Bearer ${connection.bearerToken}")
                 }
             }
+            SuwayomiAuthMode.COOKIE_LOGIN -> {
+                if (sessionCookies.isNotEmpty()) {
+                    val header = sessionCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    builder.header("Cookie", header)
+                }
+            }
         }
         return builder
     }
 
     companion object {
+        private const val MAX_GRAPHQL_BYTES = 16L * 1024 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         internal fun isFieldUndefinedError(error: CatalogException): Boolean {
             val msg = error.message.orEmpty()
             return msg.contains("FieldUndefined", ignoreCase = true) ||
                 msg.contains("is undefined", ignoreCase = true) ||
-                msg.contains("Validation error", ignoreCase = true)
+                msg.contains("Validation error", ignoreCase = true) ||
+                msg.contains("Cannot query field", ignoreCase = true) ||
+                msg.contains("Unknown argument", ignoreCase = true) ||
+                msg.contains("Unknown type", ignoreCase = true)
         }
 
         internal fun isAuthErrorMessage(message: String): Boolean {
@@ -818,6 +1098,7 @@ class SuwayomiClient(
             lastPageRead = n.optInt("lastPageRead", 0),
             lastReadAt = parseTimestamp(n.opt("lastReadAt")),
             isDownloaded = n.optBoolean("isDownloaded", false),
+            sourceOrder = n.optInt("sourceOrder", 0),
         )
 
         internal fun parseRecentUpdates(nodes: JSONArray): List<RemoteMangaUpdate> {
@@ -1073,6 +1354,7 @@ class SuwayomiClient(
             lastPageRead
             lastReadAt
             isDownloaded
+            sourceOrder
         """
 
         private const val CHAPTER_FIELDS_FALLBACK = """
@@ -1222,6 +1504,24 @@ class SuwayomiClient(
             }
         """
 
+        private const val RECENT_UPDATES_COMPAT_QUERY = """
+            query GetRecentUpdatesCompat(${'$'}first: Int!) {
+              chapters(filter: { inLibrary: { equalTo: true } }, orderBy: FETCHED_AT, orderByType: DESC, first: ${'$'}first) {
+                nodes {
+                  $CHAPTER_FIELDS_FALLBACK
+                  manga {
+                    id
+                    title
+                    thumbnailUrl
+                    source {
+                      displayName
+                    }
+                  }
+                }
+              }
+            }
+        """
+
         private const val RECENT_UPDATES_FALLBACK_QUERY = """
             query GetRecentUpdatesFallback(${'$'}first: Int!) {
               chapters(orderBy: FETCHED_AT, orderByType: DESC, first: ${'$'}first) {
@@ -1235,6 +1535,116 @@ class SuwayomiClient(
                       displayName
                     }
                   }
+                }
+              }
+            }
+        """
+
+        private const val RECENT_UPDATES_FALLBACK_COMPAT_QUERY = """
+            query GetRecentUpdatesFallbackCompat(${'$'}first: Int!) {
+              chapters(orderBy: FETCHED_AT, orderByType: DESC, first: ${'$'}first) {
+                nodes {
+                  $CHAPTER_FIELDS_FALLBACK
+                  manga {
+                    id
+                    title
+                    thumbnailUrl
+                    source {
+                      displayName
+                    }
+                  }
+                }
+              }
+            }
+        """
+
+        private const val LIBRARY_UPDATE_STATUS_QUERY = """
+            query GetLibraryUpdateStatus {
+              libraryUpdateStatus {
+                jobsInfo {
+                  isRunning
+                  totalJobs
+                  finishedJobs
+                }
+                failedJobs {
+                  mangas {
+                    totalCount
+                  }
+                }
+                skippedJobs {
+                  mangas {
+                    totalCount
+                  }
+                }
+              }
+            }
+        """
+
+        private const val LIBRARY_UPDATE_STATUS_FALLBACK_QUERY = """
+            query GetLibraryUpdateStatusFallback {
+              libraryUpdateStatus {
+                isRunning
+              }
+            }
+        """
+
+        private const val DOWNLOAD_STATUS_QUERY = """
+            query GetDownloadStatus {
+              downloadStatus {
+                state
+                queue {
+                  state
+                  progress
+                  tries
+                  chapter {
+                    id
+                    mangaId
+                    name
+                  }
+                  manga {
+                    id
+                    title
+                  }
+                }
+              }
+            }
+        """
+
+        private const val START_DOWNLOADER_MUTATION = """
+            mutation StartDownloader {
+              startDownloader(input: {}) {
+                downloadStatus {
+                  state
+                }
+              }
+            }
+        """
+
+        private const val STOP_DOWNLOADER_MUTATION = """
+            mutation StopDownloader {
+              stopDownloader(input: {}) {
+                downloadStatus {
+                  state
+                }
+              }
+            }
+        """
+
+        private const val CLEAR_DOWNLOADER_MUTATION = """
+            mutation ClearDownloader {
+              clearDownloader(input: {}) {
+                downloadStatus {
+                  state
+                }
+              }
+            }
+        """
+
+        private const val DEQUEUE_CHAPTER_DOWNLOADS_MUTATION = """
+            mutation DequeueChapterDownloads(${'$'}input: DequeueChapterDownloadsInput!) {
+              dequeueChapterDownloads(input: ${'$'}input) {
+                downloadStatus {
+                  state
                 }
               }
             }
