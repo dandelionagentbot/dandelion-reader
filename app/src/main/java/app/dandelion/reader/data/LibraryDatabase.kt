@@ -105,6 +105,24 @@ interface MangaDao {
     @Query("DELETE FROM manga_categories WHERE serverId = :serverId AND id NOT IN (:keepIds)")
     suspend fun pruneCategories(serverId: String, keepIds: List<Int>)
 
+    @Transaction
+    suspend fun pruneCategoriesSafe(serverId: String, keepIds: List<Int>) {
+        if (keepIds.isEmpty()) {
+            deleteCategoriesForServer(serverId)
+            return
+        }
+        if (keepIds.size <= 900) {
+            pruneCategories(serverId, keepIds)
+            return
+        }
+        val keepSet = keepIds.toHashSet()
+        val stale = categories(serverId).filter { it.id !in keepSet }.map { it.id }
+        stale.chunked(500).forEach { chunk -> deleteCategoriesByIds(serverId, chunk) }
+    }
+
+    @Query("DELETE FROM manga_categories WHERE serverId = :serverId AND id IN (:ids)")
+    suspend fun deleteCategoriesByIds(serverId: String, ids: List<Int>)
+
     @Query("DELETE FROM manga_categories WHERE serverId = :serverId")
     suspend fun deleteCategoriesForServer(serverId: String)
 
@@ -193,13 +211,16 @@ interface MangaDao {
     @Query("DELETE FROM manga_category_cross_ref WHERE seriesId = :seriesId")
     suspend fun deleteCrossRefsForSeries(seriesId: String)
 
+    @Query("DELETE FROM manga_category_cross_ref WHERE seriesId IN (:seriesIds)")
+    suspend fun deleteCrossRefsForSeriesBatch(seriesIds: List<String>)
+
     @Query("DELETE FROM manga_category_cross_ref WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
     suspend fun deleteCrossRefsForServer(serverId: String)
 
     @Transaction
     suspend fun replaceSeriesCrossRefs(seriesIds: List<String>, refs: List<MangaCategoryCrossRef>) {
-        for (seriesId in seriesIds) {
-            deleteCrossRefsForSeries(seriesId)
+        seriesIds.chunked(500).forEach { chunk ->
+            deleteCrossRefsForSeriesBatch(chunk)
         }
         if (refs.isNotEmpty()) {
             upsertCategoryCrossRefs(refs)

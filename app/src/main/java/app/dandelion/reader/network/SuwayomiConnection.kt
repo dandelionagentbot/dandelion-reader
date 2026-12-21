@@ -90,10 +90,12 @@ class SuwayomiConnection(
                 } else {
                     trimmed
                 }
-                targetUrl.newBuilder()
-                    .encodedPath(combined.substringBefore('?'))
-                    .encodedQuery(trimmed.substringAfter('?', "").ifEmpty { null })
-                    .build()
+                runCatching {
+                    targetUrl.newBuilder()
+                        .encodedPath(combined.substringBefore('?'))
+                        .encodedQuery(trimmed.substringAfter('?', "").ifEmpty { null })
+                        .build()
+                }.getOrElse { targetUrl.resolve(combined) ?: return trimmed }
             } else {
                 targetUrl.resolve(trimmed) ?: return trimmed
             }
@@ -110,11 +112,13 @@ class SuwayomiConnection(
         } else {
             path
         }.ifEmpty { "/" }
-        return targetUrl.newBuilder()
-            .encodedPath(rewrittenPath)
-            .encodedQuery(parsed.encodedQuery)
-            .build()
-            .toString()
+        return runCatching {
+            targetUrl.newBuilder()
+                .encodedPath(rewrittenPath)
+                .encodedQuery(parsed.encodedQuery)
+                .build()
+                .toString()
+        }.getOrDefault(trimmed)
     }
 }
 

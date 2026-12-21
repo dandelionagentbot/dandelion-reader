@@ -433,7 +433,7 @@ private fun MangaLibraryTab(
                     if (ui.filter.hasActiveFilters || !ui.online || ui.pendingSyncCount > 0 || serverUpdateStatus.isRunning || sync.error != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (ui.filter.hasActiveFilters) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                CompactChipFlowRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
                                     if (ui.filter.unreadOnly) {
                                         InputChip(selected = true, onClick = { vm.setUnreadOnly(false) }, label = { Text("Unread") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
                                     }
@@ -690,7 +690,7 @@ private fun MangaSeriesGridTile(
     ) {
         Box {
             MangaCover(series.id, series.title, series.coverPath, context, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-            // Top-left unread & downloaded count badges with icon cues for color-blind accessibility
+            // Top-left unread & downloaded count badges
             if (series.unreadCount > 0 || series.downloadedCount > 0) {
                 Row(
                     Modifier.align(Alignment.TopStart).padding(6.dp),
@@ -702,14 +702,12 @@ private fun MangaSeriesGridTile(
                         Surface(
                             color = Ink.Background.copy(alpha = .88f),
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(badgeHeight),
+                            modifier = Modifier.height(badgeHeight).widthIn(min = badgeHeight),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier.padding(horizontal = if (dense) 5.dp else 6.dp),
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = if (series.unreadCount < 10) 0.dp else 6.dp),
                             ) {
-                                Icon(Symbols.Unread, null, Modifier.size(if (dense) 9.dp else 10.dp), tint = Ink.Accent)
                                 Text(
                                     series.unreadCount.toString(),
                                     color = Ink.Accent,
@@ -1016,12 +1014,14 @@ private fun MangaUpdatesTab(
             val ts = entry.chapter.fetchedAt.takeIf { it > 0L } ?: entry.chapter.uploadDate
             if (ts <= 0L) "Earlier"
             else {
-                val date = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
-                when (date) {
-                    today -> "Today"
-                    today.minusDays(1) -> "Yesterday"
-                    else -> date.format(formatter)
-                }
+                runCatching {
+                    val date = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
+                    when (date) {
+                        today -> "Today"
+                        today.minusDays(1) -> "Yesterday"
+                        else -> date.format(formatter)
+                    }
+                }.getOrElse { "Earlier" }
             }
         }
     }
@@ -1428,7 +1428,7 @@ private fun MangaBrowseTab(
                                     result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                     result.items.isEmpty() -> Text("No results", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                     else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(result.items.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
+                                        items(result.items.distinctBy { it.remoteId }.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
                                             Column(
                                                 Modifier.width(96.dp).clickable { vm.openRemoteSeriesDetail(manga) },
                                             ) {

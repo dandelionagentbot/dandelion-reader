@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
@@ -39,6 +40,24 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CompactChipFlowRow(
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 8.dp,
+    content: @Composable FlowRowScope.() -> Unit,
+) {
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        FlowRow(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+            verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+            content = content,
+        )
+    }
+}
 
 internal fun sheetScrollGuard(): NestedScrollConnection = object : NestedScrollConnection {
     private var sheetDraggedDown = false
@@ -268,7 +287,7 @@ fun BookDetailSheet(
             }
             if (item.book.tags.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 6.dp) {
                     item.book.tags.forEach { tag -> SuggestionChip(onClick = { vm.filter("tag", tag); dismiss() }, label = { Text(tag) }) }
                 }
             }
@@ -834,14 +853,7 @@ fun ReadingStatsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(session.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                if (isManga) {
-                                    Surface(color = Ink.Raised, shape = RoundedCornerShape(5.dp)) {
-                                        Text("Manga", color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                    }
-                                }
-                            }
+                            Text(session.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(2.dp))
                             val range = when {
                                 isManga && (session.endPage < session.startPage || session.pagesRead > (session.endPage - session.startPage + 1)) ->
@@ -992,13 +1004,15 @@ fun FilterSheet(
         Text("Display, sort & filter", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text("Layout", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
-                    FilterChip(
-                        selected = ui.gridColumns == cols,
-                        onClick = { vm.setBookGridColumns(cols) },
-                        label = { Text(label) },
-                    )
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
+                        FilterChip(
+                            selected = ui.gridColumns == cols,
+                            onClick = { vm.setBookGridColumns(cols) },
+                            label = { Text(label) },
+                        )
+                    }
                 }
             }
 
@@ -1034,7 +1048,7 @@ fun FilterSheet(
             }
 
             Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                 BookStatusFilter.entries.filter { it != BookStatusFilter.ALL }.forEach { status ->
                     FilterChip(
                         selected = currentQuery.effectiveStatus == status,
@@ -1055,22 +1069,24 @@ fun FilterSheet(
             }
 
             Text("By facet", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = facet == "author",
-                    onClick = { facet = "author"; queryState.clearText() },
-                    label = { Text(if (currentQuery.effectiveAuthor.isNotBlank()) "Authors •" else "Authors") },
-                )
-                FilterChip(
-                    selected = facet == "series",
-                    onClick = { facet = "series"; queryState.clearText() },
-                    label = { Text(if (currentQuery.effectiveSeries.isNotBlank()) "Series •" else "Series") },
-                )
-                FilterChip(
-                    selected = facet == "tag",
-                    onClick = { facet = "tag"; queryState.clearText() },
-                    label = { Text(if (currentQuery.effectiveTag.isNotBlank()) "Tags •" else "Tags") },
-                )
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = facet == "author",
+                        onClick = { facet = "author"; queryState.clearText() },
+                        label = { Text(if (currentQuery.effectiveAuthor.isNotBlank()) "Authors •" else "Authors") },
+                    )
+                    FilterChip(
+                        selected = facet == "series",
+                        onClick = { facet = "series"; queryState.clearText() },
+                        label = { Text(if (currentQuery.effectiveSeries.isNotBlank()) "Series •" else "Series") },
+                    )
+                    FilterChip(
+                        selected = facet == "tag",
+                        onClick = { facet = "tag"; queryState.clearText() },
+                        label = { Text(if (currentQuery.effectiveTag.isNotBlank()) "Tags •" else "Tags") },
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             SearchField(
