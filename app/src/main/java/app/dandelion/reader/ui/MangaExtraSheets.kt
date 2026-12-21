@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -191,9 +192,9 @@ fun MangaDownloadSheet(
                     }
 
                     Text("Chapters", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    CompactChipFlowRow(
+                        horizontalSpacing = 8.dp,
+                        verticalSpacing = 8.dp,
                     ) {
                         ChapterSelectionPreset.entries.forEach { option ->
                             FilterChip(
@@ -449,7 +450,7 @@ fun ServerDownloadQueueSheet(
                 contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(status.queue, key = { "srvq:${it.chapterRemoteId}" }) { item ->
+                itemsIndexed(status.queue, key = { idx, item -> "srvq:${item.chapterRemoteId}:$idx" }) { _, item ->
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -458,10 +459,11 @@ fun ServerDownloadQueueSheet(
                             .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val safeProgress = if (item.progress.isFinite()) item.progress.coerceIn(0f, 1f) else 0f
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(item.mangaTitle.ifBlank { "Manga #${item.mangaRemoteId}" }, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val pct = (item.progress * 100f).roundToInt().coerceIn(0, 100)
+                                val pct = (safeProgress * 100f).roundToInt().coerceIn(0, 100)
                                 val stateLabel = item.state.lowercase().replaceFirstChar { it.uppercase() }
                                 Text(
                                     "${item.chapterName.ifBlank { "Chapter #${item.chapterRemoteId}" }} · $stateLabel${if (pct in 1..99) " ($pct%)" else ""}",
@@ -477,7 +479,7 @@ fun ServerDownloadQueueSheet(
                         }
                         if (item.state.equals("DOWNLOADING", ignoreCase = true)) {
                             LinearProgressIndicator(
-                                progress = { item.progress.coerceIn(0f, 1f) },
+                                progress = { safeProgress },
                                 modifier = Modifier.fillMaxWidth().padding(end = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                                 color = Ink.Accent,
                                 trackColor = Ink.Line,
@@ -708,7 +710,7 @@ fun MangaMigrateScreen(
                                 result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                 result.items.isEmpty() -> Text("No matching titles", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                 else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(result.items.take(15), key = { "${result.source.id}:${it.remoteId}" }) { candidate ->
+                                    items(result.items.distinctBy { it.remoteId }.take(15), key = { "${result.source.id}:${it.remoteId}" }) { candidate ->
                                         Column(
                                             Modifier
                                                 .width(96.dp)
@@ -873,7 +875,7 @@ private fun MangaMigrateConfirmSheet(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = dismiss,
-                    enabled = !state.migrating && !state.previewLoading && state.previewError == null,
+                    enabled = !state.migrating,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(.5.dp, Ink.Line),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),

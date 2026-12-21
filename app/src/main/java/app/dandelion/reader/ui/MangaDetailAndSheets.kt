@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.BuildConfig
@@ -386,7 +387,7 @@ fun MangaSeriesDetailScreen(
                                         }
                                     }
                                     if (series.genres.isNotEmpty()) {
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CompactChipFlowRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
                                             series.genres.forEach { genre ->
                                                 Surface(
                                                     onClick = {
@@ -842,13 +843,15 @@ fun MangaDisplayFilterSheet(
         Text("Display, sort & filter", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text("Layout", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
-                    FilterChip(
-                        selected = ui.gridColumns == cols,
-                        onClick = { vm.setGridColumns(cols) },
-                        label = { Text(label) },
-                    )
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
+                        FilterChip(
+                            selected = ui.gridColumns == cols,
+                            onClick = { vm.setGridColumns(cols) },
+                            label = { Text(label) },
+                        )
+                    }
                 }
             }
 
@@ -888,7 +891,7 @@ fun MangaDisplayFilterSheet(
             }
 
             Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                 FilterChip(selected = ui.filter.unreadOnly, onClick = { vm.setUnreadOnly(!ui.filter.unreadOnly) }, label = { Text("Unread only") })
                 FilterChip(selected = ui.filter.downloadedOnly, onClick = { vm.setDownloadedOnly(!ui.filter.downloadedOnly) }, label = { Text("Downloaded only") })
                 FilterChip(selected = ui.filter.bookmarkedOnly, onClick = { vm.setBookmarkedOnly(!ui.filter.bookmarkedOnly) }, label = { Text("Bookmarked") })
@@ -903,7 +906,7 @@ fun MangaDisplayFilterSheet(
 
             if (ui.availableSources.isNotEmpty()) {
                 Text("By source", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                     ui.availableSources.forEach { src ->
                         FilterChip(
                             selected = ui.filter.sourceName == src,

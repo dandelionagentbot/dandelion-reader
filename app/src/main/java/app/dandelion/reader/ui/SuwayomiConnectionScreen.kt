@@ -200,7 +200,7 @@ fun SuwayomiConnectionScreen(
             Spacer(Modifier.height(18.dp))
             Text("Authentication", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
             Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                 SuwayomiAuthMode.entries.forEach { mode ->
                     FilterChip(
                         selected = authMode == mode,

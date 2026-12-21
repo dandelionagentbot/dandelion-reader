@@ -217,7 +217,7 @@ fun LibraryScreen(
                                 Spacer(Modifier.height(12.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (ui.query.hasActiveFilters) {
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        CompactChipFlowRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
                                             if (ui.query.effectiveStatus != BookStatusFilter.ALL) {
                                                 InputChip(
                                                     selected = true,

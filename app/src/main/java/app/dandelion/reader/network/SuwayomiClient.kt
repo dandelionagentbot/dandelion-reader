@@ -232,8 +232,9 @@ class SuwayomiClient(
             val pair = raw.substringBefore(';').trim()
             val eq = pair.indexOf('=')
             if (eq > 0) {
-                val name = pair.substring(0, eq).trim()
-                val value = pair.substring(eq + 1).trim()
+                val name = sanitizeHeaderValue(pair.substring(0, eq).trim())
+                val value = sanitizeHeaderValue(pair.substring(eq + 1).trim())
+                if (name.isEmpty()) continue
                 if (value.isEmpty() || raw.contains("Max-Age=0", ignoreCase = true)) {
                     sessionCookies.remove(name)
                 } else {
@@ -242,6 +243,13 @@ class SuwayomiClient(
             }
         }
     }
+
+    private fun sanitizeHeaderValue(raw: String): String =
+        buildString(raw.length) {
+            for (ch in raw) {
+                if (ch == '\t' || ch in '\u0020'..'\u007e') append(ch)
+            }
+        }.trim()
 
     suspend fun aboutServer(): SuwayomiServerInfo {
         authenticateIfNeeded()
@@ -493,6 +501,8 @@ class SuwayomiClient(
                 val entry = queueArr.optJSONObject(i) ?: continue
                 val chapter = entry.optJSONObject("chapter") ?: continue
                 val manga = entry.optJSONObject("manga")
+                val rawProgress = entry.optDouble("progress", 0.0).toFloat()
+                val safeProgress = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
                 add(
                     SuwayomiServerDownloadItem(
                         chapterRemoteId = chapter.optInt("id", 0),
@@ -500,12 +510,12 @@ class SuwayomiClient(
                         mangaTitle = manga?.optString("title", "Manga").orEmpty(),
                         chapterName = chapter.optString("name", "Chapter"),
                         state = entry.optString("state", "QUEUED"),
-                        progress = entry.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
+                        progress = safeProgress,
                         tries = entry.optInt("tries", 0),
                     ),
                 )
             }
-        }
+        }.distinctBy { if (it.chapterRemoteId > 0) it.chapterRemoteId else System.identityHashCode(it) }
         return SuwayomiServerDownloadStatus(state = state, queue = items)
     }
 
@@ -970,14 +980,17 @@ class SuwayomiClient(
                 builder.header("Authorization", Credentials.basic(connection.username, connection.password, Charsets.UTF_8))
             }
             SuwayomiAuthMode.SIMPLE_LOGIN, SuwayomiAuthMode.BEARER -> {
-                if (connection.bearerToken.isNotBlank()) {
-                    builder.header("Authorization", "Bearer ${connection.bearerToken}")
+                val token = sanitizeHeaderValue(connection.bearerToken)
+                if (token.isNotBlank()) {
+                    builder.header("Authorization", "Bearer $token")
                 }
             }
             SuwayomiAuthMode.COOKIE_LOGIN -> {
                 if (sessionCookies.isNotEmpty()) {
-                    val header = sessionCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-                    builder.header("Cookie", header)
+                    val header = sanitizeHeaderValue(sessionCookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                    if (header.isNotBlank()) {
+                        builder.header("Cookie", header)
+                    }
                 }
             }
         }
@@ -1036,6 +1049,7 @@ class SuwayomiClient(
             val out = ArrayList<RemoteMangaSeries>(nodes.length())
             for (i in 0 until nodes.length()) {
                 val n = nodes.optJSONObject(i) ?: continue
+                if (n.optInt("id", -1) < 0) continue
                 out += parseMangaNode(n)
             }
             return out
@@ -1055,7 +1069,7 @@ class SuwayomiClient(
             val lastReadFromChapter = parseTimestamp(n.optJSONObject("lastReadChapter")?.opt("lastReadAt"))
             val lastRead = if (lastReadFromChapter > 0L) lastReadFromChapter else parseTimestamp(n.opt("lastReadAt"))
             return RemoteMangaSeries(
-                remoteId = n.getInt("id"),
+                remoteId = n.optInt("id", 0),
                 title = n.optString("title", "Untitled"),
                 author = n.optString("author").takeUnless { it == "null" }.orEmpty(),
                 artist = n.optString("artist").takeUnless { it == "null" }.orEmpty(),
@@ -1079,13 +1093,14 @@ class SuwayomiClient(
             val out = ArrayList<RemoteMangaChapter>(nodes.length())
             for (i in 0 until nodes.length()) {
                 val n = nodes.optJSONObject(i) ?: continue
+                if (n.optInt("id", -1) < 0) continue
                 out += parseChapterNode(n)
             }
             return out
         }
 
         internal fun parseChapterNode(n: JSONObject): RemoteMangaChapter = RemoteMangaChapter(
-            remoteId = n.getInt("id"),
+            remoteId = n.optInt("id", 0),
             mangaRemoteId = n.optInt("mangaId", n.optJSONObject("manga")?.optInt("id", 0) ?: 0),
             name = n.optString("name", "Chapter"),
             chapterNumber = n.optDouble("chapterNumber", -1.0).toFloat(),
@@ -1105,6 +1120,7 @@ class SuwayomiClient(
             val out = ArrayList<RemoteMangaUpdate>(nodes.length())
             for (i in 0 until nodes.length()) {
                 val n = nodes.optJSONObject(i) ?: continue
+                if (n.optInt("id", -1) < 0) continue
                 val chapter = parseChapterNode(n)
                 val manga = n.optJSONObject("manga")
                 out += RemoteMangaUpdate(
@@ -1130,7 +1146,7 @@ class SuwayomiClient(
                     supportsLatest = n.optBoolean("supportsLatest", false),
                 )
             }
-            return out.filter { it.id.isNotBlank() }
+            return out.filter { it.id.isNotBlank() }.distinctBy { it.id }
         }
 
         internal fun parseExtensions(nodes: JSONArray): List<RemoteMangaExtension> {

@@ -16,7 +16,8 @@ import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
 
 class DandelionApplication : Application(), SingletonImageLoader.Factory {
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + backgroundExceptionHandler)
     val database by lazy {
         Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db")
             .addMigrations(
@@ -85,10 +86,12 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             } finally {
                 initialized.complete(Unit)
             }
-            repository.reconcileDownloads()
-            mangaRepository.reconcileDownloads()
-            val prefs = preferences.values.first()
-            MangaUpdateScheduler.syncSchedule(this@DandelionApplication, prefs.mangaNotifyNewChapters)
+            runCatching { repository.reconcileDownloads() }
+            runCatching { mangaRepository.reconcileDownloads() }
+            runCatching {
+                val prefs = preferences.values.first()
+                MangaUpdateScheduler.syncSchedule(this@DandelionApplication, prefs.mangaNotifyNewChapters)
+            }
         }
     }
 

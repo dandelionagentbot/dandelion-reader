@@ -178,6 +178,7 @@ private fun FastScrollbarOverlay(
     val thumbOffsetY = (activeFraction * usableTrackPx).roundToInt()
 
     val currentThumbOffsetY by rememberUpdatedState(thumbOffsetY)
+    val currentUsableTrackPx by rememberUpdatedState(usableTrackPx)
     val currentShowThumb by rememberUpdatedState(showThumb)
     val currentDragging by rememberUpdatedState(dragging)
     val currentOnDrag by rememberUpdatedState(onDragFraction)
@@ -194,7 +195,7 @@ private fun FastScrollbarOverlay(
                 stateDescription = "${(activeFraction * 100f).roundToInt()}%"
             }
             .onSizeChanged { trackHeightPx = it.height }
-            .pointerInput(usableTrackPx, thumbHeightPx) {
+            .pointerInput(thumbHeightPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val hitThumb = currentShowThumb || currentDragging
@@ -206,17 +207,20 @@ private fun FastScrollbarOverlay(
                     }
                     down.consume()
                     dragging = true
-                    fun updateAt(y: Float) {
-                        val frac = ((y - thumbHeightPx / 2f) / usableTrackPx).coerceIn(0f, 1f)
-                        dragFraction = frac
-                        currentOnDrag(frac)
+                    try {
+                        fun updateAt(y: Float) {
+                            val frac = ((y - thumbHeightPx / 2f) / currentUsableTrackPx).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            currentOnDrag(frac)
+                        }
+                        updateAt(down.position.y)
+                        drag(down.id) { change ->
+                            change.consume()
+                            updateAt(change.position.y)
+                        }
+                    } finally {
+                        dragging = false
                     }
-                    updateAt(down.position.y)
-                    drag(down.id) { change ->
-                        change.consume()
-                        updateAt(change.position.y)
-                    }
-                    dragging = false
                 }
             },
         contentAlignment = Alignment.TopEnd,

@@ -496,4 +496,59 @@ class V290FeaturesTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun suwayomiParsingHandlesMalformedNodesNaNProgressAndUnencodedMediaUrls() = runBlocking {
+        // Malformed nodes without id are skipped instead of throwing JSONException
+        val mangaNodes = org.json.JSONArray(
+            """[{"title":"Missing Id"},{"id":7,"title":"Valid Manga"}]""",
+        )
+        val parsedMangas = SuwayomiClient.parseMangaList(mangaNodes)
+        assertEquals(1, parsedMangas.size)
+        assertEquals(7, parsedMangas[0].remoteId)
+
+        val chapterNodes = org.json.JSONArray(
+            """[{"name":"Broken"},{"id":11,"mangaId":7,"name":"Ch 1"}]""",
+        )
+        val parsedChapters = SuwayomiClient.parseChapterList(chapterNodes)
+        assertEquals(1, parsedChapters.size)
+        assertEquals(11, parsedChapters[0].remoteId)
+
+        // Unencoded spaces in relative thumbnail URLs do not throw IllegalArgumentException
+        val conn = SuwayomiConnection(
+            endpoint = "http://127.0.0.1:4567",
+            authMode = SuwayomiAuthMode.NONE,
+            allowHttp = true,
+        )
+        val resolved = conn.resolveMediaUrl("/api/v1/manga/7/thumbnail with spaces.jpg?v=1")
+        assertTrue(resolved.startsWith("http://127.0.0.1:4567/"))
+
+        // Download queue NaN progress and duplicate chapter IDs are sanitized
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"data":{"downloadStatus":{"state":"STARTED","queue":[
+                        {"state":"DOWNLOADING","progress":"NaN","tries":0,"chapter":{"id":42,"mangaId":7,"name":"Ch 42"},"manga":{"id":7,"title":"Valid Manga"}},
+                        {"state":"QUEUED","progress":0.5,"tries":0,"chapter":{"id":42,"mangaId":7,"name":"Ch 42 dup"},"manga":{"id":7,"title":"Valid Manga"}}
+                    ]}}}""",
+                ),
+            )
+            val client = SuwayomiClient(
+                SuwayomiConnection(
+                    endpoint = server.url("").toString().trimEnd('/'),
+                    authMode = SuwayomiAuthMode.BEARER,
+                    bearerToken = "tok\u0000en\u00e9",
+                    allowHttp = true,
+                ),
+            )
+            val dlStatus = client.fetchDownloadStatus()
+            assertEquals(1, dlStatus.queue.size)
+            assertEquals(0f, dlStatus.queue[0].progress, 0.001f)
+            assertTrue(dlStatus.queue[0].progress.isFinite())
+        } finally {
+            server.shutdown()
+        }
+    }
 }

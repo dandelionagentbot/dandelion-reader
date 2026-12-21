@@ -293,11 +293,19 @@ class MangaRepository(
             try {
                 synchronizeLibrary(awaitCovers = false)
                 if (userInitiated) {
-                    val prefs = preferences.values.first()
-                    if (prefs.mangaNotifyNewChapters) {
+                    val notify = runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
+                    if (notify) {
                         runCatching { refreshUpdates(notifyIfNew = true) }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                mutableSync.value = MangaSyncStatus(
+                    active = false,
+                    error = if (t is Exception) LibraryRepository.userMessage(t) else "Could not refresh Suwayomi library.",
+                    needsAuthentication = t is AuthenticationException,
+                )
             } finally {
                 if (mutableSync.value.active) mutableSync.value = MangaSyncStatus()
             }
@@ -338,7 +346,7 @@ class MangaRepository(
                 }
                 if (categoryEntities.isNotEmpty()) {
                     dao.upsertCategories(categoryEntities)
-                    dao.pruneCategories(connection.id, categoryEntities.map { it.id })
+                    dao.pruneCategoriesSafe(connection.id, categoryEntities.map { it.id })
                 }
 
                 val seriesEntities = ArrayList<MangaSeriesEntity>(remoteSeries.size)
@@ -397,11 +405,11 @@ class MangaRepository(
         } catch (e: CancellationException) {
             mutableSync.value = MangaSyncStatus()
             throw e
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             mutableSync.value = MangaSyncStatus(
                 active = false,
-                error = LibraryRepository.userMessage(e),
-                needsAuthentication = e is AuthenticationException,
+                error = if (t is Exception) LibraryRepository.userMessage(t) else "Could not refresh Suwayomi library.",
+                needsAuthentication = t is AuthenticationException,
             )
         }
     }
@@ -433,19 +441,26 @@ class MangaRepository(
     private fun pollServerLibraryUpdateUntilDone(notifyOnFinish: Boolean) {
         serverUpdatePollJob?.cancel()
         serverUpdatePollJob = scope.launch(Dispatchers.IO) {
+            var completedNormally = false
             try {
                 repeat(45) {
                     delay(2_000L)
                     val status = runCatching { fetchLibraryUpdateStatus() }.getOrNull() ?: return@launch
                     if (!status.isRunning) {
+                        completedNormally = true
                         synchronizeLibrary(awaitCovers = false)
                         runCatching { refreshUpdates(notifyIfNew = notifyOnFinish) }
                         return@launch
                     }
                 }
             } finally {
-                if (mutableServerUpdateStatus.value.isRunning) {
-                    runCatching { fetchLibraryUpdateStatus() }
+                if (!completedNormally && mutableServerUpdateStatus.value.isRunning) {
+                    val finalStatus = withContext(NonCancellable) {
+                        runCatching { fetchLibraryUpdateStatus() }.getOrNull()
+                    }
+                    if (finalStatus == null || finalStatus.isRunning) {
+                        mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus()
+                    }
                 }
             }
         }
@@ -925,6 +940,8 @@ class MangaRepository(
                     }
                 }
             } catch (e: IOException) {
+                break
+            } catch (_: Exception) {
                 break
             }
         }
@@ -1546,11 +1563,14 @@ class MangaRepository(
                         }
                     }
                 }
-                for (series in prioritized) {
-                    if (store.connection.value?.id != serverId) break
-                    queue.send(series)
+                try {
+                    for (series in prioritized) {
+                        if (store.connection.value?.id != serverId) break
+                        queue.send(series)
+                    }
+                } finally {
+                    queue.close()
                 }
-                queue.close()
             }
         }.also { coverSyncJob = it }
     }
@@ -1567,7 +1587,7 @@ class MangaRepository(
             BitmapFactory.decodeFile(raw.path, options)
             if (options.outWidth <= 0 || options.outHeight <= 0) return
             var sample = 1
-            while (maxOf(options.outWidth, options.outHeight) / sample > 1200) sample *= 2
+            while (maxOf(options.outWidth, options.outHeight) / sample > 800) sample *= 2
             options.inJustDecodeBounds = false
             options.inSampleSize = sample
             val bitmap = BitmapFactory.decodeFile(raw.path, options) ?: return
@@ -1583,8 +1603,8 @@ class MangaRepository(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // Missing covers never block the library; retried on next sync.
+        } catch (_: Throwable) {
+            // Missing or oversized covers never block or crash the library; retried on next sync.
         } finally {
             raw.delete()
             partial.delete()
@@ -1593,7 +1613,7 @@ class MangaRepository(
     }
 
     companion object {
-        private const val COVER_WORKERS = 6
+        private const val COVER_WORKERS = 3
         private const val COMPLETE_MARKER = ".complete"
         private const val MAX_PAGE_CACHE_BYTES = 250L * 1024 * 1024
         private const val PAGE_CACHE_TRIM_THRESHOLD_BYTES = 16L * 1024 * 1024

@@ -169,7 +169,7 @@ class MangaViewModel(
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             online.value = true
-            viewModelScope.launch { repository.flushPendingSync() }
+            viewModelScope.launch { runCatching { repository.flushPendingSync() } }
         }
         override fun onLost(network: Network) {
             online.value = connectivity.activeNetwork != null
@@ -264,6 +264,15 @@ class MangaViewModel(
         for (ref in bundle.crossRefs) {
             refsBySeries.getOrPut(ref.seriesId) { HashSet() }.add(ref.categoryId)
         }
+        val items = bundle.series.map { s ->
+            val cats = refsBySeries[s.id].orEmpty()
+            for (c in cats) countByCat[c] = (countByCat[c] ?: 0) + 1
+            MangaSeriesWithCategories(
+                series = s,
+                categoryIds = cats,
+                hasBookmarkedChapters = s.id in bundle.bookmarkedIds,
+            )
+        }
         val nonDefaultPresent = visibleCats.any { !it.isDefault }
         val displayCats = visibleCats.filterNot { cat ->
             nonDefaultPresent && cat.isDefault && (countByCat[cat.id] ?: 0) == 0
@@ -274,16 +283,6 @@ class MangaViewModel(
             else -> displayCats.firstOrNull()?.id ?: visibleCats.firstOrNull()?.id
         }
         val effectiveFilter = rawFilter.copy(categoryId = effectiveCategoryId)
-
-        val items = bundle.series.map { s ->
-            val cats = refsBySeries[s.id].orEmpty()
-            for (c in cats) countByCat[c] = (countByCat[c] ?: 0) + 1
-            MangaSeriesWithCategories(
-                series = s,
-                categoryIds = cats,
-                hasBookmarkedChapters = s.id in bundle.bookmarkedIds,
-            )
-        }
         val filtered = filterAndSortMangaLibrary(items, effectiveFilter)
         val shelfItems = if (effectiveCategoryId == null) items else items.filter { effectiveCategoryId in it.categoryIds }
         val continueReading = shelfItems
@@ -373,11 +372,11 @@ class MangaViewModel(
     fun onResume() {
         viewModelScope.launch {
             app.initialized.await()
-            repository.reconcileDownloads()
+            runCatching { repository.reconcileDownloads() }
             val current = connection.value ?: return@launch
             if (online.value) {
-                repository.flushPendingSync()
-                val prefs = app.preferences.values.first()
+                runCatching { repository.flushPendingSync() }
+                val prefs = runCatching { app.preferences.values.first() }.getOrNull() ?: return@launch
                 if (prefs.mangaSyncKey != current.id || System.currentTimeMillis() - prefs.mangaLastSync > 15 * 60 * 1000) {
                     repository.refreshLibrary()
                 }
@@ -553,7 +552,7 @@ class MangaViewModel(
 
     fun flushPendingSyncNow() {
         viewModelScope.launch {
-            val flushed = repository.flushPendingSync()
+            val flushed = runCatching { repository.flushPendingSync() }.getOrDefault(0)
             message.value = if (flushed > 0) "Synced $flushed update${if (flushed == 1) "" else "s"}" else "No updates could be synced yet"
         }
     }
@@ -635,8 +634,10 @@ class MangaViewModel(
 
     fun setNotifyNewChapters(enabled: Boolean) {
         viewModelScope.launch {
-            app.preferences.mangaNotifyNewChapters(enabled)
-            MangaUpdateScheduler.syncSchedule(app, enabled)
+            runCatching {
+                app.preferences.mangaNotifyNewChapters(enabled)
+                MangaUpdateScheduler.syncSchedule(app, enabled)
+            }
         }
     }
 
@@ -839,7 +840,9 @@ class MangaViewModel(
                                     if (item.source.id != source.id) item
                                     else res.fold(
                                         onSuccess = { page ->
-                                            val items = page.mangas.filter { it.remoteId != current.sourceSeries.remoteId }
+                                            val items = page.mangas
+                                                .filter { it.remoteId != current.sourceSeries.remoteId }
+                                                .distinctBy { it.remoteId }
                                             item.copy(loading = false, items = items, error = null)
                                         },
                                         onFailure = { item.copy(loading = false, error = LibraryRepository.userMessage(it)) },
@@ -958,7 +961,7 @@ class MangaViewModel(
                 )
                 sourceBrowse.update { state ->
                     if (state?.source?.id != source.id) return@update state
-                    val merged = if (append) (state.items + res.mangas).distinctBy { it.remoteId } else res.mangas
+                    val merged = if (append) (state.items + res.mangas).distinctBy { it.remoteId } else res.mangas.distinctBy { it.remoteId }
                     state.copy(
                         page = page,
                         hasNextPage = res.hasNextPage,
@@ -1007,7 +1010,7 @@ class MangaViewModel(
                             list.map { item ->
                                 if (item.source.id != source.id) item
                                 else res.fold(
-                                    onSuccess = { item.copy(loading = false, items = it.mangas, error = null) },
+                                    onSuccess = { item.copy(loading = false, items = it.mangas.distinctBy { m -> m.remoteId }, error = null) },
                                     onFailure = { item.copy(loading = false, error = LibraryRepository.userMessage(it)) },
                                 )
                             }
@@ -1034,10 +1037,12 @@ class MangaViewModel(
         refreshActiveSeriesDetail(refreshOnline = refreshOnline)
         // Speculatively prewarm the likely-next chapter while the user inspects the series sheet.
         viewModelScope.launch(Dispatchers.IO) {
-            val chapters = sortMangaChaptersAscending(repository.dao.chapters(seriesId))
-            val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
-            if (next != null) {
-                repository.prewarmChapter(next.id, warmPageCount = 2)
+            runCatching {
+                val chapters = sortMangaChaptersAscending(repository.dao.chapters(seriesId))
+                val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
+                if (next != null) {
+                    repository.prewarmChapter(next.id, warmPageCount = 2)
+                }
             }
         }
     }
@@ -1138,29 +1143,37 @@ class MangaViewModel(
 
     fun markChaptersRead(seriesId: String, chapterIds: List<String>, isRead: Boolean) {
         viewModelScope.launch {
-            repository.batchUpdateChapters(seriesId, chapterIds, isRead = isRead)
+            runCatching { repository.batchUpdateChapters(seriesId, chapterIds, isRead = isRead) }
+                .onFailure { if (it is CancellationException) throw it; message.value = LibraryRepository.userMessage(it) }
         }
     }
 
     fun markPreviousChaptersRead(seriesId: String, targetChapter: MangaChapterEntity) {
         viewModelScope.launch {
-            val all = withContext(Dispatchers.IO) {
-                sortMangaChaptersAscending(repository.dao.chapters(seriesId))
-            }
-            val idx = all.indexOfFirst { it.id == targetChapter.id }
-            if (idx > 0) {
-                val previousIds = all.subList(0, idx).filter { !it.isRead }.map { it.id }
-                if (previousIds.isNotEmpty()) {
-                    repository.batchUpdateChapters(seriesId, previousIds, isRead = true)
-                    message.value = "Marked ${previousIds.size} previous chapters as read"
+            try {
+                val all = withContext(Dispatchers.IO) {
+                    sortMangaChaptersAscending(repository.dao.chapters(seriesId))
                 }
+                val idx = all.indexOfFirst { it.id == targetChapter.id }
+                if (idx > 0) {
+                    val previousIds = all.subList(0, idx).filter { !it.isRead }.map { it.id }
+                    if (previousIds.isNotEmpty()) {
+                        repository.batchUpdateChapters(seriesId, previousIds, isRead = true)
+                        message.value = "Marked ${previousIds.size} previous chapters as read"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
             }
         }
     }
 
     fun toggleChaptersBookmarked(seriesId: String, chapterIds: List<String>, bookmarked: Boolean) {
         viewModelScope.launch {
-            repository.batchUpdateChapters(seriesId, chapterIds, isBookmarked = bookmarked)
+            runCatching { repository.batchUpdateChapters(seriesId, chapterIds, isBookmarked = bookmarked) }
+                .onFailure { if (it is CancellationException) throw it; message.value = LibraryRepository.userMessage(it) }
         }
     }
 
@@ -1212,10 +1225,12 @@ class MangaViewModel(
 
     fun downloadNextUnread(seriesId: String, limit: Int?) {
         viewModelScope.launch {
-            val unreadAsc = withContext(Dispatchers.IO) {
-                sortMangaChaptersAscending(repository.dao.chapters(seriesId))
-                    .filter { !it.isRead && !it.isDownloaded && !it.isDownloadActive }
-            }
+            val unreadAsc = runCatching {
+                withContext(Dispatchers.IO) {
+                    sortMangaChaptersAscending(repository.dao.chapters(seriesId))
+                        .filter { !it.isRead && !it.isDownloaded && !it.isDownloadActive }
+                }
+            }.getOrDefault(emptyList())
             val chosen = if (limit != null) unreadAsc.take(limit) else unreadAsc
             if (chosen.isEmpty()) {
                 message.value = "No unread chapters left to download"
@@ -1226,29 +1241,29 @@ class MangaViewModel(
     }
 
     fun cancelChapterDownload(chapterId: String) {
-        viewModelScope.launch { repository.cancelChapterDownload(chapterId) }
+        viewModelScope.launch { runCatching { repository.cancelChapterDownload(chapterId) } }
     }
 
     fun cancelAllDownloads() {
         viewModelScope.launch {
-            repository.cancelAllActiveDownloads()
+            runCatching { repository.cancelAllActiveDownloads() }
             message.value = "Cancelled active downloads"
         }
     }
 
     fun deleteChapterDownload(chapterId: String) {
-        viewModelScope.launch { repository.deleteChapterDownload(chapterId) }
+        viewModelScope.launch { runCatching { repository.deleteChapterDownload(chapterId) } }
     }
 
     fun deleteChaptersDownloads(chapterIds: List<String>) {
         viewModelScope.launch {
-            for (id in chapterIds) repository.deleteChapterDownload(id)
+            for (id in chapterIds) runCatching { repository.deleteChapterDownload(id) }
         }
     }
 
     fun deleteSeriesDownloads(seriesId: String) {
         viewModelScope.launch {
-            repository.deleteSeriesDownloads(seriesId)
+            runCatching { repository.deleteSeriesDownloads(seriesId) }
             message.value = "Removed downloaded chapters"
         }
     }
