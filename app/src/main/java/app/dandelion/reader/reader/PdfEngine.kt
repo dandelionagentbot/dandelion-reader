@@ -2,6 +2,7 @@ package app.dandelion.reader.reader
 
 import android.content.Context
 import android.graphics.*
+import android.graphics.pdf.LoadParams
 import android.graphics.pdf.PdfRenderer
 import android.graphics.pdf.models.selection.SelectionBoundary
 import android.os.Build
@@ -17,6 +18,7 @@ import java.util.BitSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.*
 
 data class RenderKey(val page: Int, val level: Int = 0, val x: Int = 0, val y: Int = 0)
@@ -44,6 +46,7 @@ class PdfEngine private constructor(
     initialCropEnabled: Boolean,
     initialCrops: Map<Int, PageCrop>,
     val diskHandle: PdfRenderDiskCache.DocumentHandle?,
+    private val tempUnlockedFile: File? = null,
     private val onPagesMeasured: ((List<PageSize>) -> Unit)?,
     private val onCropsChanged: ((Map<Int, PageCrop>) -> Unit)?,
 ) : AutoCloseable {
@@ -82,7 +85,9 @@ class PdfEngine private constructor(
     @Volatile private var cropsDirty = false
     private var lastCropFlushAt = 0L
     private val failed = java.util.Collections.synchronizedSet(HashSet<RenderKey>())
+    private val failedPages = java.util.Collections.synchronizedSet(HashSet<Int>())
     private val diskDecodingKeys = ConcurrentHashMap.newKeySet<RenderKey>()
+    private val cropGeneration = AtomicLong(0L)
     val firstRenderDone = CompletableDeferred<Unit>()
     @Volatile var cropEnabled: Boolean = initialCropEnabled; private set
     @Volatile var onRendered: (() -> Unit)? = null
@@ -135,10 +140,16 @@ class PdfEngine private constructor(
                         val key = work[index++]
                         if (isSatisfiedInMemory(key) || failed.contains(key)) continue
                         if (shouldDeferToDiskDecoder(key)) continue
+                        val genBefore = cropGeneration.get()
                         try {
                             val startNs = System.nanoTime()
                             val result = render(key)
                             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                            if (key.level > 0 && cropGeneration.get() != genBefore) {
+                                // Crop mode changed mid-render; discard stale bitmap rather than poisoning cache.
+                                result.recycle()
+                                continue
+                            }
                             runCatching { result.prepareToDraw() }
                             storeRenderedBitmap(key, result)
                             if (!firstRenderDone.isCompleted) firstRenderDone.complete(Unit)
@@ -148,9 +159,9 @@ class PdfEngine private constructor(
                             closeRenderPage()
                             tiles.evictAll(); fullPages.evictAll(); previews.evictAll()
                             latestFullPageKey.clear(); recentTileLevels.clear()
-                            lastRequest = emptyList(); failed += key; onError?.invoke()
+                            lastRequest = emptyList(); failed += key; failedPages += key.page; onError?.invoke()
                         } catch (_: Exception) {
-                            closeRenderPage(); failed += key; onError?.invoke()
+                            closeRenderPage(); failed += key; failedPages += key.page; onError?.invoke()
                         }
                         maybeFlushCrops(force = false)
                     }
@@ -165,6 +176,7 @@ class PdfEngine private constructor(
                         previews.evictAll(); fullPages.evictAll(); tiles.evictAll()
                         latestFullPageKey.clear(); recentTileLevels.clear()
                         linksCache.evictAll()
+                        tempUnlockedFile?.let { runCatching { it.delete() } }
                         dispatcher.close()
                     }
                 }
@@ -197,13 +209,18 @@ class PdfEngine private constructor(
                         continue
                     }
                     if (!diskDecodingKeys.add(key)) continue
+                    val genBefore = cropGeneration.get()
                     try {
                         val decoded = handle.loadBitmap(fileName)
                         if (decoded != null && !closed) {
-                            runCatching { decoded.prepareToDraw() }
-                            storeRenderedBitmap(matchedKey, decoded)
-                            if (!firstRenderDone.isCompleted) firstRenderDone.complete(Unit)
-                            onRendered?.invoke()
+                            if (matchedKey.level > 0 && cropGeneration.get() != genBefore) {
+                                decoded.recycle()
+                            } else {
+                                runCatching { decoded.prepareToDraw() }
+                                storeRenderedBitmap(matchedKey, decoded)
+                                if (!firstRenderDone.isCompleted) firstRenderDone.complete(Unit)
+                                onRendered?.invoke()
+                            }
                         } else if (!closed) {
                             // Cache file was evicted externally; wake PDFium so it renders this key.
                             val current = lastRequest
@@ -329,6 +346,7 @@ class PdfEngine private constructor(
     fun setCropEnabled(enabled: Boolean) {
         if (cropEnabled == enabled) return
         cropEnabled = enabled
+        cropGeneration.incrementAndGet()
         fullPages.evictAll()
         tiles.evictAll()
         latestFullPageKey.clear()
@@ -359,6 +377,7 @@ class PdfEngine private constructor(
         crops[page] = detected
         cropsDirty = true
         if (cropEnabled && detected.isCropped) {
+            cropGeneration.incrementAndGet()
             fullPages.snapshot().keys.filter { it.page == page }.forEach { fullPages.remove(it) }
             tiles.snapshot().keys.filter { it.page == page }.forEach { tiles.remove(it) }
             latestFullPageKey.remove(page)
@@ -477,7 +496,7 @@ class PdfEngine private constructor(
         if (keys.isNotEmpty()) request(keys)
     }
 
-    fun pageFailed(page: Int) = failed.contains(RenderKey(page))
+    fun pageFailed(page: Int) = failedPages.contains(page) || failed.contains(RenderKey(page))
 
     fun previewScale(page: Int): Float {
         val p = pageList[page]
@@ -551,11 +570,15 @@ class PdfEngine private constructor(
     }
 
     @RequiresApi(35)
-    private suspend fun linksNative(page: Int): List<PdfLink> = withContext(dispatcher) {
-        if (closed) return@withContext emptyList()
-        linksCache.get(page)?.let { return@withContext it }
-        val p = pageFor(page)
-        extractNativeLinksFromOpenPage(page, p)
+    private suspend fun linksNative(page: Int): List<PdfLink> = try {
+        withContext(dispatcher) {
+            if (closed) return@withContext emptyList()
+            linksCache.get(page)?.let { return@withContext it }
+            val p = pageFor(page)
+            extractNativeLinksFromOpenPage(page, p)
+        }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+        emptyList()
     }
 
     suspend fun searchText(query: String, onBatch: (List<PdfSearchMatch>) -> Unit = {}): List<PdfSearchMatch> {
@@ -587,38 +610,37 @@ class PdfEngine private constructor(
     }
 
     @RequiresApi(35)
-    private suspend fun searchNative(query: String, onBatch: (List<PdfSearchMatch>) -> Unit): List<PdfSearchMatch> =
+    private suspend fun searchNative(query: String, onBatch: (List<PdfSearchMatch>) -> Unit): List<PdfSearchMatch> = try {
         withContext(dispatcher) {
             if (closed) return@withContext emptyList()
             val matches = ArrayList<PdfSearchMatch>()
             var dirty = false
-            try {
-                for (index in pageList.indices) {
-                    ensureActive()
-                    if (closed) break
-                    val pageMatches = runCatching { pageFor(index).searchText(query) }.getOrDefault(emptyList())
-                    for (match in pageMatches) {
-                        val rects = match.bounds.filter { it.width() > 0f && it.height() > 0f }
-                        if (rects.isNotEmpty()) {
-                            matches += PdfSearchMatch(index, rects)
-                            dirty = true
-                        }
+            for (index in pageList.indices) {
+                ensureActive()
+                if (closed) break
+                val pageMatches = runCatching { pageFor(index).searchText(query) }.getOrDefault(emptyList())
+                for (match in pageMatches) {
+                    val rects = match.bounds.filter { it.width() > 0f && it.height() > 0f }
+                    if (rects.isNotEmpty()) {
+                        matches += PdfSearchMatch(index, rects)
+                        dirty = true
                     }
-                    if (dirty && (index % 10 == 0 || index == pageList.lastIndex)) {
-                        onBatch(matches.toList())
-                        dirty = false
-                    }
-                    // Yield periodically so interactive scrolling/zooming can render between search pages.
-                    if (index % 4 == 3) yield()
                 }
-            } finally {
-                closeRenderPage()
+                if (dirty && (index % 10 == 0 || index == pageList.lastIndex)) {
+                    onBatch(matches.toList())
+                    dirty = false
+                }
+                // Yield periodically so interactive scrolling/zooming can render between search pages.
+                if (index % 4 == 3) yield()
             }
             matches
         }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+        emptyList()
+    }
 
     @RequiresApi(35)
-    private suspend fun selectNative(page: Int, start: PointF, end: PointF): PdfSelection? =
+    private suspend fun selectNative(page: Int, start: PointF, end: PointF): PdfSelection? = try {
         withContext(dispatcher) {
             if (closed) return@withContext null
             val p = pageFor(page)
@@ -635,6 +657,9 @@ class PdfEngine private constructor(
                 ?: PointF(bounds.last().right, bounds.last().bottom)
             PdfSelection(page, text, bounds, startPt, endPt)
         }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+        null
+    }
 
     private fun closeRenderPage() {
         val page = renderPage
@@ -770,6 +795,7 @@ class PdfEngine private constructor(
             cachedPages: List<PageSize>? = null,
             cachedCrops: Map<Int, PageCrop> = emptyMap(),
             diskCache: PdfRenderDiskCache? = null,
+            password: String? = null,
             onPagesMeasured: ((List<PageSize>) -> Unit)? = null,
             onCropsChanged: ((Map<Int, PageCrop>) -> Unit)? = null,
         ): PdfEngine {
@@ -777,16 +803,18 @@ class PdfEngine private constructor(
                 Thread(task, "pdf-render").apply { priority = (Thread.NORM_PRIORITY + 1).coerceAtMost(Thread.MAX_PRIORITY) }
             }.asCoroutineDispatcher()
             var created: PdfEngine? = null
+            var tempUnlocked: File? = null
             try {
                 val result = coroutineScope {
                     val fileLen = file.length()
                     val fileMtime = file.lastModified()
-                    val diskHandleDeferred = if (diskCache != null) {
+                    val diskHandleDeferred = if (diskCache != null && password == null) {
                         async(Dispatchers.IO) { diskCache.openDocument(file) }
                     } else null
                     val engine = withContext(dispatcher) {
-                        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                        val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+                        val (openFile, renderer) = openPlatformRenderer(file, password, context).also { (unlocked, _) ->
+                            if (unlocked != null) tempUnlocked = unlocked
+                        }
                         try {
                             val count = renderer.pageCount
                             require(count > 0) { "This PDF has no pages." }
@@ -830,7 +858,7 @@ class PdfEngine private constructor(
                             }
                             val handle = diskHandleDeferred?.await()
                             PdfEngine(
-                                file = file,
+                                file = openFile ?: file,
                                 fileLength = fileLen,
                                 fileLastModified = fileMtime,
                                 appContext = context?.applicationContext,
@@ -842,6 +870,7 @@ class PdfEngine private constructor(
                                 initialCropEnabled = cropMargins,
                                 initialCrops = cachedCrops,
                                 diskHandle = handle,
+                                tempUnlockedFile = openFile,
                                 onPagesMeasured = onPagesMeasured,
                                 onCropsChanged = onCropsChanged,
                             ).also { engine ->
@@ -858,9 +887,48 @@ class PdfEngine private constructor(
                 return result
             } catch (e: Throwable) {
                 val orphan = created
-                if (orphan != null) orphan.close() else dispatcher.close()
+                if (orphan != null) orphan.close() else {
+                    tempUnlocked?.let { runCatching { it.delete() } }
+                    dispatcher.close()
+                }
                 throw e
             }
+        }
+
+        private fun openPlatformRenderer(file: File, password: String?, context: Context?): Pair<File?, PdfRenderer> {
+            if (password != null && Build.VERSION.SDK_INT >= 35) {
+                val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val params = LoadParams.Builder().setPassword(password).build()
+                val renderer = try {
+                    PdfRenderer(descriptor, params)
+                } catch (e: Exception) {
+                    descriptor.close()
+                    throw e
+                }
+                return null to renderer
+            }
+            if (password != null) {
+                // Pre-Android 15 fallback: attempt in-session decryption via PDFBox into an ephemeral cache file.
+                val unlockedDir = File(context?.cacheDir ?: file.parentFile, "pdf_unlocked").apply { mkdirs() }
+                val unlocked = File(unlockedDir, "u_${System.nanoTime()}.pdf")
+                try {
+                    PdfDocumentTools.ensureInitialized(context)
+                    com.tom_roush.pdfbox.pdmodel.PDDocument.load(file, password).use { doc ->
+                        doc.isAllSecurityToBeRemoved = true
+                        doc.save(unlocked)
+                    }
+                    val descriptor = ParcelFileDescriptor.open(unlocked, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+                    return unlocked to renderer
+                } catch (e: Throwable) {
+                    unlocked.delete()
+                    if (e is SecurityException) throw e
+                    throw SecurityException("Incorrect password or unsupported PDF encryption.", e)
+                }
+            }
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+            return null to renderer
         }
     }
 }

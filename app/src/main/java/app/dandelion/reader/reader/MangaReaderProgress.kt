@@ -98,8 +98,11 @@ internal fun evaluateWebtoonViewport(
         }
 
         // 4. The final slice of the chapter's last page is visible and its bottom is within the viewport
-        //    (or at least 65% of that final slice is visible on screen).
-        if (lastVis != null && allowCompletionWithoutReady) {
+        //    (or at least 65% of that final slice is visible on screen). For multi-page chapters, require
+        //    either user scrolling or all earlier pages being above/visible so a fast-loading final page
+        //    cannot auto-complete an unscrolled chapter while earlier pages are still placeholders.
+        val allowRule4 = allowCompletionWithoutReady && (hasUserScrolled || lastMeta.chapterPageCount <= 1 || firstVisibleIndex >= lastRowIdx)
+        if (lastVis != null && allowRule4) {
             val itemTop = lastVis.offset
             val itemBottom = lastVis.offset + lastVis.size
             val visibleTop = maxOf(itemTop, viewportStartOffset)

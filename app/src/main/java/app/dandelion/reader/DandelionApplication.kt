@@ -5,8 +5,10 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.room.Room
 import app.dandelion.reader.data.*
+import app.dandelion.reader.reader.PdfDocumentTools
 import app.dandelion.reader.reader.PdfPrewarmer
 import app.dandelion.reader.reader.PdfRenderDiskCache
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import coil3.ImageLoader
@@ -22,6 +24,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
                 LibraryDatabase.MIGRATION_2_3,
                 LibraryDatabase.MIGRATION_3_4,
                 LibraryDatabase.MIGRATION_4_5,
+                LibraryDatabase.MIGRATION_5_6,
             )
             .build()
     }
@@ -54,7 +57,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             context = this,
             store = shelfmarkConnections,
             scope = applicationScope,
-            onDownloadCompleted = { repository.refresh(forceFull = false) },
+            onDownloadCompleted = { repository.refresh(forceFull = true) },
         )
     }
     val mangaRepository by lazy {
@@ -62,6 +65,12 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     }
     val pdfPrewarmer by lazy { PdfPrewarmer(this) }
     val initialized = CompletableDeferred<Unit>()
+    private val memoryTrimListeners = CopyOnWriteArrayList<(Int) -> Unit>()
+
+    fun registerMemoryTrimListener(listener: (Int) -> Unit): () -> Unit {
+        memoryTrimListeners.add(listener)
+        return { memoryTrimListeners.remove(listener) }
+    }
 
     override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
         .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }.build()
@@ -69,10 +78,13 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         applicationScope.launch {
-            connections.load()
-            suwayomiConnections.load()
-            shelfmarkConnections.load()
-            initialized.complete(Unit)
+            try {
+                connections.load()
+                suwayomiConnections.load()
+                shelfmarkConnections.load()
+            } finally {
+                initialized.complete(Unit)
+            }
             repository.reconcileDownloads()
             mangaRepository.reconcileDownloads()
             val prefs = preferences.values.first()
@@ -88,6 +100,10 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         if (shouldClear) {
             pdfPrewarmer.clear()
+            PdfDocumentTools.clearSearchCaches()
+        }
+        for (listener in memoryTrimListeners) {
+            runCatching { listener(level) }
         }
     }
 
@@ -96,5 +112,10 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
         @Suppress("DEPRECATION")
         super.onLowMemory()
         pdfPrewarmer.clear()
+        PdfDocumentTools.clearSearchCaches()
+        @Suppress("DEPRECATION")
+        for (listener in memoryTrimListeners) {
+            runCatching { listener(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) }
+        }
     }
 }

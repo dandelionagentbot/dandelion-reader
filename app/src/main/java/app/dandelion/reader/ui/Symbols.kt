@@ -62,4 +62,10 @@ object Symbols {
     val Migrate by lazy { outline("Migrate", "M7 7 H19 M15 3 L19 7 L15 11 M17 17 H5 M9 13 L5 17 L9 21") }
     val Share by lazy { outline("Share", "M20.5 5 A2.5 2.5 0 1 1 15.5 5 A2.5 2.5 0 1 1 20.5 5 M8.5 12 A2.5 2.5 0 1 1 3.5 12 A2.5 2.5 0 1 1 8.5 12 M20.5 19 A2.5 2.5 0 1 1 15.5 19 A2.5 2.5 0 1 1 20.5 19 M8.2 10.7 L15.8 6.3 M8.2 13.3 L15.8 17.7") }
     val Export by lazy { outline("Export", "M3 7 Q3 5 5 5 H9.5 L11.5 7.5 H19 Q21 7.5 21 9.5 V18 Q21 20 19 20 H5 Q3 20 3 18 Z M12 10.5 V16.5 M9.5 14 L12 16.5 L14.5 14") }
+    val Eye by lazy { outline("Show", "M2 12 C5 7 9 5 12 5 C15 5 19 7 22 12 C19 17 15 19 12 19 C9 19 5 17 2 12 Z M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12") }
+    val EyeOff by lazy { outline("Hide", "M3 3 L21 21 M10.6 10.6 A2 2 0 0 0 13.4 13.4 M6.5 6.5 C4.5 8 3 10 2 12 C5 17 9 19 12 19 C14 19 16 18.2 17.7 17 M9.9 5.2 C10.6 5.1 11.3 5 12 5 C15 5 19 7 22 12 C21.2 13.4 20.1 14.7 18.8 15.8") }
+    val Edit by lazy { outline("Edit", "M4 20 H8 L19 9 L15 5 L4 16 Z M13 7 L17 11") }
+    val Play by lazy { outline("Resume", "M7 5 L19 12 L7 19 Z") }
+    val Pause by lazy { outline("Pause", "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z") }
+    val Drag by lazy { outline("Drag", "M9 6 H9.1 M15 6 H15.1 M9 12 H9.1 M15 12 H15.1 M9 18 H9.1 M15 18 H15.1") }
 }

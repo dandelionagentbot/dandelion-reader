@@ -43,6 +43,8 @@ import app.dandelion.reader.network.RemoteMangaExtension
 import app.dandelion.reader.network.RemoteMangaSeries
 import app.dandelion.reader.network.RemoteMangaSource
 import app.dandelion.reader.network.SourceFetchType
+import app.dandelion.reader.network.SuwayomiLibraryUpdateStatus
+import app.dandelion.reader.network.SuwayomiServerDownloadStatus
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -114,6 +116,8 @@ fun MangaMainScreen(
 ) {
     val ui by vm.libraryUi.collectAsStateWithLifecycle()
     val sync by vm.sync.collectAsStateWithLifecycle()
+    val serverUpdateStatus by vm.serverUpdateStatus.collectAsStateWithLifecycle()
+    val serverDownloadStatus by vm.serverDownloadStatus.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val destination by vm.destination.collectAsStateWithLifecycle()
     val updates by vm.updates.collectAsStateWithLifecycle()
@@ -123,6 +127,7 @@ fun MangaMainScreen(
     val sourceBrowse by vm.sourceBrowse.collectAsStateWithLifecycle()
     val activeDetailId by vm.activeDetailSeriesId.collectAsStateWithLifecycle()
     val migration by vm.migrationState.collectAsStateWithLifecycle()
+    var showServerQueueSheet by rememberSaveable { mutableStateOf(false) }
 
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -206,6 +211,7 @@ fun MangaMainScreen(
                             vm = vm,
                             ui = ui,
                             sync = sync,
+                            serverUpdateStatus = serverUpdateStatus,
                             incognito = prefs.mangaIncognito,
                             insets = insets,
                             onSwitchMode = onSwitchMode,
@@ -216,6 +222,7 @@ fun MangaMainScreen(
                             vm = vm,
                             updates = updates,
                             refreshing = updatesRefreshing,
+                            serverUpdateStatus = serverUpdateStatus,
                             incognito = prefs.mangaIncognito,
                             downloadProgress = downloadProgress,
                             insets = insets,
@@ -224,6 +231,7 @@ fun MangaMainScreen(
                         )
                         MangaDestination.BROWSE -> MangaBrowseTab(
                             vm = vm,
+                            isActive = activeTab == MangaDestination.BROWSE,
                             pinnedSourceIds = prefs.mangaPinnedSources,
                             incognito = prefs.mangaIncognito,
                             insets = insets,
@@ -234,8 +242,13 @@ fun MangaMainScreen(
                             vm = vm,
                             downloads = downloads,
                             downloadProgress = downloadProgress,
+                            serverDownloadStatus = serverDownloadStatus,
                             incognito = prefs.mangaIncognito,
                             insets = insets,
+                            onOpenServerQueue = {
+                                vm.refreshServerDownloadStatus()
+                                showServerQueueSheet = true
+                            },
                             onSwitchMode = onSwitchMode,
                             onSettings = onSettings,
                         )
@@ -276,6 +289,18 @@ fun MangaMainScreen(
                 state = mig,
                 vm = vm,
                 onBack = vm::closeMigration,
+            )
+        }
+
+        if (showServerQueueSheet) {
+            ServerDownloadQueueSheet(
+                status = serverDownloadStatus,
+                onRefresh = vm::refreshServerDownloadStatus,
+                onStart = vm::startServerDownloader,
+                onStop = vm::stopServerDownloader,
+                onClear = vm::clearServerDownloader,
+                onDequeue = vm::dequeueServerDownload,
+                dismiss = { showServerQueueSheet = false },
             )
         }
     }
@@ -320,6 +345,7 @@ private fun MangaLibraryTab(
     vm: MangaViewModel,
     ui: MangaLibraryUi,
     sync: MangaSyncStatus,
+    serverUpdateStatus: SuwayomiLibraryUpdateStatus,
     incognito: Boolean,
     insets: PaddingValues,
     onSwitchMode: (AppMode) -> Unit,
@@ -403,8 +429,8 @@ private fun MangaLibraryTab(
                         }
                     }
 
-                    // Active filters / Offline / Pending sync / Error status row
-                    if (ui.filter.hasActiveFilters || !ui.online || ui.pendingSyncCount > 0 || sync.error != null) {
+                    // Active filters / Offline / Pending sync / Live server update / Error status row
+                    if (ui.filter.hasActiveFilters || !ui.online || ui.pendingSyncCount > 0 || serverUpdateStatus.isRunning || sync.error != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (ui.filter.hasActiveFilters) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -425,6 +451,9 @@ private fun MangaLibraryTab(
                                     }
                                 }
                             }
+                            if (serverUpdateStatus.isRunning) {
+                                ServerUpdateProgressBanner(serverUpdateStatus)
+                            }
                             if (!ui.online) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Symbols.CloudOff, null, Modifier.size(15.dp), tint = Ink.Muted)
@@ -436,7 +465,18 @@ private fun MangaLibraryTab(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Symbols.Refresh, null, Modifier.size(14.dp), tint = Ink.Warm)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("${ui.pendingSyncCount} offline progress updates waiting to sync", color = Ink.Warm, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "${ui.pendingSyncCount} offline progress updates waiting to sync",
+                                        color = Ink.Warm,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = vm::flushPendingSyncNow,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Sync now", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                             if (sync.error != null) {
@@ -609,11 +649,23 @@ private fun MangaContinueReadingStrip(
             Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                 Text(series.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(5.dp))
+                val readCount = (series.totalChapters - series.unreadCount).coerceAtLeast(0)
                 val sub = buildList {
+                    if (series.totalChapters > 0) add("$readCount/${series.totalChapters} read")
                     if (series.unreadCount > 0) add("${series.unreadCount} unread") else add("Caught up")
                     if (series.downloadedCount > 0) add("${series.downloadedCount} offline")
                 }.joinToString(" · ")
-                Text(sub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(sub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (series.totalChapters > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { (readCount.toFloat() / series.totalChapters.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)),
+                        color = Ink.Accent,
+                        trackColor = Ink.Line,
+                        drawStopIndicator = {},
+                    )
+                }
             }
             Icon(Symbols.Forward, "Resume reading", Modifier.size(22.dp), tint = Ink.Accent)
         }
@@ -638,7 +690,7 @@ private fun MangaSeriesGridTile(
     ) {
         Box {
             MangaCover(series.id, series.title, series.coverPath, context, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-            // Top-left unread & downloaded count badges (compact pill / circle matching Book mode cover badge)
+            // Top-left unread & downloaded count badges with icon cues for color-blind accessibility
             if (series.unreadCount > 0 || series.downloadedCount > 0) {
                 Row(
                     Modifier.align(Alignment.TopStart).padding(6.dp),
@@ -648,14 +700,16 @@ private fun MangaSeriesGridTile(
                     if (series.unreadCount > 0) {
                         val badgeHeight = if (dense) 18.dp else 20.dp
                         Surface(
-                            color = Ink.Background.copy(alpha = .86f),
+                            color = Ink.Background.copy(alpha = .88f),
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(badgeHeight).widthIn(min = badgeHeight),
+                            modifier = Modifier.height(badgeHeight),
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = if (series.unreadCount < 10) 0.dp else 6.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = if (dense) 5.dp else 6.dp),
                             ) {
+                                Icon(Symbols.Unread, null, Modifier.size(if (dense) 9.dp else 10.dp), tint = Ink.Accent)
                                 Text(
                                     series.unreadCount.toString(),
                                     color = Ink.Accent,
@@ -670,14 +724,16 @@ private fun MangaSeriesGridTile(
                     if (series.downloadedCount > 0) {
                         val badgeHeight = if (dense) 18.dp else 20.dp
                         Surface(
-                            color = Ink.Background.copy(alpha = .86f),
+                            color = Ink.Background.copy(alpha = .88f),
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(badgeHeight).widthIn(min = badgeHeight),
+                            modifier = Modifier.height(badgeHeight),
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = if (series.downloadedCount < 10) 0.dp else 6.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = if (dense) 5.dp else 6.dp),
                             ) {
+                                Icon(Symbols.Downloaded, null, Modifier.size(if (dense) 9.dp else 10.dp), tint = Ink.Warm)
                                 Text(
                                     series.downloadedCount.toString(),
                                     color = Ink.Warm,
@@ -849,12 +905,98 @@ internal fun BrowseRemoteCover(
     )
 }
 
+@Composable
+private fun ServerUpdateProgressBanner(status: SuwayomiLibraryUpdateStatus) {
+    Surface(
+        color = Ink.Surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .6f)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Symbols.Updates, null, Modifier.size(14.dp), tint = Ink.Accent)
+                Spacer(Modifier.width(8.dp))
+                val progressText = if (status.totalJobs > 0) {
+                    "Updating library on Suwayomi · ${status.finishedJobs}/${status.totalJobs}"
+                } else {
+                    "Updating library on Suwayomi…"
+                }
+                Text(progressText, color = Ink.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                if (status.failedJobs > 0) {
+                    Text("${status.failedJobs} failed", color = Ink.Error, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (status.totalJobs > 0) {
+                LinearProgressIndicator(
+                    progress = { (status.finishedJobs.toFloat() / status.totalJobs.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Ink.Accent,
+                    trackColor = Ink.Line,
+                    drawStopIndicator = {},
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Ink.Accent,
+                    trackColor = Ink.Line,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RemoteSourceIcon(
+    keyId: String,
+    iconUrl: String?,
+    fallback: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: androidx.compose.ui.graphics.Color,
+    vm: MangaViewModel,
+    modifier: Modifier = Modifier.size(28.dp),
+) {
+    val context = LocalContext.current
+    var cachedFile by remember(keyId, iconUrl) { mutableStateOf<File?>(null) }
+    var loaded by remember(keyId, iconUrl) { mutableStateOf(false) }
+    LaunchedEffect(keyId, iconUrl) {
+        cachedFile = if (!iconUrl.isNullOrBlank()) {
+            vm.repository.loadBrowseThumbnail(keyId.hashCode(), iconUrl)
+        } else null
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(7.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loaded) {
+            Icon(fallback, null, Modifier.size(20.dp), tint = tint)
+        }
+        val file = cachedFile
+        if (file != null) {
+            val request = remember(file.path, context) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .memoryCacheKey("icon:$keyId:${file.path}")
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MangaUpdatesTab(
     vm: MangaViewModel,
     updates: List<MangaChapterWithSeries>,
     refreshing: Boolean,
+    serverUpdateStatus: SuwayomiLibraryUpdateStatus,
     incognito: Boolean,
     downloadProgress: Map<String, MangaDownloadProgress>,
     insets: PaddingValues,
@@ -910,12 +1052,17 @@ private fun MangaUpdatesTab(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "header", contentType = "header") {
-                MangaTabHeader(
-                    title = "Updates",
-                    incognito = incognito,
-                    onSwitchMode = onSwitchMode,
-                    onSettings = onSettings,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MangaTabHeader(
+                        title = "Updates",
+                        incognito = incognito,
+                        onSwitchMode = onSwitchMode,
+                        onSettings = onSettings,
+                    )
+                    if (serverUpdateStatus.isRunning) {
+                        ServerUpdateProgressBanner(serverUpdateStatus)
+                    }
+                }
             }
             if (updates.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
@@ -998,6 +1145,7 @@ private fun MangaUpdatesTab(
 @Composable
 private fun MangaBrowseTab(
     vm: MangaViewModel,
+    isActive: Boolean,
     pinnedSourceIds: Set<String>,
     incognito: Boolean,
     insets: PaddingValues,
@@ -1027,6 +1175,7 @@ private fun MangaBrowseTab(
     val migrateSearchState = rememberTextFieldState()
     val migrateSearchInput = migrateSearchState.text.toString()
     var expandedMigrateSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingUninstallExt by remember { mutableStateOf<RemoteMangaExtension?>(null) }
     val latestGlobalActive by rememberUpdatedState(globalActive)
 
     LaunchedEffect(searchState) {
@@ -1037,9 +1186,11 @@ private fun MangaBrowseTab(
             }
     }
 
-    LaunchedEffect(Unit) {
-        if (sources.isEmpty() && !loading) vm.loadSources()
-        if (extensions.isEmpty() && !extensionsLoading) vm.loadExtensions(refreshOnline = false)
+    LaunchedEffect(isActive) {
+        if (isActive) {
+            if (sources.isEmpty() && !loading) vm.loadSources()
+            if (extensions.isEmpty() && !extensionsLoading) vm.loadExtensions(refreshOnline = false)
+        }
     }
 
     val uniqueExtensions = remember(extensions) { extensions.distinctBy { it.pkgName } }
@@ -1348,6 +1499,7 @@ private fun MangaBrowseTab(
                         itemsIndexed(pinnedSources, key = { _, it -> "pin:${it.id}" }, contentType = { _, _ -> "source" }) { idx, src ->
                             SourceRow(
                                 source = src,
+                                vm = vm,
                                 pinned = true,
                                 shape = fusedBrowseShape(idx, pinnedSources.lastIndex),
                                 showDivider = idx < pinnedSources.lastIndex,
@@ -1369,6 +1521,7 @@ private fun MangaBrowseTab(
                         itemsIndexed(otherSources, key = { _, it -> "src:${it.id}" }, contentType = { _, _ -> "source" }) { idx, src ->
                             SourceRow(
                                 source = src,
+                                vm = vm,
                                 pinned = false,
                                 shape = fusedBrowseShape(idx, otherSources.lastIndex),
                                 showDivider = idx < otherSources.lastIndex,
@@ -1448,7 +1601,7 @@ private fun MangaBrowseTab(
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable(onClick = vm::updateAllOutdatedExtensions)
+                                    .clickable { vm.updateOutdatedExtensions(filteredOutdated.map { it.pkgName }) }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
@@ -1456,11 +1609,13 @@ private fun MangaBrowseTab(
                     itemsIndexed(filteredOutdated, key = { _, it -> "ext-upd:${it.pkgName}" }, contentType = { _, _ -> "ext" }) { idx, ext ->
                         ExtensionRow(
                             ext = ext,
+                            vm = vm,
                             busy = ext.pkgName in busyPkgs,
                             action = ExtensionAction.UPDATE,
                             shape = fusedBrowseShape(idx, filteredOutdated.lastIndex),
                             showDivider = idx < filteredOutdated.lastIndex,
                             onAction = { vm.updateExtension(ext) },
+                            onSecondaryUninstall = { pendingUninstallExt = ext },
                         )
                     }
                 }
@@ -1477,11 +1632,12 @@ private fun MangaBrowseTab(
                     itemsIndexed(filteredInstalled, key = { _, it -> "ext-inst:${it.pkgName}" }, contentType = { _, _ -> "ext" }) { idx, ext ->
                         ExtensionRow(
                             ext = ext,
+                            vm = vm,
                             busy = ext.pkgName in busyPkgs,
                             action = ExtensionAction.UNINSTALL,
                             shape = fusedBrowseShape(idx, filteredInstalled.lastIndex),
                             showDivider = idx < filteredInstalled.lastIndex,
-                            onAction = { vm.uninstallExtension(ext) },
+                            onAction = { pendingUninstallExt = ext },
                         )
                     }
                 }
@@ -1501,6 +1657,7 @@ private fun MangaBrowseTab(
                     itemsIndexed(filteredAvailable, key = { _, it -> "ext-avail:${it.pkgName}" }, contentType = { _, _ -> "ext" }) { idx, ext ->
                         ExtensionRow(
                             ext = ext,
+                            vm = vm,
                             busy = ext.pkgName in busyPkgs,
                             action = ExtensionAction.INSTALL,
                             shape = fusedBrowseShape(idx, filteredAvailable.lastIndex),
@@ -1626,6 +1783,23 @@ private fun MangaBrowseTab(
         }
     }
     }
+
+    val extToUninstall = pendingUninstallExt
+    if (extToUninstall != null) {
+        AlertDialog(
+            onDismissRequest = { pendingUninstallExt = null },
+            title = { Text("Uninstall ${extToUninstall.name}?") },
+            text = { Text("This removes the extension from your Suwayomi server. Existing series stay in your library until migrated.") },
+            confirmButton = {
+                TextButton({
+                    pendingUninstallExt = null
+                    vm.uninstallExtension(extToUninstall)
+                }) { Text("Uninstall", color = Ink.Error) }
+            },
+            dismissButton = { TextButton({ pendingUninstallExt = null }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
 }
 
 private fun fusedBrowseShape(index: Int, lastIndex: Int): Shape = when {
@@ -1665,6 +1839,7 @@ private fun BrowseFilterPill(
 private fun BrowseEntryRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     iconTint: androidx.compose.ui.graphics.Color,
+    leading: (@Composable () -> Unit)? = null,
     title: String,
     titleBadge: String? = null,
     subtitle: String? = null,
@@ -1688,7 +1863,7 @@ private fun BrowseEntryRow(
                 .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = iconTint)
+            if (leading != null) leading() else Icon(icon, null, Modifier.size(20.dp), tint = iconTint)
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -1724,20 +1899,32 @@ private fun BrowseEntryRow(
 @Composable
 private fun ExtensionRow(
     ext: RemoteMangaExtension,
+    vm: MangaViewModel,
     busy: Boolean,
     action: ExtensionAction,
     shape: Shape,
     showDivider: Boolean,
     onAction: () -> Unit,
+    onSecondaryUninstall: (() -> Unit)? = null,
 ) {
     val meta = buildList {
         if (ext.lang.isNotBlank()) add(ext.lang.uppercase())
         if (ext.versionName.isNotBlank()) add("v${ext.versionName}")
         if (ext.isNsfw) add("18+")
+        if (ext.repo.isNotBlank()) add(ext.repo.substringAfter("://").substringBefore('/'))
     }.joinToString(" · ")
     BrowseEntryRow(
         icon = Symbols.Extensions,
         iconTint = if (ext.hasUpdate) Ink.Warm else Ink.Accent,
+        leading = {
+            RemoteSourceIcon(
+                keyId = "ext:${ext.pkgName}",
+                iconUrl = ext.iconUrl,
+                fallback = Symbols.Extensions,
+                tint = if (ext.hasUpdate) Ink.Warm else Ink.Accent,
+                vm = vm,
+            )
+        },
         title = ext.name,
         titleBadge = if (ext.isObsolete) "Obsolete" else null,
         subtitle = meta.ifBlank { null },
@@ -1749,13 +1936,20 @@ private fun ExtensionRow(
                     CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent, strokeWidth = 2.dp)
                 }
             } else {
-                val (icon, description, tint) = when (action) {
-                    ExtensionAction.INSTALL -> Triple(Symbols.Download, "Install ${ext.name}", Ink.Accent)
-                    ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, "Uninstall ${ext.name}", Ink.Muted)
-                    ExtensionAction.UPDATE -> Triple(Symbols.Refresh, "Update ${ext.name}", Ink.Warm)
-                }
-                IconButton(onClick = onAction) {
-                    Icon(icon, description, Modifier.size(20.dp), tint = tint)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val (icon, description, tint) = when (action) {
+                        ExtensionAction.INSTALL -> Triple(Symbols.Download, "Install ${ext.name}", Ink.Accent)
+                        ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, "Uninstall ${ext.name}", Ink.Muted)
+                        ExtensionAction.UPDATE -> Triple(Symbols.Refresh, "Update ${ext.name}", Ink.Warm)
+                    }
+                    IconButton(onClick = onAction) {
+                        Icon(icon, description, Modifier.size(20.dp), tint = tint)
+                    }
+                    if (onSecondaryUninstall != null) {
+                        IconButton(onClick = onSecondaryUninstall) {
+                            Icon(Symbols.Delete, "Uninstall ${ext.name}", Modifier.size(19.dp), tint = Ink.Muted)
+                        }
+                    }
                 }
             }
         },
@@ -1765,6 +1959,7 @@ private fun ExtensionRow(
 @Composable
 private fun SourceRow(
     source: RemoteMangaSource,
+    vm: MangaViewModel,
     pinned: Boolean,
     shape: Shape,
     showDivider: Boolean,
@@ -1778,6 +1973,15 @@ private fun SourceRow(
     BrowseEntryRow(
         icon = Symbols.Browse,
         iconTint = Ink.Accent,
+        leading = {
+            RemoteSourceIcon(
+                keyId = "src:${source.id}",
+                iconUrl = source.iconUrl,
+                fallback = Symbols.Browse,
+                tint = Ink.Accent,
+                vm = vm,
+            )
+        },
         title = source.displayName,
         subtitle = subtitle,
         shape = shape,
@@ -1791,6 +1995,7 @@ private fun SourceRow(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SourceBrowseScreen(
     state: SourceBrowseState,
@@ -1801,6 +2006,26 @@ private fun SourceBrowseScreen(
     val searchState = key(state.source.id) { rememberTextFieldState(initialText = state.query) }
     val searchText = searchState.text.toString()
     val focusManager = LocalFocusManager.current
+    var lastBrowseMode by rememberSaveable(state.source.id) { mutableStateOf(SourceFetchType.POPULAR) }
+    val gridState = rememberLazyGridState()
+    val pullState = rememberSmoothPullToRefreshState(
+        isRefreshing = state.loading && state.page == 1,
+        isRefreshingNow = { vm.sourceBrowse.value?.let { it.loading && it.page == 1 } == true },
+    )
+
+    LaunchedEffect(gridState, state.items.size, state.hasNextPage, state.loading) {
+        snapshotFlow {
+            val layout = gridState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                if (state.hasNextPage && !state.loading && total > 0 && lastVisible >= total - 6) {
+                    vm.loadMoreSourcePage()
+                }
+            }
+    }
 
     PredictiveBackContainer(onBack = onBack) {
     Surface(Modifier.fillMaxSize(), color = Ink.Background) {
@@ -1817,13 +2042,19 @@ private fun SourceBrowseScreen(
                 BrowseFilterPill(
                     label = "Popular",
                     selected = state.mode == SourceFetchType.POPULAR,
-                    onClick = { vm.switchSourceMode(SourceFetchType.POPULAR) },
+                    onClick = {
+                        lastBrowseMode = SourceFetchType.POPULAR
+                        vm.switchSourceMode(SourceFetchType.POPULAR)
+                    },
                 )
                 if (state.source.supportsLatest) {
                     BrowseFilterPill(
                         label = "Latest",
                         selected = state.mode == SourceFetchType.LATEST,
-                        onClick = { vm.switchSourceMode(SourceFetchType.LATEST) },
+                        onClick = {
+                            lastBrowseMode = SourceFetchType.LATEST
+                            vm.switchSourceMode(SourceFetchType.LATEST)
+                        },
                     )
                 }
                 BrowseFilterPill(
@@ -1845,47 +2076,80 @@ private fun SourceBrowseScreen(
                         val q = searchState.text.toString()
                         if (q.isNotBlank()) vm.switchSourceMode(SourceFetchType.SEARCH, q)
                     },
-                    onClear = { vm.switchSourceMode(SourceFetchType.POPULAR) },
+                    onClear = { vm.switchSourceMode(lastBrowseMode) },
                 )
             }
 
             Spacer(Modifier.height(12.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+            PullToRefreshBox(
+                isRefreshing = state.loading && state.page == 1,
+                onRefresh = { vm.switchSourceMode(state.mode, state.query) },
+                state = pullState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullState,
+                        isRefreshing = state.loading && state.page == 1,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = Ink.Raised,
+                        color = Ink.Accent,
+                    )
+                },
             ) {
-                if (state.error != null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(state.error, color = Ink.Error, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                items(state.items, key = { "${state.source.id}:${it.remoteId}" }) { manga ->
-                    Column(Modifier.clickable { onSelectManga(manga) }) {
-                        Box {
-                            BrowseRemoteCover(manga, vm, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-                            if (manga.inLibrary) {
-                                Surface(
-                                    color = Ink.Background.copy(alpha = .9f),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
-                                ) {
-                                    Text("In library", color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
-                                }
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    if (state.error != null) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(state.error, color = Ink.Error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton({ vm.switchSourceMode(state.mode, state.query) }) { Text("Retry") }
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(manga.title, color = Ink.Text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                        when {
-                            state.loading -> CircularProgressIndicator(Modifier.size(22.dp), color = Ink.Accent, strokeWidth = 2.dp)
-                            state.hasNextPage -> OutlinedButton(onClick = vm::loadMoreSourcePage, shape = RoundedCornerShape(14.dp)) {
-                                Text("Load more")
+                    if (!state.loading && state.items.isEmpty() && state.error == null) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("No titles found", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    if (state.mode == SourceFetchType.SEARCH) "Try a different search query." else "Pull down to refresh this source.",
+                                    color = Ink.Muted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                    items(state.items, key = { "${state.source.id}:${it.remoteId}" }) { manga ->
+                        Column(Modifier.clickable { onSelectManga(manga) }) {
+                            Box {
+                                BrowseRemoteCover(manga, vm, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                                if (manga.inLibrary) {
+                                    Surface(
+                                        color = Ink.Background.copy(alpha = .9f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+                                    ) {
+                                        Text("In library", color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(manga.title, color = Ink.Text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                state.loading -> CircularProgressIndicator(Modifier.size(22.dp), color = Ink.Accent, strokeWidth = 2.dp)
+                                state.hasNextPage -> OutlinedButton(onClick = vm::loadMoreSourcePage, shape = RoundedCornerShape(14.dp)) {
+                                    Text("Load more")
+                                }
                             }
                         }
                     }
@@ -1902,8 +2166,10 @@ private fun MangaDownloadsTab(
     vm: MangaViewModel,
     downloads: List<MangaChapterWithSeries>,
     downloadProgress: Map<String, MangaDownloadProgress>,
+    serverDownloadStatus: SuwayomiServerDownloadStatus,
     incognito: Boolean,
     insets: PaddingValues,
+    onOpenServerQueue: () -> Unit,
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -1948,6 +2214,38 @@ private fun MangaDownloadsTab(
                     state = searchState,
                     placeholder = "Search your downloads",
                 )
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    onClick = onOpenServerQueue,
+                    color = Ink.Surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Symbols.Server,
+                            null,
+                            Modifier.size(18.dp),
+                            tint = if (serverDownloadStatus.isRunning) Ink.Accent else Ink.Muted,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Suwayomi server queue", color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                            val queueSub = when {
+                                serverDownloadStatus.queue.isNotEmpty() ->
+                                    "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}"
+                                serverDownloadStatus.isRunning -> "Downloader active"
+                                else -> "Inspect or pause server downloads"
+                            }
+                            Text(queueSub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Muted)
+                    }
+                }
             }
         }
 
@@ -2106,11 +2404,12 @@ fun ChapterDownloadButton(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var confirmDelete by remember(chapter.id) { mutableStateOf(false) }
     when (chapter.localState) {
-        MangaChapterEntity.READY -> IconButton(onDelete, modifier = Modifier.size(38.dp)) {
+        MangaChapterEntity.READY -> IconButton({ confirmDelete = true }, modifier = Modifier.size(44.dp)) {
             Icon(Symbols.Downloaded, "Remove offline chapter", Modifier.size(18.dp), tint = Ink.Accent)
         }
-        MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel, modifier = Modifier.size(38.dp)) {
+        MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel, modifier = Modifier.size(44.dp)) {
             if (progress != null && progress.totalPages > 0) {
                 CircularProgressIndicator(
                     progress = { (progress.completedPages.toFloat() / progress.totalPages).coerceIn(0f, 1f) },
@@ -2123,12 +2422,27 @@ fun ChapterDownloadButton(
                 CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Warm, strokeWidth = 1.8.dp)
             }
         }
-        MangaChapterEntity.FAILED -> IconButton(onDownload, modifier = Modifier.size(38.dp)) {
+        MangaChapterEntity.FAILED -> IconButton(onDownload, modifier = Modifier.size(44.dp)) {
             Icon(Symbols.Refresh, "Retry download", Modifier.size(18.dp), tint = Ink.Error)
         }
-        else -> IconButton(onDownload, modifier = Modifier.size(38.dp)) {
+        else -> IconButton(onDownload, modifier = Modifier.size(44.dp)) {
             Icon(Symbols.Download, "Download chapter", Modifier.size(18.dp), tint = Ink.Muted)
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Remove offline chapter?") },
+            text = { Text("Remove the downloaded pages for \"${chapter.name}\" from this device? Your reading progress will be kept.") },
+            confirmButton = {
+                TextButton({
+                    confirmDelete = false
+                    onDelete()
+                }) { Text("Remove", color = Ink.Error) }
+            },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
     }
 }
 

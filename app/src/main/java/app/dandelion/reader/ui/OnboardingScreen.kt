@@ -200,6 +200,13 @@ fun <T : Any> AnimatedOverlayScreen(
     val enterDuration = if (animEnabled) 220 else 0
     val exitDuration = if (animEnabled) 180 else 0
 
+    LaunchedEffect(state) {
+        if (state == null && retained != null) {
+            kotlinx.coroutines.delay(exitDuration.toLong() + 50L)
+            retained = null
+        }
+    }
+
     AnimatedVisibility(
         visible = state != null,
         modifier = modifier,

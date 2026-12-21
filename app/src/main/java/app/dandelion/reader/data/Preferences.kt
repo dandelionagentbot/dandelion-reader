@@ -24,6 +24,7 @@ data class AppPreferences(
     val bookSort: BookSort = BookSort.ALPHABETICAL,
     val bookSortAscending: Boolean = true,
     val bookGroupBySeries: Boolean = false,
+    val bookHideNonPdf: Boolean = false,
     val mode: ReadingMode = ReadingMode.CONTINUOUS,
     val pageTheme: PageTheme = PageTheme.ORIGINAL,
     val keepAwake: Boolean = true,
@@ -41,6 +42,7 @@ data class AppPreferences(
     val mangaGridColumns: Int = 3,
     val mangaSort: MangaSort = MangaSort.LAST_READ,
     val mangaSortAscending: Boolean = false,
+    val mangaPushCaughtUpToBottom: Boolean = true,
     val mangaReaderMode: MangaReaderMode = MangaReaderMode.PAGED_RTL,
     val mangaReaderBackground: MangaBackground = MangaBackground.INK,
     val mangaTapZones: Boolean = true,
@@ -49,11 +51,15 @@ data class AppPreferences(
     val mangaDimming: Float = 0f,
     val mangaPreloadPages: Int = 3,
     val mangaDoublePageLandscape: Boolean = false,
+    val mangaDoublePageRtl: Boolean = true,
     val mangaPinnedSources: Set<String> = emptySet(),
     val mangaLastSync: Long = 0L,
     val mangaSyncKey: String = "",
     val mangaNotifyNewChapters: Boolean = false,
     val mangaSelectedCategoryId: Int? = null,
+    val shelfmarkFormatFilter: String = "ALL",
+    val shelfmarkReleaseSort: String = "PDF_FIRST",
+    val shelfmarkRecentQueries: List<String> = emptyList(),
 )
 
 class Preferences(context: Context) {
@@ -68,6 +74,7 @@ class Preferences(context: Context) {
             bookSort = runCatching { BookSort.valueOf(it[BOOK_SORT].orEmpty()) }.getOrDefault(BookSort.ALPHABETICAL),
             bookSortAscending = it[BOOK_SORT_ASC] ?: true,
             bookGroupBySeries = it[BOOK_GROUP_BY_SERIES] ?: false,
+            bookHideNonPdf = it[BOOK_HIDE_NON_PDF] ?: false,
             mode = runCatching { ReadingMode.valueOf(it[MODE].orEmpty()) }.getOrDefault(ReadingMode.CONTINUOUS),
             pageTheme = runCatching { PageTheme.valueOf(it[PAGE_THEME].orEmpty()) }.getOrDefault(PageTheme.ORIGINAL),
             keepAwake = it[AWAKE] ?: true,
@@ -85,6 +92,7 @@ class Preferences(context: Context) {
             mangaGridColumns = (it[MANGA_GRID_COLUMNS] ?: 3).coerceIn(0, 4),
             mangaSort = runCatching { MangaSort.valueOf(it[MANGA_SORT].orEmpty()) }.getOrDefault(MangaSort.LAST_READ),
             mangaSortAscending = it[MANGA_SORT_ASC] ?: false,
+            mangaPushCaughtUpToBottom = it[MANGA_PUSH_CAUGHT_UP] ?: true,
             mangaReaderMode = runCatching { MangaReaderMode.valueOf(it[MANGA_READER_MODE].orEmpty()) }.getOrDefault(MangaReaderMode.PAGED_RTL),
             mangaReaderBackground = runCatching { MangaBackground.valueOf(it[MANGA_READER_BG].orEmpty()) }.getOrDefault(MangaBackground.INK),
             mangaTapZones = it[MANGA_TAP_ZONES] ?: true,
@@ -93,11 +101,15 @@ class Preferences(context: Context) {
             mangaDimming = (it[MANGA_DIMMING] ?: 0f).coerceIn(0f, 0.75f),
             mangaPreloadPages = (it[MANGA_PRELOAD_PAGES] ?: 3).coerceIn(1, 8),
             mangaDoublePageLandscape = it[MANGA_DOUBLE_PAGE_LANDSCAPE] ?: false,
+            mangaDoublePageRtl = it[MANGA_DOUBLE_PAGE_RTL] ?: true,
             mangaPinnedSources = it[MANGA_PINNED_SOURCES] ?: emptySet(),
             mangaLastSync = it[MANGA_SYNC_TIME] ?: 0L,
             mangaSyncKey = it[MANGA_SYNC_KEY].orEmpty(),
             mangaNotifyNewChapters = it[MANGA_NOTIFY_NEW_CHAPTERS] ?: false,
             mangaSelectedCategoryId = it[MANGA_SELECTED_CATEGORY_ID],
+            shelfmarkFormatFilter = it[SHELFMARK_FORMAT_FILTER].orEmpty().ifBlank { "ALL" },
+            shelfmarkReleaseSort = it[SHELFMARK_RELEASE_SORT].orEmpty().ifBlank { "PDF_FIRST" },
+            shelfmarkRecentQueries = decodeStringList(it[SHELFMARK_RECENT_QUERIES].orEmpty()),
         )
     }
 
@@ -113,6 +125,7 @@ class Preferences(context: Context) {
         }
     }
     suspend fun bookGroupBySeries(value: Boolean) { store.edit { it[BOOK_GROUP_BY_SERIES] = value } }
+    suspend fun bookHideNonPdf(value: Boolean) { store.edit { it[BOOK_HIDE_NON_PDF] = value } }
     suspend fun mode(mode: ReadingMode) { store.edit { it[MODE] = mode.name } }
     suspend fun pageTheme(theme: PageTheme) { store.edit { it[PAGE_THEME] = theme.name } }
     suspend fun keepAwake(value: Boolean) { store.edit { it[AWAKE] = value } }
@@ -146,6 +159,13 @@ class Preferences(context: Context) {
     suspend fun mangaDimming(value: Float) { store.edit { it[MANGA_DIMMING] = value.coerceIn(0f, 0.75f) } }
     suspend fun mangaPreloadPages(count: Int) { store.edit { it[MANGA_PRELOAD_PAGES] = count.coerceIn(1, 8) } }
     suspend fun mangaDoublePageLandscape(value: Boolean) { store.edit { it[MANGA_DOUBLE_PAGE_LANDSCAPE] = value } }
+    suspend fun mangaDoublePageRtl(value: Boolean) { store.edit { it[MANGA_DOUBLE_PAGE_RTL] = value } }
+    suspend fun mangaPushCaughtUpToBottom(value: Boolean) { store.edit { it[MANGA_PUSH_CAUGHT_UP] = value } }
+    suspend fun shelfmarkFormatFilter(value: String) { store.edit { it[SHELFMARK_FORMAT_FILTER] = value } }
+    suspend fun shelfmarkReleaseSort(value: String) { store.edit { it[SHELFMARK_RELEASE_SORT] = value } }
+    suspend fun shelfmarkRecentQueries(queries: List<String>) {
+        store.edit { it[SHELFMARK_RECENT_QUERIES] = encodeStringList(queries) }
+    }
     suspend fun togglePinnedSource(sourceId: String) {
         store.edit { prefs ->
             val current = (prefs[MANGA_PINNED_SOURCES] ?: emptySet()).toMutableSet()
@@ -187,6 +207,7 @@ class Preferences(context: Context) {
         private val BOOK_SORT = stringPreferencesKey("book_sort")
         private val BOOK_SORT_ASC = booleanPreferencesKey("book_sort_asc")
         private val BOOK_GROUP_BY_SERIES = booleanPreferencesKey("book_group_by_series")
+        private val BOOK_HIDE_NON_PDF = booleanPreferencesKey("book_hide_non_pdf")
         private val MODE = stringPreferencesKey("mode")
         private val PAGE_THEME = stringPreferencesKey("page_theme")
         private val AWAKE = booleanPreferencesKey("keep_awake")
@@ -212,11 +233,27 @@ class Preferences(context: Context) {
         private val MANGA_DIMMING = floatPreferencesKey("manga_dimming")
         private val MANGA_PRELOAD_PAGES = intPreferencesKey("manga_preload_pages")
         private val MANGA_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("manga_double_page_landscape")
+        private val MANGA_DOUBLE_PAGE_RTL = booleanPreferencesKey("manga_double_page_rtl")
+        private val MANGA_PUSH_CAUGHT_UP = booleanPreferencesKey("manga_push_caught_up")
         private val MANGA_PINNED_SOURCES = stringSetPreferencesKey("manga_pinned_sources")
         private val MANGA_SYNC_KEY = stringPreferencesKey("manga_sync_key")
         private val MANGA_SYNC_TIME = longPreferencesKey("manga_sync_time")
         private val MANGA_NOTIFY_NEW_CHAPTERS = booleanPreferencesKey("manga_notify_new_chapters")
         private val MANGA_SELECTED_CATEGORY_ID = intPreferencesKey("manga_selected_category_id")
+        private val SHELFMARK_FORMAT_FILTER = stringPreferencesKey("shelfmark_format_filter")
+        private val SHELFMARK_RELEASE_SORT = stringPreferencesKey("shelfmark_release_sort")
+        private val SHELFMARK_RECENT_QUERIES = stringPreferencesKey("shelfmark_recent_queries")
+
+        internal fun encodeStringList(values: List<String>): String =
+            org.json.JSONArray(values).toString()
+
+        internal fun decodeStringList(raw: String): List<String> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = org.json.JSONArray(raw)
+                List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+            }.getOrDefault(emptyList())
+        }
 
         internal fun encodeValidators(map: Map<String, SyncValidator>): String {
             val root = JSONObject()

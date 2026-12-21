@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.R
+import app.dandelion.reader.network.RouteDraft
 import app.dandelion.reader.network.ShelfmarkConnection
 
 @Composable
@@ -29,27 +30,32 @@ fun ShelfmarkConnectionScreen(
     existing: ShelfmarkConnection?,
     busy: Boolean,
     error: String?,
+    testResult: String? = null,
     onBack: () -> Unit,
-    onConnect: (address: String, apiKey: String, allowHttp: Boolean, name: String) -> Unit,
+    onConnect: (routes: List<RouteDraft>, apiKey: String, name: String) -> Unit,
+    onTestConnection: ((routes: List<RouteDraft>, apiKey: String) -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
 ) {
-    var address by rememberSaveable(existing?.normalizedEndpoint) { mutableStateOf(existing?.normalizedEndpoint.orEmpty()) }
-    var allowHttp by rememberSaveable(existing?.normalizedEndpoint) { mutableStateOf(existing?.allowHttp ?: false) }
+    val initialRoutes = remember(existing?.normalizedEndpoint) {
+        existing?.allRoutes?.map { RouteDraft(it.endpoint, it.allowHttp) } ?: listOf(RouteDraft("", false))
+    }
+    var routes by rememberSaveable(existing?.normalizedEndpoint, stateSaver = RouteDraftListSaver) { mutableStateOf(initialRoutes) }
     var name by rememberSaveable(existing?.normalizedEndpoint) { mutableStateOf(existing?.name.orEmpty()) }
     // Keep the API key strictly in transient composition state (never SavedStateHandle).
     var apiKey by remember(existing?.normalizedEndpoint) { mutableStateOf(existing?.apiKey.orEmpty()) }
+    var showApiKey by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val canSubmit = address.isNotBlank() && apiKey.isNotBlank()
+    val hasValidRoute = routes.any { it.address.isNotBlank() }
+    val sanitizedRoutes = {
+        routes.filter { it.address.isNotBlank() }.map { draft ->
+            RouteDraft(draft.address.trim(), draft.allowHttp && draft.address.trim().startsWith("http://", ignoreCase = true))
+        }
+    }
     val submit = {
-        if (!busy && canSubmit) {
+        if (!busy && hasValidRoute) {
             focus.clearFocus()
-            onConnect(
-                address.trim(),
-                apiKey.trim(),
-                allowHttp && address.trim().startsWith("http://", ignoreCase = true),
-                name.trim(),
-            )
+            onConnect(sanitizedRoutes(), apiKey.trim(), name.trim())
         }
     }
 
@@ -87,34 +93,84 @@ fun ShelfmarkConnectionScreen(
             Text("BOOK DOWNLOADER", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
             Spacer(Modifier.height(16.dp))
 
-            ShelfmarkField(
-                value = address,
-                onChange = { address = it },
-                label = "Server URL",
-                placeholder = "shelf.example.com",
-                type = KeyboardType.Uri,
-                action = ImeAction.Next,
-                enabled = !busy,
-            )
-
-            if (address.trim().startsWith("http://", ignoreCase = true)) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .toggleable(
-                            value = allowHttp,
-                            enabled = !busy,
-                            role = Role.Checkbox,
-                            onValueChange = { allowHttp = it },
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(allowHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
-                    Column {
-                        Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-                        Text("Your API key will travel without encryption.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+            routes.forEachIndexed { index, draft ->
+                if (index > 0) Spacer(Modifier.height(12.dp))
+                ShelfmarkField(
+                    value = draft.address,
+                    onChange = { updated ->
+                        routes = routes.toMutableList().also { list -> list[index] = list[index].copy(address = updated) }
+                    },
+                    label = if (index == 0) "Server URL" else "Backup route ${index + 1} URL",
+                    placeholder = "shelf.example.com",
+                    type = KeyboardType.Uri,
+                    action = ImeAction.Next,
+                    enabled = !busy,
+                    trailing = if (index > 0) {
+                        {
+                            IconButton(
+                                onClick = { routes = routes.filterIndexed { i, _ -> i != index } },
+                                enabled = !busy,
+                            ) { Icon(Symbols.Close, "Remove route", Modifier.size(18.dp), tint = Ink.Muted) }
+                        }
+                    } else null,
+                )
+                if (looksLikeBareLanAddress(draft.address)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "No scheme defaults to HTTPS. Using local HTTP?",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Muted,
+                        )
+                        TextButton(
+                            onClick = {
+                                routes = routes.toMutableList().also { list ->
+                                    list[index] = list[index].copy(address = "http://${draft.address.trim()}")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Use http://", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                        }
                     }
+                }
+                if (draft.address.trim().startsWith("http://", ignoreCase = true)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .toggleable(
+                                value = draft.allowHttp,
+                                enabled = !busy,
+                                role = Role.Checkbox,
+                                onValueChange = { checked ->
+                                    routes = routes.toMutableList().also { list -> list[index] = list[index].copy(allowHttp = checked) }
+                                },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(draft.allowHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
+                        Column {
+                            Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                            Text("Your API key will travel without encryption.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        }
+                    }
+                }
+            }
+
+            if (routes.size < 5) {
+                TextButton(
+                    onClick = { routes = routes + RouteDraft("", false) },
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    Icon(Symbols.Add, null, Modifier.size(16.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add backup route (LAN, Tailscale…)", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                 }
             }
 
@@ -132,13 +188,23 @@ fun ShelfmarkConnectionScreen(
             ShelfmarkField(
                 value = apiKey,
                 onChange = { apiKey = it },
-                label = "API Key (SHELFMARK_API_KEY)",
-                placeholder = "Paste your API key",
+                label = "API Key (optional for open LAN)",
+                placeholder = "Paste SHELFMARK_API_KEY",
                 type = KeyboardType.Password,
                 action = ImeAction.Done,
-                password = true,
+                password = !showApiKey,
                 enabled = !busy,
                 onSubmit = submit,
+                trailing = {
+                    IconButton(onClick = { showApiKey = !showApiKey }, enabled = !busy) {
+                        Icon(
+                            if (showApiKey) Symbols.EyeOff else Symbols.Eye,
+                            contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                            modifier = Modifier.size(19.dp),
+                            tint = Ink.Muted,
+                        )
+                    }
+                },
             )
 
             if (error != null) {
@@ -149,11 +215,19 @@ fun ShelfmarkConnectionScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            if (testResult != null && error == null) {
+                Text(
+                    testResult,
+                    Modifier.padding(top = 14.dp),
+                    color = Ink.Accent,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
 
             Spacer(Modifier.height(24.dp))
             Button(
                 onClick = submit,
-                enabled = !busy && canSubmit,
+                enabled = !busy && hasValidRoute,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
@@ -164,6 +238,23 @@ fun ShelfmarkConnectionScreen(
                     Text(if (existing != null) "Save Shelfmark" else "Connect Shelfmark")
                     Spacer(Modifier.width(10.dp))
                     Icon(Symbols.Forward, null, Modifier.size(18.dp))
+                }
+            }
+
+            if (onTestConnection != null) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        focus.clearFocus()
+                        onTestConnection(sanitizedRoutes(), apiKey.trim())
+                    },
+                    enabled = !busy && hasValidRoute,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Text),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text("Test connection", style = MaterialTheme.typography.labelLarge)
                 }
             }
 
@@ -215,6 +306,7 @@ private fun ShelfmarkField(
     password: Boolean = false,
     enabled: Boolean = true,
     onSubmit: () -> Unit = {},
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -225,6 +317,7 @@ private fun ShelfmarkField(
         label = { Text(label) },
         placeholder = { Text(placeholder, color = Ink.Muted.copy(alpha = .65f)) },
         shape = RoundedCornerShape(14.dp),
+        trailingIcon = trailing,
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = action, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onDone = { onSubmit() }),

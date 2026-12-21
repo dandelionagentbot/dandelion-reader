@@ -15,6 +15,8 @@ import app.dandelion.reader.data.*
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 enum class MangaDestination(val label: String) {
     LIBRARY("Library"),
@@ -88,10 +90,12 @@ data class MangaMigrationState(
     val sourceChapterCount: Int = 0,
     val sourceReadCount: Int = 0,
     val query: String = sourceSeries.title,
+    val searching: Boolean = false,
     val results: List<GlobalSearchSourceResult> = emptyList(),
     val selectedTarget: RemoteMangaSeries? = null,
     val previewLoading: Boolean = false,
     val preview: MigrationPreview? = null,
+    val matchedReadCount: Int = 0,
     val previewError: String? = null,
     val migrating: Boolean = false,
 )
@@ -106,11 +110,14 @@ class MangaViewModel(
     val connection = app.suwayomiConnections.connection
     val servers = app.suwayomiConnections.servers
     val sync = repository.sync
+    val serverUpdateStatus = repository.serverUpdateStatus
+    val serverDownloadStatus = repository.serverDownloadStatus
     val downloadProgress = repository.downloadProgress
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
 
     val connectionBusy = MutableStateFlow(false)
     val connectionError = MutableStateFlow<String?>(null)
+    val connectionTestResult = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
     val openChapter = MutableStateFlow<Pair<String, String>?>(null) // seriesId to chapterId
 
@@ -155,6 +162,7 @@ class MangaViewModel(
     private var globalSearchJob: Job? = null
     private var sourceBrowseJob: Job? = null
     private var migrationSearchJob: Job? = null
+    private var detailJob: Job? = null
 
     private val connectivity = application.getSystemService(ConnectivityManager::class.java)
     val online = MutableStateFlow(connectivity.activeNetwork != null)
@@ -221,6 +229,7 @@ class MangaViewModel(
             sourceName = src,
             sort = prefs.mangaSort,
             ascending = prefs.mangaSortAscending,
+            pushCaughtUpToBottom = prefs.mangaPushCaughtUpToBottom,
         )
     }
 
@@ -250,18 +259,22 @@ class MangaViewModel(
         downloads,
     ) { bundle, rawFilter, prefs, isOnline, dlList ->
         val visibleCats = bundle.categories.filter { !it.hidden }
-        val effectiveCategoryId = when {
-            rawFilter.categoryId != null && visibleCats.any { it.id == rawFilter.categoryId } -> rawFilter.categoryId
-            prefs.mangaShowAllShelf -> null
-            else -> visibleCats.firstOrNull()?.id
-        }
-        val effectiveFilter = rawFilter.copy(categoryId = effectiveCategoryId)
-
         val refsBySeries = HashMap<String, MutableSet<Int>>()
         val countByCat = HashMap<Int, Int>()
         for (ref in bundle.crossRefs) {
             refsBySeries.getOrPut(ref.seriesId) { HashSet() }.add(ref.categoryId)
         }
+        val nonDefaultPresent = visibleCats.any { !it.isDefault }
+        val displayCats = visibleCats.filterNot { cat ->
+            nonDefaultPresent && cat.isDefault && (countByCat[cat.id] ?: 0) == 0
+        }
+        val effectiveCategoryId = when {
+            rawFilter.categoryId != null && visibleCats.any { it.id == rawFilter.categoryId } -> rawFilter.categoryId
+            prefs.mangaShowAllShelf -> null
+            else -> displayCats.firstOrNull()?.id ?: visibleCats.firstOrNull()?.id
+        }
+        val effectiveFilter = rawFilter.copy(categoryId = effectiveCategoryId)
+
         val items = bundle.series.map { s ->
             val cats = refsBySeries[s.id].orEmpty()
             for (c in cats) countByCat[c] = (countByCat[c] ?: 0) + 1
@@ -396,12 +409,57 @@ class MangaViewModel(
         saved["mangaEditingConnection"] = value
         if (value) saved["mangaAddingServer"] = false
         connectionError.value = null
+        connectionTestResult.value = null
     }
 
     fun addServer(value: Boolean) {
         saved["mangaAddingServer"] = value
         if (value) saved["mangaEditingConnection"] = false
         connectionError.value = null
+        connectionTestResult.value = null
+    }
+
+    fun testConnection(
+        routes: List<RouteDraft>,
+        authMode: SuwayomiAuthMode,
+        username: String,
+        password: String,
+        bearerToken: String,
+    ) {
+        if (connectionBusy.value) return
+        viewModelScope.launch {
+            connectionBusy.value = true
+            connectionError.value = null
+            connectionTestResult.value = null
+            try {
+                connectionTestResult.value = repository.testConnection(routes, authMode, username, password, bearerToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                connectionError.value = LibraryRepository.userMessage(e)
+            } finally {
+                connectionBusy.value = false
+            }
+        }
+    }
+
+    private fun resetServerSessionState() {
+        globalSearchJob?.cancel()
+        sourceBrowseJob?.cancel()
+        migrationSearchJob?.cancel()
+        detailJob?.cancel()
+        sources.value = emptyList()
+        sourcesError.value = null
+        extensions.value = emptyList()
+        extensionsError.value = null
+        sourceBrowse.value = null
+        globalSearchQuery.value = ""
+        globalSearchActive.value = false
+        globalSearchResults.value = emptyList()
+        migrationState.value = null
+        activeDetailSeriesId.value = null
+        clearFilters()
+        search("")
     }
 
     fun connect(
@@ -417,16 +475,13 @@ class MangaViewModel(
         viewModelScope.launch {
             connectionBusy.value = true
             connectionError.value = null
+            connectionTestResult.value = null
             try {
                 repository.connect(routes, authMode, username, password, bearerToken, existingId, name)
                 editConnection(false)
                 addServer(false)
                 app.preferences.mangaSelectedCategoryId(null)
-                sources.value = emptyList()
-                extensions.value = emptyList()
-                sourceBrowse.value = null
-                migrationState.value = null
-                activeDetailSeriesId.value = null
+                resetServerSessionState()
                 repository.refreshLibrary()
             } catch (e: CancellationException) {
                 throw e
@@ -443,11 +498,7 @@ class MangaViewModel(
         viewModelScope.launch {
             repository.selectServer(serverId)
             app.preferences.mangaSelectedCategoryId(null)
-            sources.value = emptyList()
-            extensions.value = emptyList()
-            sourceBrowse.value = null
-            migrationState.value = null
-            activeDetailSeriesId.value = null
+            resetServerSessionState()
             onResume()
         }
     }
@@ -458,11 +509,7 @@ class MangaViewModel(
                 repository.removeServer(serverId)
                 editConnection(false)
                 addServer(false)
-                sources.value = emptyList()
-                extensions.value = emptyList()
-                sourceBrowse.value = null
-                migrationState.value = null
-                activeDetailSeriesId.value = null
+                resetServerSessionState()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -496,6 +543,56 @@ class MangaViewModel(
     fun setGridColumns(columns: Int) { viewModelScope.launch { app.preferences.mangaGridColumns(columns) } }
     fun setSort(sort: MangaSort, ascending: Boolean) { viewModelScope.launch { app.preferences.mangaSort(sort, ascending) } }
     fun setShowAllShelf(show: Boolean) { viewModelScope.launch { app.preferences.mangaShowAllShelf(show) } }
+    fun setPushCaughtUpToBottom(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaPushCaughtUpToBottom(enabled) } }
+    fun setSeriesReaderMode(seriesId: String, mode: MangaReaderMode) {
+        viewModelScope.launch {
+            repository.setPreferredReaderMode(seriesId, mode)
+            message.value = "Reading mode set to ${mode.label}"
+        }
+    }
+
+    fun flushPendingSyncNow() {
+        viewModelScope.launch {
+            val flushed = repository.flushPendingSync()
+            message.value = if (flushed > 0) "Synced $flushed update${if (flushed == 1) "" else "s"}" else "No updates could be synced yet"
+        }
+    }
+
+    fun refreshServerDownloadStatus() {
+        viewModelScope.launch {
+            runCatching { repository.fetchServerDownloadStatus() }
+                .onFailure { if (it !is CancellationException) message.value = LibraryRepository.userMessage(it) }
+        }
+    }
+
+    fun startServerDownloader() {
+        viewModelScope.launch {
+            runCatching { repository.startServerDownloader() }
+                .onFailure { if (it !is CancellationException) message.value = LibraryRepository.userMessage(it) }
+        }
+    }
+
+    fun stopServerDownloader() {
+        viewModelScope.launch {
+            runCatching { repository.stopServerDownloader() }
+                .onFailure { if (it !is CancellationException) message.value = LibraryRepository.userMessage(it) }
+        }
+    }
+
+    fun clearServerDownloader() {
+        viewModelScope.launch {
+            runCatching { repository.clearServerDownloader() }
+                .onSuccess { message.value = "Cleared server download queue" }
+                .onFailure { if (it !is CancellationException) message.value = LibraryRepository.userMessage(it) }
+        }
+    }
+
+    fun dequeueServerDownload(chapterRemoteId: Int) {
+        viewModelScope.launch {
+            runCatching { repository.dequeueServerDownloads(listOf(chapterRemoteId)) }
+                .onFailure { if (it !is CancellationException) message.value = LibraryRepository.userMessage(it) }
+        }
+    }
     val creatingCategory = MutableStateFlow(false)
     val createCategoryError = MutableStateFlow<String?>(null)
 
@@ -567,7 +664,7 @@ class MangaViewModel(
                 if (triggerServerUpdate) {
                     repository.triggerServerLibraryUpdate(null)
                 }
-                repository.refreshUpdates()
+                repository.refreshUpdates(notifyIfNew = false)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -659,8 +756,9 @@ class MangaViewModel(
         }
     }
 
-    fun updateAllOutdatedExtensions() {
-        val outdated = extensions.value.filter { it.isInstalled && it.hasUpdate }.map { it.pkgName }
+    fun updateOutdatedExtensions(pkgNames: List<String>? = null) {
+        val outdated = pkgNames?.takeIf { it.isNotEmpty() }
+            ?: extensions.value.filter { it.isInstalled && it.hasUpdate }.map { it.pkgName }
         if (outdated.isEmpty()) return
         viewModelScope.launch {
             extensionBusyPkgs.update { it + outdated }
@@ -683,6 +781,8 @@ class MangaViewModel(
         }
     }
 
+    fun updateAllOutdatedExtensions() = updateOutdatedExtensions(null)
+
     fun startMigration(seriesId: String) {
         viewModelScope.launch {
             val series = withContext(Dispatchers.IO) { repository.dao.series(seriesId) } ?: return@launch
@@ -692,6 +792,7 @@ class MangaViewModel(
                 sourceChapterCount = if (chapters.isNotEmpty()) chapters.size else series.totalChapters,
                 sourceReadCount = chapters.count { it.isRead },
                 query = series.title,
+                searching = true,
             )
             runMigrationSearch(series.title)
         }
@@ -705,7 +806,7 @@ class MangaViewModel(
     fun runMigrationSearch(query: String) {
         val current = migrationState.value ?: return
         val trimmed = query.trim()
-        migrationState.value = current.copy(query = query)
+        migrationState.value = current.copy(query = query, searching = trimmed.isNotBlank())
         if (trimmed.isBlank()) return
         migrationSearchJob?.cancel()
         migrationSearchJob = viewModelScope.launch {
@@ -713,24 +814,34 @@ class MangaViewModel(
                 runCatching { sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() } }
             }
             val pinned = preferences.value.mangaPinnedSources
-            val candidates = sources.value
-                .filter { it.id != current.sourceSeries.sourceId }
-                .let { list -> (list.filter { it.id in pinned } + list.filter { it.id !in pinned }).take(15) }
+            // Allow same-source migration too (placed after other sources) for re-indexed/re-uploaded entries.
+            val otherSources = sources.value.filter { it.id != current.sourceSeries.sourceId }
+            val sameSource = sources.value.filter { it.id == current.sourceSeries.sourceId }
+            val candidates = (otherSources.filter { it.id in pinned } + otherSources.filter { it.id !in pinned } + sameSource)
             migrationState.update { st ->
-                st?.copy(results = candidates.map { GlobalSearchSourceResult(source = it, loading = true) })
+                st?.copy(
+                    searching = false,
+                    results = candidates.map { GlobalSearchSourceResult(source = it, loading = true) },
+                )
             }
+            val semaphore = Semaphore(4)
             coroutineScope {
                 for (source in candidates) {
                     launch {
-                        val res = runCatching {
-                            repository.fetchSourceManga(source.id, SourceFetchType.SEARCH, page = 1, query = trimmed)
+                        val res = semaphore.withPermit {
+                            runCatching {
+                                repository.fetchSourceManga(source.id, SourceFetchType.SEARCH, page = 1, query = trimmed)
+                            }
                         }
                         migrationState.update { st ->
                             st?.copy(
                                 results = st.results.map { item ->
                                     if (item.source.id != source.id) item
                                     else res.fold(
-                                        onSuccess = { item.copy(loading = false, items = it.mangas, error = null) },
+                                        onSuccess = { page ->
+                                            val items = page.mangas.filter { it.remoteId != current.sourceSeries.remoteId }
+                                            item.copy(loading = false, items = items, error = null)
+                                        },
                                         onFailure = { item.copy(loading = false, error = LibraryRepository.userMessage(it)) },
                                     )
                                 },
@@ -748,14 +859,22 @@ class MangaViewModel(
             selectedTarget = target,
             previewLoading = true,
             preview = null,
+            matchedReadCount = 0,
             previewError = null,
         )
         viewModelScope.launch {
             try {
                 val preview = repository.previewMigrationTarget(target.remoteId)
+                val oldChapters = withContext(Dispatchers.IO) { repository.dao.chapters(current.sourceSeries.id) }
+                val readNumbers = oldChapters.filter { it.isRead && it.chapterNumber >= 0f }.mapTo(HashSet()) { it.chapterNumber }
+                val readNames = oldChapters.filter { it.isRead && it.chapterNumber < 0f }.mapTo(HashSet()) { it.name.trim().lowercase() }
+                val matched = preview.targetChapters.count { ch ->
+                    (ch.chapterNumber >= 0f && ch.chapterNumber in readNumbers) ||
+                        (ch.chapterNumber < 0f && ch.name.trim().lowercase() in readNames)
+                }
                 migrationState.update { st ->
                     if (st?.selectedTarget?.remoteId != target.remoteId) st
-                    else st.copy(previewLoading = false, preview = preview, previewError = null)
+                    else st.copy(previewLoading = false, preview = preview, matchedReadCount = matched, previewError = null)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -873,13 +992,16 @@ class MangaViewModel(
                 runCatching { sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() } }
             }
             val pinned = preferences.value.mangaPinnedSources
-            val targetSources = (sources.value.filter { it.id in pinned } + sources.value.filter { it.id !in pinned }).take(12)
+            val targetSources = sources.value.filter { it.id in pinned } + sources.value.filter { it.id !in pinned }
             globalSearchResults.value = targetSources.map { GlobalSearchSourceResult(source = it, loading = true) }
+            val semaphore = Semaphore(4)
             coroutineScope {
                 for (source in targetSources) {
                     launch {
-                        val res = runCatching {
-                            repository.fetchSourceManga(source.id, SourceFetchType.SEARCH, page = 1, query = trimmed)
+                        val res = semaphore.withPermit {
+                            runCatching {
+                                repository.fetchSourceManga(source.id, SourceFetchType.SEARCH, page = 1, query = trimmed)
+                            }
                         }
                         globalSearchResults.update { list ->
                             list.map { item ->
@@ -912,8 +1034,7 @@ class MangaViewModel(
         refreshActiveSeriesDetail(refreshOnline = refreshOnline)
         // Speculatively prewarm the likely-next chapter while the user inspects the series sheet.
         viewModelScope.launch(Dispatchers.IO) {
-            val chapters = repository.dao.chapters(seriesId)
-                .sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+            val chapters = sortMangaChaptersAscending(repository.dao.chapters(seriesId))
             val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
             if (next != null) {
                 repository.prewarmChapter(next.id, warmPageCount = 2)
@@ -934,23 +1055,29 @@ class MangaViewModel(
     }
 
     fun closeSeriesDetail() {
+        detailJob?.cancel()
+        detailLoading.value = false
         activeDetailSeriesId.value = null
     }
 
     fun refreshActiveSeriesDetail(refreshOnline: Boolean = true) {
         val sid = activeDetailSeriesId.value ?: return
-        if (detailLoading.value) return
+        detailJob?.cancel()
         detailLoading.value = true
         detailError.value = null
-        viewModelScope.launch {
+        detailJob = viewModelScope.launch {
             try {
                 repository.refreshSeriesDetail(sid, refreshOnline = refreshOnline)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                detailError.value = LibraryRepository.userMessage(e)
+                if (activeDetailSeriesId.value == sid) {
+                    detailError.value = LibraryRepository.userMessage(e)
+                }
             } finally {
-                detailLoading.value = false
+                if (activeDetailSeriesId.value == sid) {
+                    detailLoading.value = false
+                }
             }
         }
     }
@@ -984,13 +1111,14 @@ class MangaViewModel(
 
     fun resumeSeries(seriesId: String) {
         viewModelScope.launch {
+            val series = withContext(Dispatchers.IO) { repository.dao.series(seriesId) }
             var chapters = withContext(Dispatchers.IO) {
-                repository.dao.chapters(seriesId).sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+                sortMangaChaptersAscending(repository.dao.chapters(seriesId))
             }
-            if (chapters.isEmpty()) {
+            if (chapters.isEmpty() || (series != null && chapters.size < series.totalChapters)) {
                 runCatching { repository.refreshSeriesDetail(seriesId, refreshOnline = false) }
                 chapters = withContext(Dispatchers.IO) {
-                    repository.dao.chapters(seriesId).sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+                    sortMangaChaptersAscending(repository.dao.chapters(seriesId))
                 }
             }
             val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
@@ -1017,7 +1145,7 @@ class MangaViewModel(
     fun markPreviousChaptersRead(seriesId: String, targetChapter: MangaChapterEntity) {
         viewModelScope.launch {
             val all = withContext(Dispatchers.IO) {
-                repository.dao.chapters(seriesId).sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+                sortMangaChaptersAscending(repository.dao.chapters(seriesId))
             }
             val idx = all.indexOfFirst { it.id == targetChapter.id }
             if (idx > 0) {
@@ -1085,8 +1213,7 @@ class MangaViewModel(
     fun downloadNextUnread(seriesId: String, limit: Int?) {
         viewModelScope.launch {
             val unreadAsc = withContext(Dispatchers.IO) {
-                repository.dao.chapters(seriesId)
-                    .sortedWith(compareBy<MangaChapterEntity> { it.chapterNumber }.thenBy { it.remoteId })
+                sortMangaChaptersAscending(repository.dao.chapters(seriesId))
                     .filter { !it.isRead && !it.isDownloaded && !it.isDownloadActive }
             }
             val chosen = if (limit != null) unreadAsc.take(limit) else unreadAsc

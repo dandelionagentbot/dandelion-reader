@@ -193,7 +193,7 @@ object MangaImageTiling {
 
         val rawBitmap = if (slice.sliceCount > 1) {
             decodeRegionSafe(file, Rect(0, slice.topPx, slice.widthPx, slice.bottomPx), options)
-                ?: decodeFullFallback(file, reqW, 3072)
+                ?: decodeSliceFromFullFallback(file, slice, reqW)
         } else {
             BitmapFactory.decodeFile(file.path, options)
         } ?: return null
@@ -288,6 +288,23 @@ object MangaImageTiling {
             }
         } finally {
             releaseDecoder(pooled)
+        }
+    }
+
+    private fun decodeSliceFromFullFallback(file: File, slice: ImageStripSlice, maxW: Int): Bitmap? {
+        val full = decodeFullFallback(file, maxW, 3840) ?: return null
+        val fullH = full.height
+        val fullW = full.width
+        if (fullH <= 1 || fullW <= 1 || slice.fullHeightPx <= 0) return full
+        val scaledTop = ((slice.topPx.toFloat() / slice.fullHeightPx) * fullH).toInt().coerceIn(0, fullH - 1)
+        val scaledBottom = ((slice.bottomPx.toFloat() / slice.fullHeightPx) * fullH).toInt().coerceIn(scaledTop + 1, fullH)
+        val cropH = (scaledBottom - scaledTop).coerceAtLeast(1)
+        return try {
+            Bitmap.createBitmap(full, 0, scaledTop, fullW, cropH)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            full.recycle()
         }
     }
 
@@ -390,7 +407,7 @@ object MangaImageTiling {
 }
 
 class MangaBitmapCache(
-    maxBytes: Int = ((Runtime.getRuntime().maxMemory() / 4L).coerceIn(32L * 1024 * 1024, 112L * 1024 * 1024)).toInt(),
+    private val maxBytes: Int = ((Runtime.getRuntime().maxMemory() / 4L).coerceIn(32L * 1024 * 1024, 112L * 1024 * 1024)).toInt(),
 ) {
     private val cache = object : LruCache<String, Bitmap>(maxBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
@@ -400,6 +417,11 @@ class MangaBitmapCache(
     fun get(key: String): Bitmap? = cache.get(key)?.takeIf { !it.isRecycled }
     fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
     fun clear() { cache.evictAll() }
+    fun trimToFraction(keepFraction: Float) {
+        val clamped = keepFraction.coerceIn(0f, 1f)
+        if (clamped <= 0f) cache.evictAll()
+        else cache.trimToSize((maxBytes * clamped).toInt().coerceAtLeast(0))
+    }
 
     /**
      * Returns a cached bitmap or coalesces concurrent decode requests for the same [key] so

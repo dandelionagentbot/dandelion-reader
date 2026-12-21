@@ -131,6 +131,8 @@ fun BookDetailSheet(
     dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    var confirmRemoveLocal by remember { mutableStateOf(false) }
+    var editingLocal by remember { mutableStateOf(false) }
     ReaderSheet(dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -138,10 +140,14 @@ fun BookDetailSheet(
                 Column(Modifier.weight(1f).padding(start = 20.dp)) {
                     Text(item.book.title, style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(8.dp))
+                    val primaryAuthor = item.book.authors.firstOrNull()?.takeIf { it.isNotBlank() }
                     Text(
                         item.book.author.ifBlank { if (item.book.isLocal) "Local PDF" else "" },
-                        color = Ink.Muted,
+                        color = if (primaryAuthor != null) Ink.Accent else Ink.Muted,
                         style = MaterialTheme.typography.bodyMedium,
+                        modifier = if (primaryAuthor != null) {
+                            Modifier.clickable { vm.setAuthorFilter(primaryAuthor); dismiss() }
+                        } else Modifier,
                     )
                     if (item.book.series.isNotBlank()) {
                         Text(
@@ -153,11 +159,49 @@ fun BookDetailSheet(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    val metaBits = buildList {
+                        if (item.book.publisher.isNotBlank()) add(item.book.publisher)
+                        if (item.book.language.isNotBlank()) add(item.book.language.uppercase(Locale.ROOT))
+                        if (item.book.isbn.isNotBlank()) add("ISBN ${item.book.isbn}")
+                    }
+                    if (metaBits.isNotEmpty()) {
+                        Text(
+                            metaBits.joinToString(" · "),
+                            Modifier.padding(top = 6.dp),
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (item.book.formats.isNotEmpty()) {
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item.book.formats.take(4).forEach { fmt ->
+                                val isPdf = fmt.equals("PDF", ignoreCase = true)
+                                Surface(
+                                    color = if (isPdf) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    Text(
+                                        fmt,
+                                        color = if (isPdf) Ink.Accent else Ink.Muted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             item.progress?.takeIf { it.started }?.let { progress ->
                 Spacer(Modifier.height(24.dp))
-                Row { Text(if (progress.finished) "Finished" else "Page ${progress.page + 1} of ${progress.pageCount}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall); Spacer(Modifier.weight(1f)); Text("${(progress.fraction * 100).roundToInt()}%", color = Ink.Accent, style = MaterialTheme.typography.bodySmall) }
+                val pageText = when {
+                    progress.finished -> "Finished"
+                    progress.pageCount > 0 -> "Page ${progress.page + 1} of ${progress.pageCount}"
+                    else -> "Page ${progress.page + 1}"
+                }
+                Row { Text(pageText, color = Ink.Muted, style = MaterialTheme.typography.bodySmall); Spacer(Modifier.weight(1f)); Text("${(progress.fraction * 100).roundToInt()}%", color = Ink.Accent, style = MaterialTheme.typography.bodySmall) }
                 LinearProgressIndicator(progress = { progress.fraction }, Modifier.fillMaxWidth().padding(top = 10.dp).height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
             }
             Spacer(Modifier.height(24.dp))
@@ -195,7 +239,8 @@ fun BookDetailSheet(
                     Spacer(Modifier.height(6.dp))
                 }
                 if (item.book.isLocal) {
-                    ActionRow("Remove from library", Symbols.Delete, formatBytes(item.book.pdfBytes)) { vm.removeLocalBook(item.book.id); dismiss() }
+                    ActionRow("Edit details", Symbols.Edit, "Title, author, series, and tags") { editingLocal = true }
+                    ActionRow("Remove from library", Symbols.Delete, formatBytes(item.book.pdfBytes)) { confirmRemoveLocal = true }
                 } else if (local) {
                     ActionRow("Remove download", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
                 } else if (item.download?.active == true) {
@@ -203,7 +248,15 @@ fun BookDetailSheet(
                 } else {
                     ActionRow("Download PDF", Symbols.Download, item.book.pdfBytes.takeIf { it > 0 }?.let(::formatBytes)) { dismiss(); vm.download(item) }
                 }
-            } else Text("PDF unavailable", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                val otherFormats = item.book.formats.filterNot { it.equals("PDF", ignoreCase = true) }
+                val message = if (otherFormats.isNotEmpty()) {
+                    "PDF unavailable · Available on server as ${otherFormats.joinToString(", ")}"
+                } else {
+                    "PDF unavailable"
+                }
+                Text(message, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+            }
             if (!local && !item.book.isLocal && item.download?.path != null) ActionRow("Remove local copy", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
             if (item.progress?.started == true) {
                 ActionRow("Start again", Symbols.Restart) { dismiss(); vm.restart(item) }
@@ -221,6 +274,102 @@ fun BookDetailSheet(
             }
         }
     }
+
+    if (confirmRemoveLocal) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveLocal = false },
+            title = { Text("Remove local PDF?") },
+            text = { Text("Removes \"${item.book.title}\", its reading progress, and bookmarks from Dandelion Reader.") },
+            confirmButton = {
+                TextButton({
+                    confirmRemoveLocal = false
+                    vm.removeLocalBook(item.book.id)
+                    dismiss()
+                }) { Text("Remove", color = Ink.Error) }
+            },
+            dismissButton = { TextButton({ confirmRemoveLocal = false }) { Text("Cancel") } },
+            containerColor = Ink.Surface,
+        )
+    }
+
+    if (editingLocal) {
+        EditLocalBookMetadataDialog(
+            book = item.book,
+            onDismiss = { editingLocal = false },
+            onSave = { title, authors, series, tags, description ->
+                vm.updateLocalBookMetadata(item.book.id, title, authors, series, tags, description)
+                editingLocal = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun EditLocalBookMetadataDialog(
+    book: BookEntity,
+    onDismiss: () -> Unit,
+    onSave: (title: String, authors: String, series: String, tags: String, description: String) -> Unit,
+) {
+    var title by rememberSaveable(book.id) { mutableStateOf(book.title) }
+    var authors by rememberSaveable(book.id) { mutableStateOf(book.author) }
+    var series by rememberSaveable(book.id) { mutableStateOf(book.series) }
+    var tags by rememberSaveable(book.id) { mutableStateOf(book.tags.joinToString(", ")) }
+    var description by rememberSaveable(book.id) { mutableStateOf(book.description) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit book details") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = authors,
+                    onValueChange = { authors = it },
+                    label = { Text("Author(s) (comma-separated)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = series,
+                    onValueChange = { series = it },
+                    label = { Text("Series") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = tags,
+                    onValueChange = { tags = it },
+                    label = { Text("Tags (comma-separated)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Notes / description") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(title, authors, series, tags, description) },
+                enabled = title.isNotBlank(),
+            ) { Text("Save", color = Ink.Accent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        containerColor = Ink.Surface,
+    )
 }
 
 @Composable
@@ -268,7 +417,7 @@ fun SettingsSheet(
             ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", preferences.pdfTapZones, vm::pdfTapZones)
             ReaderSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", preferences.cropMargins, vm::cropMargins)
             ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", preferences.pdfDoublePageLandscape, vm::pdfDoublePageLandscape)
-            if (preferences.mode == ReadingMode.DOUBLE_PAGE) {
+            if (preferences.mode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageLandscape) {
                 ReaderSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", preferences.pdfDoublePageRtl, vm::pdfDoublePageRtl)
             }
             ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", preferences.keepAwake, vm::keepAwake)
@@ -342,10 +491,10 @@ fun SettingsSheet(
                 ActionRow("Add server", Symbols.Add) { dismiss(); vm.addServer(true) }
             }
 
-            ActionRow("Open local PDF", Symbols.File, "Import a PDF from this device") { onOpenLocalPdf() }
-            if (stats.downloadedCount > 0 && connection != null) {
-                val noun = if (stats.downloadedCount == 1) "book" else "books"
-                ActionRow("Remove all downloads", Symbols.Delete, "${stats.downloadedCount} $noun · ${formatBytes(stats.downloadedBytes)}") { confirmRemoveAll = true }
+            ActionRow("Open local PDF", Symbols.File, "Import one or more PDFs from this device") { onOpenLocalPdf() }
+            if (stats.removableDownloadsCount > 0 && connection != null) {
+                val noun = if (stats.removableDownloadsCount == 1) "book" else "books"
+                ActionRow("Remove all downloads", Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
             }
 
             SectionLabel("Shelfmark")
@@ -382,7 +531,7 @@ fun SettingsSheet(
         AlertDialog(
             onDismissRequest = { confirmRemoveAll = false },
             title = { Text("Remove all downloads?") },
-            text = { Text("Frees ${formatBytes(stats.downloadedBytes)} on this device. Your reading progress will be kept.") },
+            text = { Text("Frees ${formatBytes(stats.removableDownloadsBytes)} on this device. Local imported PDFs and your reading progress will be kept.") },
             confirmButton = {
                 TextButton({ confirmRemoveAll = false; vm.removeAllDownloads(); dismiss() }) {
                     Text("Remove", color = Ink.Error)
@@ -694,7 +843,13 @@ fun ReadingStatsSheet(
                                 }
                             }
                             Spacer(Modifier.height(2.dp))
-                            val range = if (session.startPage == session.endPage) "Page ${session.endPage + 1}" else "Pages ${session.startPage + 1}–${session.endPage + 1}"
+                            val range = when {
+                                isManga && (session.endPage < session.startPage || session.pagesRead > (session.endPage - session.startPage + 1)) ->
+                                    "${session.pagesRead} ${if (session.pagesRead == 1) "page" else "pages"}"
+                                session.startPage == session.endPage -> "Page ${session.endPage + 1}"
+                                session.endPage < session.startPage -> "${session.pagesRead} ${if (session.pagesRead == 1) "page" else "pages"}"
+                                else -> "Pages ${session.startPage + 1}–${session.endPage + 1}"
+                            }
                             Text("$range · ${formatReadingDuration(session.durationMs)}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         Text(formatSessionDate(session.endedAt), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
@@ -892,6 +1047,11 @@ fun FilterSheet(
                     onClick = { vm.setDownloadedOnly(!currentQuery.downloadedOnly) },
                     label = { Text("Downloaded only") },
                 )
+                FilterChip(
+                    selected = currentQuery.hideNonPdf,
+                    onClick = { vm.setBookHideNonPdf(!currentQuery.hideNonPdf) },
+                    label = { Text("PDF only") },
+                )
             }
 
             Text("By facet", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
@@ -987,7 +1147,7 @@ fun FilterSheet(
 @Composable
 fun DownloadSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit) {
     val download = item.download
-    val active = download?.active != false && download?.state != DownloadEntity.READY
+    val active = download != null && download.active
     ReaderSheet(dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 28.dp).padding(bottom = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             BookCover(item.book, LocalContext.current, Modifier.width(90.dp).height(135.dp))
@@ -995,22 +1155,24 @@ fun DownloadSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit) 
             Text(item.book.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
             Text(when {
-                download?.state == DownloadEntity.FAILED -> download.error ?: "Download interrupted. Try again."
-                download?.state == DownloadEntity.READY -> "Available offline"
-                download?.state == DownloadEntity.QUEUED -> if (download.error == null) "Preparing download…" else "Waiting to retry…"
+                download == null -> "Download not active."
+                download.state == DownloadEntity.FAILED -> download.error ?: "Download interrupted. Try again."
+                download.state == DownloadEntity.READY -> "Available offline"
+                download.state == DownloadEntity.QUEUED -> if (download.error == null) "Preparing download…" else "Waiting to retry…"
                 else -> "Saving for offline reading…"
             }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(22.dp))
             if (active) {
-                if ((download?.total ?: 0) > 0) {
-                    val total = download!!.total
-                    LinearProgressIndicator(progress = { (download.bytes.toFloat() / total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
-                    val summary = if (download.bytes <= total) "${formatBytes(download.bytes)} of ${formatBytes(total)}" else formatBytes(download.bytes)
+                val dl = download!!
+                if (dl.total > 0) {
+                    LinearProgressIndicator(progress = { (dl.bytes.toFloat() / dl.total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
+                    val summary = if (dl.bytes <= dl.total) "${formatBytes(dl.bytes)} of ${formatBytes(dl.total)}" else formatBytes(dl.bytes)
                     Text(summary, Modifier.padding(top = 10.dp), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line)
                 TextButton({ vm.cancelDownload(item.book.id) }, Modifier.padding(top = 14.dp)) { Text("Cancel download") }
-            } else if (download?.state == DownloadEntity.FAILED) Button({ vm.download(item) }, shape = RoundedCornerShape(14.dp)) { Text("Try again") }
-            else TextButton(dismiss) { Text("Done") }
+            } else if (download == null || download.state == DownloadEntity.FAILED) {
+                Button({ vm.download(item) }, shape = RoundedCornerShape(14.dp)) { Text(if (download == null) "Download PDF" else "Try again") }
+            } else TextButton(dismiss) { Text("Done") }
         }
     }
 }

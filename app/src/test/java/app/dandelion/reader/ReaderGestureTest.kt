@@ -407,4 +407,25 @@ class PdfReaderViewGestureTest {
             assertFalse("Brushing last page mid-scrub must not mark book finished ($mode)", persistedPages.single().third)
         }
     }
+
+    @Test
+    fun `rapid tap-zone taps turn pages immediately when enabled and still double-tap zoom when disabled`() {
+        val withZones = createBoundView(ReadingMode.BOOK)
+        withZones.setTapZonesEnabled(true)
+        tap(withZones, 950f, 960f, downTime = 1000L)
+        assertEquals("First right-zone tap turns immediately without 260ms delay", 1, withZones.position().page)
+        tap(withZones, 950f, 960f, downTime = 1100L)
+        assertEquals("Second rapid right-zone tap turns to page 2 without double-tap zooming", 2, withZones.position().page)
+        tap(withZones, 950f, 960f, downTime = 1200L)
+        assertEquals("Third rapid right-zone tap turns to page 3", 3, withZones.position().page)
+        assertEquals("Rapid tap-zone turns must not zoom", 1f, withZones.zoom, 0.01f)
+
+        val withoutZones = createBoundView(ReadingMode.BOOK)
+        withoutZones.setTapZonesEnabled(false)
+        tap(withoutZones, 950f, 960f, downTime = 1000L)
+        tap(withoutZones, 950f, 960f, downTime = 1110L)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+        assertEquals("With tap zones off, right-edge double-tap stays on page 0", 0, withoutZones.position().page)
+        assertTrue("With tap zones off, right-edge double-tap zooms in", withoutZones.zoom > 2.0f)
+    }
 }

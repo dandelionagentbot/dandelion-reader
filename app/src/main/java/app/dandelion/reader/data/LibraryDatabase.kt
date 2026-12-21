@@ -30,6 +30,19 @@ interface LibraryDao {
     @Query("DELETE FROM books WHERE id = :id") suspend fun deleteBook(id: String)
     @Query("DELETE FROM books WHERE libraryKey = :key") suspend fun deleteBooksForLibrary(key: String)
     @Upsert suspend fun upsertBooks(books: List<BookEntity>)
+    @Query(
+        "UPDATE books SET title = :title, authors = :authors, series = :series, tags = :tags, " +
+            "description = :description, searchText = :searchText WHERE id = :id",
+    )
+    suspend fun updateLocalBookMetadata(
+        id: String,
+        title: String,
+        authors: List<String>,
+        series: String,
+        tags: List<String>,
+        description: String,
+        searchText: String,
+    )
     @Query("UPDATE books SET coverPath = :path WHERE id = :id") suspend fun setCover(id: String, path: String?)
     @Query("UPDATE books SET available = 0 WHERE libraryKey = :key AND seenAt != :generation")
     suspend fun finishSync(key: String, generation: Long)
@@ -127,6 +140,23 @@ interface MangaDao {
     @Query("UPDATE manga_series SET inLibrary = 0 WHERE serverId = :serverId AND id NOT IN (:activeIds)")
     suspend fun markRemovedFromLibrary(serverId: String, activeIds: List<String>)
 
+    @Transaction
+    suspend fun markRemovedFromLibrarySafe(serverId: String, activeIds: List<String>) {
+        if (activeIds.isEmpty()) {
+            clearLibraryFlags(serverId)
+            return
+        }
+        if (activeIds.size <= 900) {
+            markRemovedFromLibrary(serverId, activeIds)
+            return
+        }
+        val activeSet = activeIds.toHashSet()
+        val removed = allSeriesForServer(serverId).filter { it.inLibrary && it.id !in activeSet }
+        for (series in removed) {
+            setInLibrary(series.id, false)
+        }
+    }
+
     @Query("UPDATE manga_series SET inLibrary = 0 WHERE serverId = :serverId")
     suspend fun clearLibraryFlags(serverId: String)
 
@@ -166,11 +196,21 @@ interface MangaDao {
     @Query("DELETE FROM manga_category_cross_ref WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
     suspend fun deleteCrossRefsForServer(serverId: String)
 
+    @Transaction
+    suspend fun replaceSeriesCrossRefs(seriesIds: List<String>, refs: List<MangaCategoryCrossRef>) {
+        for (seriesId in seriesIds) {
+            deleteCrossRefsForSeries(seriesId)
+        }
+        if (refs.isNotEmpty()) {
+            upsertCategoryCrossRefs(refs)
+        }
+    }
+
     // Chapters
-    @Query("SELECT * FROM manga_chapters WHERE seriesId = :seriesId ORDER BY chapterNumber DESC, remoteId DESC")
+    @Query("SELECT * FROM manga_chapters WHERE seriesId = :seriesId ORDER BY CASE WHEN sourceOrder > 0 THEN sourceOrder ELSE -1 END DESC, chapterNumber DESC, remoteId DESC")
     fun observeChapters(seriesId: String): Flow<List<MangaChapterEntity>>
 
-    @Query("SELECT * FROM manga_chapters WHERE seriesId = :seriesId ORDER BY chapterNumber DESC, remoteId DESC")
+    @Query("SELECT * FROM manga_chapters WHERE seriesId = :seriesId ORDER BY CASE WHEN sourceOrder > 0 THEN sourceOrder ELSE -1 END DESC, chapterNumber DESC, remoteId DESC")
     suspend fun chapters(seriesId: String): List<MangaChapterEntity>
 
     @Query("SELECT * FROM manga_chapters WHERE id = :chapterId")
@@ -181,20 +221,38 @@ interface MangaDao {
 
     @Upsert suspend fun upsertChapters(chapters: List<MangaChapterEntity>)
 
+    @Query("DELETE FROM manga_chapters WHERE id = :chapterId")
+    suspend fun deleteChapter(chapterId: String)
+
     @Query("UPDATE manga_chapters SET isRead = :isRead, lastPageRead = :lastPageRead, lastReadAt = :lastReadAt WHERE id = :chapterId")
     suspend fun updateChapterReadProgress(chapterId: String, isRead: Boolean, lastPageRead: Int, lastReadAt: Long)
 
     @Query("UPDATE manga_chapters SET isRead = :isRead WHERE id IN (:chapterIds)")
     suspend fun updateChaptersRead(chapterIds: List<String>, isRead: Boolean)
 
+    @Transaction
+    suspend fun updateChaptersReadChunked(chapterIds: List<String>, isRead: Boolean) {
+        chapterIds.chunked(500).forEach { chunk -> updateChaptersRead(chunk, isRead) }
+    }
+
     @Query("UPDATE manga_chapters SET isBookmarked = :bookmarked WHERE id IN (:chapterIds)")
     suspend fun updateChaptersBookmarked(chapterIds: List<String>, bookmarked: Boolean)
+
+    @Transaction
+    suspend fun updateChaptersBookmarkedChunked(chapterIds: List<String>, bookmarked: Boolean) {
+        chapterIds.chunked(500).forEach { chunk -> updateChaptersBookmarked(chunk, bookmarked) }
+    }
 
     @Query("UPDATE manga_chapters SET localState = :state, localPath = :path, localBytes = :bytes WHERE id = :chapterId")
     suspend fun updateChapterDownload(chapterId: String, state: String, path: String?, bytes: Long)
 
     @Query("UPDATE manga_chapters SET serverDownloaded = :downloaded WHERE id IN (:chapterIds)")
     suspend fun updateChaptersServerDownloaded(chapterIds: List<String>, downloaded: Boolean)
+
+    @Transaction
+    suspend fun updateChaptersServerDownloadedChunked(chapterIds: List<String>, downloaded: Boolean) {
+        chapterIds.chunked(500).forEach { chunk -> updateChaptersServerDownloaded(chunk, downloaded) }
+    }
 
     @Query("UPDATE manga_chapters SET serverDownloaded = 0 WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
     suspend fun clearAllServerDownloadedForServer(serverId: String)
@@ -244,6 +302,9 @@ interface MangaDao {
     // Pending offline sync queue
     @Upsert suspend fun upsertPendingSync(item: PendingMangaSyncEntity)
 
+    @Query("SELECT * FROM pending_manga_sync WHERE chapterId = :chapterId")
+    suspend fun pendingSync(chapterId: String): PendingMangaSyncEntity?
+
     @Query("SELECT * FROM pending_manga_sync WHERE serverId = :serverId ORDER BY updatedAt ASC")
     suspend fun pendingSyncs(serverId: String): List<PendingMangaSyncEntity>
 
@@ -252,6 +313,9 @@ interface MangaDao {
 
     @Query("DELETE FROM pending_manga_sync WHERE chapterId = :chapterId")
     suspend fun deletePendingSync(chapterId: String)
+
+    @Query("DELETE FROM pending_manga_sync WHERE chapterId = :chapterId AND updatedAt <= :expectedUpdatedAt")
+    suspend fun deletePendingSyncIfUnchanged(chapterId: String, expectedUpdatedAt: Long)
 
     @Query("DELETE FROM pending_manga_sync WHERE serverId = :serverId")
     suspend fun deletePendingSyncsForServer(serverId: String)
@@ -272,7 +336,7 @@ interface MangaDao {
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -455,6 +519,19 @@ abstract class LibraryDatabase : RoomDatabase() {
                     """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_bookmarks_bookId` ON `pdf_bookmarks` (`bookId`)")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `publishedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `language` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `publisher` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `isbn` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `formats` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `manga_chapters` ADD COLUMN `sourceOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_chapters_isBookmarked` ON `manga_chapters` (`isBookmarked`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_manga_chapters_serverDownloaded` ON `manga_chapters` (`serverDownloaded`)")
             }
         }
     }

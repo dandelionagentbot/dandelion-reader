@@ -109,7 +109,11 @@ class PdfPrewarmer(private val app: DandelionApplication) {
         replacedWarm?.let(::disposeWarm)
     }
 
-    suspend fun takeOrOpen(bookId: String): PreparedPdf {
+    suspend fun takeOrOpen(bookId: String, password: String? = null): PreparedPdf {
+        if (password != null) {
+            evict(bookId)
+            return openPrepared(bookId, password)
+        }
         val claimedPending = synchronized(lock) {
             val current = pending
             if (current != null && current.bookId == bookId) {
@@ -241,7 +245,7 @@ class PdfPrewarmer(private val app: DandelionApplication) {
         )
     }
 
-    private suspend fun openPrepared(bookId: String): PreparedPdf = coroutineScope {
+    private suspend fun openPrepared(bookId: String, password: String? = null): PreparedPdf = coroutineScope {
         app.initialized.await()
         val dao = app.repository.dao
         val bookDeferred = async(Dispatchers.IO) { dao.book(bookId) }
@@ -277,6 +281,7 @@ class PdfPrewarmer(private val app: DandelionApplication) {
                 cachedPages = cachedPages,
                 cachedCrops = cachedCrops,
                 diskCache = app.pdfDiskCache,
+                password = password,
                 onPagesMeasured = { measured ->
                     app.applicationScope.launch {
                         runCatching {

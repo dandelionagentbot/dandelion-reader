@@ -8,10 +8,33 @@ class ShelfmarkConnection(
     val apiKey: String,
     val allowHttp: Boolean = false,
     val name: String = "",
+    routes: List<ServerRoute> = listOf(ServerRoute(endpoint.trimEnd('/'), allowHttp)),
 ) {
+    val allRoutes: List<ServerRoute> = routes
+        .map { it.copy(endpoint = it.endpoint.trimEnd('/')) }
+        .ifEmpty { listOf(ServerRoute(endpoint.trimEnd('/'), allowHttp)) }
+        .distinctBy { it.endpoint }
+    val activeRoute: ServerRoute
+        get() = allRoutes.firstOrNull { it.endpoint == normalizedEndpoint } ?: ServerRoute(normalizedEndpoint, allowHttp)
     val normalizedEndpoint: String get() = endpoint.trimEnd('/')
     val url: HttpUrl get() = requireNotNull(normalizedEndpoint.toHttpUrlOrNull())
     val displayName: String get() = name.ifBlank { normalizedEndpoint.toHttpUrlOrNull()?.host ?: normalizedEndpoint }
+
+    fun withRoute(route: ServerRoute): ShelfmarkConnection {
+        val clean = route.copy(endpoint = route.endpoint.trimEnd('/'))
+        val updated = if (allRoutes.any { it.endpoint == clean.endpoint }) {
+            allRoutes.map { if (it.endpoint == clean.endpoint) clean else it }
+        } else {
+            listOf(clean) + allRoutes
+        }
+        return ShelfmarkConnection(
+            endpoint = clean.endpoint,
+            apiKey = apiKey,
+            allowHttp = clean.allowHttp,
+            name = name,
+            routes = updated,
+        )
+    }
 
     fun resolvePath(path: String): String {
         val trimmed = path.trim()
@@ -30,7 +53,8 @@ class ShelfmarkConnection(
         return normalizedEndpoint == other.normalizedEndpoint &&
             apiKey == other.apiKey &&
             allowHttp == other.allowHttp &&
-            name == other.name
+            name == other.name &&
+            allRoutes == other.allRoutes
     }
 
     override fun hashCode(): Int {
@@ -38,6 +62,7 @@ class ShelfmarkConnection(
         result = 31 * result + apiKey.hashCode()
         result = 31 * result + allowHttp.hashCode()
         result = 31 * result + name.hashCode()
+        result = 31 * result + allRoutes.hashCode()
         return result
     }
 }

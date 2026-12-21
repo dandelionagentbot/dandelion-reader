@@ -47,24 +47,112 @@ class ShelfmarkRepository(
 
     fun client(): ShelfmarkClient? = connection.value?.let(::ShelfmarkClient)
 
-    suspend fun connect(address: String, apiKey: String, allowHttp: Boolean, name: String): ShelfmarkConnection {
-        val parsed = ShelfmarkAddress.parse(address, allowHttp)
+    suspend fun testConnection(routes: List<RouteDraft>, apiKey: String): String = withContext(Dispatchers.IO) {
+        val cleaned = routes.filter { it.address.isNotBlank() }
+        require(cleaned.isNotEmpty()) { "Enter your Shelfmark server address." }
+        val parsedRoutes = cleaned.map { draft ->
+            val parsed = ShelfmarkAddress.parse(draft.address, draft.allowHttp)
+            ServerRoute(parsed.toString().trimEnd('/'), draft.allowHttp && !parsed.isHttps)
+        }
         val trimmedKey = apiKey.trim()
-        require(trimmedKey.isNotEmpty()) { "Enter your Shelfmark API key." }
-        val candidate = ShelfmarkConnection(
-            endpoint = parsed.toString().trimEnd('/'),
+        var reachable = 0
+        var lastError: Exception? = null
+        var version = ""
+        for (route in parsedRoutes) {
+            val candidate = ShelfmarkConnection(route.endpoint, trimmedKey, route.allowHttp, routes = parsedRoutes)
+            try {
+                val (cfg, _) = ShelfmarkClient(candidate).testConnection()
+                reachable++
+                if (version.isBlank() && cfg.releaseVersion.isNotBlank()) version = cfg.releaseVersion
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AuthenticationException) {
+                throw e
+            } catch (e: Exception) {
+                if (lastError == null) lastError = e
+            }
+        }
+        if (reachable == 0) throw (lastError ?: CatalogException("Could not reach Shelfmark."))
+        val ver = if (version.isNotBlank()) " · v$version" else ""
+        if (parsedRoutes.size > 1) "Connected ($reachable of ${parsedRoutes.size} routes)$ver" else "Connection successful$ver"
+    }
+
+    suspend fun connect(address: String, apiKey: String, allowHttp: Boolean, name: String): ShelfmarkConnection =
+        connect(listOf(RouteDraft(address, allowHttp)), apiKey, name)
+
+    suspend fun connect(routes: List<RouteDraft>, apiKey: String, name: String): ShelfmarkConnection = withContext(Dispatchers.IO) {
+        val cleaned = routes.filter { it.address.isNotBlank() }
+        require(cleaned.isNotEmpty()) { "Enter your Shelfmark server address." }
+        val parsedRoutes = cleaned.map { draft ->
+            val parsed = ShelfmarkAddress.parse(draft.address, draft.allowHttp)
+            ServerRoute(parsed.toString().trimEnd('/'), draft.allowHttp && !parsed.isHttps)
+        }.distinctBy { it.endpoint }
+        val trimmedKey = apiKey.trim()
+        var activeRoute: ServerRoute? = null
+        var activeCfg: ShelfmarkConfig? = null
+        var activeSources: List<ShelfmarkReleaseSource> = emptyList()
+        var failure: Exception? = null
+        for (route in parsedRoutes) {
+            val candidate = ShelfmarkConnection(
+                endpoint = route.endpoint,
+                apiKey = trimmedKey,
+                allowHttp = route.allowHttp,
+                name = name.trim(),
+                routes = parsedRoutes,
+            )
+            try {
+                val (cfg, srcs) = ShelfmarkClient(candidate).testConnection()
+                activeRoute = route
+                activeCfg = cfg
+                activeSources = srcs
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AuthenticationException) {
+                throw e
+            } catch (e: Exception) {
+                if (failure == null) failure = e
+            }
+        }
+        val active = activeRoute ?: throw (failure ?: CatalogException("Could not connect to Shelfmark."))
+        val finalConnection = ShelfmarkConnection(
+            endpoint = active.endpoint,
             apiKey = trimmedKey,
-            allowHttp = allowHttp && !parsed.isHttps,
+            allowHttp = active.allowHttp,
             name = name.trim(),
+            routes = parsedRoutes,
         )
-        val (cfg, srcs) = ShelfmarkClient(candidate).testConnection()
-        store.save(candidate)
-        _config.value = cfg
-        _sources.value = srcs.filter { it.enabled && it.supportsEbooks }
+        store.save(finalConnection)
+        _config.value = activeCfg
+        _sources.value = activeSources.filter { it.enabled && it.supportsEbooks }
         knownCompletedIds = null
         lastStatusFetchMs = 0L
         refreshStatus(force = true, showIndicator = false)
-        return candidate
+        finalConnection
+    }
+
+    private suspend fun <T> withFailover(block: suspend (ShelfmarkClient) -> T): T {
+        val conn = connection.value ?: throw CatalogException("Connect a Shelfmark server first.")
+        val routes = listOf(conn.activeRoute) + conn.allRoutes.filter { it.endpoint != conn.normalizedEndpoint }
+        var lastError: Exception? = null
+        for ((index, route) in routes.withIndex()) {
+            val routed = conn.withRoute(route)
+            try {
+                val result = block(ShelfmarkClient(routed))
+                if (route.endpoint != conn.normalizedEndpoint) {
+                    store.save(routed)
+                }
+                return result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val eligible = index < routes.lastIndex && e is java.io.IOException && e !is AuthenticationException &&
+                    (e !is ShelfmarkHttpException || e.statusCode in setOf(404, 502, 503, 504))
+                if (!eligible) throw e
+                lastError = e
+            }
+        }
+        throw lastError ?: CatalogException("Could not reach Shelfmark.")
     }
 
     fun disconnect() {
@@ -78,13 +166,15 @@ class ShelfmarkRepository(
         delayedRefreshJob?.cancel()
         recentBooksBySourceId.clear()
         recentBooksByTitle.clear()
+        runCatching { coverDir.deleteRecursively() }
     }
 
     suspend fun refreshMetadataAndSources() {
-        val c = client() ?: return
+        if (connection.value == null) return
         try {
-            val cfg = c.getConfig(useProbe = true)
-            val srcs = c.getReleaseSources(useProbe = true)
+            val (cfg, srcs) = withFailover { c ->
+                c.getConfig(useProbe = true) to c.getReleaseSources(useProbe = true)
+            }
             _config.value = cfg
             _sources.value = srcs.filter { it.enabled && it.supportsEbooks }
         } catch (e: CancellationException) {
@@ -99,8 +189,19 @@ class ShelfmarkRepository(
         page: Int = 1,
         sort: String = "relevance",
     ): ShelfmarkSearchPage {
-        val c = client() ?: throw CatalogException("Connect a Shelfmark server first.")
-        return c.searchBooks(query = query, page = page, limit = 24, sort = sort)
+        val cfg = _config.value
+        val defaultSrc = _sources.value.firstOrNull { it.name == cfg?.defaultReleaseSource } ?: _sources.value.firstOrNull()
+        val directMode = cfg?.searchMode.equals("direct", ignoreCase = true) || defaultSrc?.browseResultsAreReleases == true
+        return withFailover { c ->
+            c.searchBooks(
+                query = query,
+                page = page,
+                limit = 24,
+                sort = sort,
+                directMode = directMode,
+                source = defaultSrc?.name,
+            )
+        }
     }
 
     suspend fun getReleases(
@@ -108,28 +209,28 @@ class ShelfmarkRepository(
         source: String?,
         expandSearch: Boolean = false,
     ): ShelfmarkReleasesResult {
-        val c = client() ?: throw CatalogException("Connect a Shelfmark server first.")
         val langs = _config.value?.defaultLanguages.orEmpty()
-        return c.getReleases(book = book, source = source, expandSearch = expandSearch, languages = langs)
+        return withFailover { c ->
+            c.getReleases(book = book, source = source, expandSearch = expandSearch, languages = langs)
+        }
     }
 
     suspend fun queueDownload(book: ShelfmarkBook, release: ShelfmarkRelease) {
-        val c = client() ?: throw CatalogException("Connect a Shelfmark server first.")
         recentBooksBySourceId[release.sourceId] = book
         recentBooksByTitle[normalizeSearch(book.title)] = book
-        c.queueDownload(book, release)
+        withFailover { c -> c.queueDownload(book, release) }
         refreshStatus(force = true, showIndicator = false)
     }
 
     suspend fun refreshStatus(force: Boolean = true, showIndicator: Boolean = false): ShelfmarkStatusSnapshot {
-        val c = client() ?: return ShelfmarkStatusSnapshot()
+        if (connection.value == null) return ShelfmarkStatusSnapshot()
         val now = System.currentTimeMillis()
         if (!force && lastStatusFetchMs > 0L && now - lastStatusFetchMs < STATUS_CACHE_TTL_MS) {
             return _status.value
         }
         if (showIndicator) _statusRefreshing.value = true
         return try {
-            val snapshot = c.getStatus()
+            val snapshot = withFailover { c -> c.getStatus() }
             lastStatusFetchMs = System.currentTimeMillis()
             _status.value = snapshot
             _statusError.value = null
@@ -146,23 +247,32 @@ class ShelfmarkRepository(
     }
 
     suspend fun cancelDownload(downloadId: String) {
-        val c = client() ?: return
-        c.cancelDownload(downloadId)
+        if (connection.value == null) return
+        withFailover { c -> c.cancelDownload(downloadId) }
         refreshStatus(force = true, showIndicator = false)
     }
 
     suspend fun retryDownload(downloadId: String) {
-        val c = client() ?: return
-        c.retryDownload(downloadId)
+        if (connection.value == null) return
+        withFailover { c -> c.retryDownload(downloadId) }
         refreshStatus(force = true, showIndicator = false)
     }
 
     suspend fun dismissActivity(downloadId: String) {
-        val c = client() ?: return
-        c.dismissActivity(downloadId)
+        if (connection.value == null) return
+        withFailover { c -> c.dismissActivity(downloadId) }
         // Optimistically drop the dismissed item immediately so UI reflects dismissal without flicker.
         _status.update { current ->
             ShelfmarkStatusSnapshot(current.items.filterNot { it.id == downloadId })
+        }
+        refreshStatus(force = true, showIndicator = false)
+    }
+
+    suspend fun dismissTerminalItems() {
+        val terminal = _status.value.items.filter { it.bucket.isTerminal }
+        if (terminal.isEmpty() || connection.value == null) return
+        for (item in terminal) {
+            runCatching { withFailover { c -> c.dismissActivity(item.id) } }
         }
         refreshStatus(force = true, showIndicator = false)
     }

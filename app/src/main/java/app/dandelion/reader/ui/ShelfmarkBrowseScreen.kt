@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,8 +104,21 @@ fun ShelfmarkBrowseTab(
     }
 
     val sortOptions = config?.sortOptions ?: ShelfmarkConfig.defaultSortOptions
-    val gridState = rememberLazyGridState()
+    val gridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
     val isSearchingOrShowingResults = searchUi.hasSearched || vm.searchState.text.isNotBlank()
+
+    // Auto-paginate when scrolling near the end of Shelfmark results.
+    LaunchedEffect(gridState, searchUi.hasMore, searchUi.loadingMore, searchUi.books.size) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (info.totalItemsCount - 6).coerceAtLeast(0)
+        }.collect { nearEnd ->
+            if (nearEnd && searchUi.hasMore && !searchUi.loadingMore && !searchUi.loading && searchUi.books.isNotEmpty()) {
+                vm.loadMoreResults()
+            }
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = browseRefreshing,
@@ -289,7 +303,25 @@ fun ShelfmarkBrowseTab(
                             ShelfmarkRecentSearches(
                                 recentQueries = recentQueries,
                                 onSelectQuery = { q -> vm.submitSearch(q) },
+                                onRemoveQuery = vm::removeRecentQuery,
+                                onClearAll = vm::clearRecentQueries,
                             )
+                        }
+                    } else {
+                        item(key = "browse_hint", span = { GridItemSpan(maxLineSpan) }, contentType = "browse_hint") {
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Search for a book", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Text(
+                                    "Find titles by name, author, or ISBN and queue native PDF or EPUB releases directly into your library.",
+                                    color = Ink.Muted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
@@ -347,9 +379,10 @@ fun ShelfmarkBrowseTab(
 
                 else -> {
                     items(searchUi.books, key = { it.stableKey }, contentType = { "shelfmark_book" }) { book ->
-                        val bookDownloadStatus = remember(status.items, book.title, book.providerId) {
+                        val bookDownloadStatus = remember(status.items, book.title, book.provider, book.providerId) {
                             status.items.firstOrNull { item ->
-                                (!item.providerId.isNullOrBlank() && item.providerId == book.providerId) ||
+                                (!item.providerId.isNullOrBlank() && item.providerId == book.providerId &&
+                                    (item.provider.isNullOrBlank() || item.provider.equals(book.provider, ignoreCase = true))) ||
                                     item.title.equals(book.title, ignoreCase = true)
                             }
                         }
@@ -428,20 +461,27 @@ private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
 private fun ShelfmarkRecentSearches(
     recentQueries: List<String>,
     onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            "Recent searches",
-            style = MaterialTheme.typography.labelMedium,
-            color = Ink.Muted,
-            modifier = Modifier.padding(bottom = 6.dp),
-        )
+        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Recent searches",
+                style = MaterialTheme.typography.labelMedium,
+                color = Ink.Muted,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClearAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                Text("Clear", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+            }
+        }
         recentQueries.forEachIndexed { idx, q ->
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clickable { onSelectQuery(q) }
-                    .padding(vertical = 11.dp),
+                    .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Muted)
@@ -454,7 +494,9 @@ private fun ShelfmarkRecentSearches(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Icon(Symbols.Forward, null, Modifier.size(15.dp), tint = Ink.Muted.copy(alpha = .7f))
+                IconButton(onClick = { onRemoveQuery(q) }) {
+                    Icon(Symbols.Close, "Remove recent search", Modifier.size(15.dp), tint = Ink.Muted.copy(alpha = .75f))
+                }
             }
             if (idx < recentQueries.lastIndex) {
                 HorizontalDivider(thickness = .5.dp, color = Ink.Line.copy(alpha = .35f))
@@ -961,7 +1003,7 @@ fun ShelfmarkReleasesSheet(
                                 )
                             }
                         }
-                        IconButton(onClick = vm::reloadReleases, enabled = !ui.loading, modifier = Modifier.size(34.dp)) {
+                        IconButton(onClick = vm::reloadReleases, enabled = !ui.loading, modifier = Modifier.size(48.dp)) {
                             Icon(Symbols.Refresh, "Refresh releases", Modifier.size(18.dp), tint = Ink.Muted)
                         }
                     }
@@ -986,10 +1028,20 @@ fun ShelfmarkReleasesSheet(
                 }
             }
 
-            // Format & provider filter chips once releases load
-            if (!ui.loading && ui.releases.isNotEmpty() && (formats.size > 1 || indexers.size > 1)) {
+            // Format, sort & provider filter chips once releases load
+            if (!ui.loading && ui.releases.isNotEmpty()) {
                 item(key = "filters") {
                     Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(ShelfmarkReleaseSort.entries, key = { "sort_${it.name}" }) { sortOption ->
+                                ShelfmarkFilterTag(
+                                    label = sortOption.label,
+                                    selected = ui.releaseSort == sortOption,
+                                    highlight = sortOption == ShelfmarkReleaseSort.PDF_FIRST,
+                                    onClick = { vm.setReleaseSort(sortOption) },
+                                )
+                            }
+                        }
                         if (formats.size > 1) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 item(key = "fmt_all") {
@@ -1161,7 +1213,7 @@ fun ShelfmarkReleasesSheet(
                             color = Ink.Line.copy(alpha = .35f),
                         )
                     }
-                    itemsIndexed(filtered, key = { _, rel -> rel.sourceId }) { idx, release ->
+                    itemsIndexed(filtered, key = { _, rel -> "${rel.source}:${rel.sourceId}" }) { idx, release ->
                         val live = status.byId[release.sourceId]
                         val isQueueing = ui.queueingReleaseId == release.sourceId
                         ShelfmarkReleaseRow(
@@ -1171,7 +1223,10 @@ fun ShelfmarkReleasesSheet(
                             busyAny = ui.queueingReleaseId != null,
                             showDivider = idx < filtered.lastIndex,
                             onDownload = { vm.downloadRelease(release) },
-                            onRetry = { live?.let { vm.retryDownload(it.id) } ?: vm.downloadRelease(release) },
+                            onRetry = {
+                                if (live != null && live.retryAvailable) vm.retryDownload(live.id)
+                                else vm.downloadRelease(release)
+                            },
                         )
                     }
                     if (!ui.expandedSearch) {
@@ -1202,11 +1257,16 @@ private fun ShelfmarkReleaseRow(
     val isFailed = liveStatus?.bucket == ShelfmarkQueueBucket.ERROR
     val isComplete = liveStatus?.bucket == ShelfmarkQueueBucket.COMPLETE
     val isActive = liveStatus?.bucket?.isActive == true
+    val canTapRow = !busyAny && !queueing && !isActive && !isComplete
 
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .let { mod ->
+                    if (canTapRow) mod.clickable(onClick = if (isFailed) onRetry else onDownload) else mod
+                }
                 .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1371,6 +1431,14 @@ fun ShelfmarkActivitySheet(
                 color = Ink.Text,
                 modifier = Modifier.weight(1f),
             )
+            if (status.items.any { it.bucket.isTerminal }) {
+                TextButton(
+                    onClick = vm::clearCompletedActivity,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text("Clear finished", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                }
+            }
             IconButton(onClick = { vm.refreshStatus(manual = true) }, enabled = !refreshing) {
                 if (refreshing) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
@@ -1769,16 +1837,17 @@ private fun ShelfmarkPillChip(
         color = container,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(.5.dp, border),
-        modifier = Modifier.semantics { this.selected = selected },
+        modifier = Modifier.heightIn(min = 40.dp).semantics { this.selected = selected },
     ) {
-        Text(
-            label,
-            Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-            color = if (selected) Ink.Accent else Ink.Text,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+            Text(
+                label,
+                color = if (selected) Ink.Accent else Ink.Text,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1808,15 +1877,16 @@ private fun ShelfmarkFilterTag(
         color = bg,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(.5.dp, border),
-        modifier = Modifier.semantics { this.selected = selected },
+        modifier = Modifier.heightIn(min = 38.dp).semantics { this.selected = selected },
     ) {
-        Text(
-            label,
-            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            color = fg,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+            Text(
+                label,
+                color = fg,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

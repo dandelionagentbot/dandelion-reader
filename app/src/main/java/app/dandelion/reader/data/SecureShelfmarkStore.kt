@@ -4,9 +4,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import app.dandelion.reader.network.ServerRoute
 import app.dandelion.reader.network.ShelfmarkConnection
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -16,23 +18,48 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal object ShelfmarkConnectionCodec {
-    fun encode(connection: ShelfmarkConnection): String = JSONObject()
-        .put("v", 1)
-        .put("endpoint", connection.normalizedEndpoint)
-        .put("apiKey", connection.apiKey)
-        .put("allowHttp", connection.allowHttp)
-        .put("name", connection.name)
-        .toString()
+    fun encode(connection: ShelfmarkConnection): String {
+        val routesArray = JSONArray()
+        for (route in connection.allRoutes) {
+            routesArray.put(
+                JSONObject()
+                    .put("endpoint", route.endpoint)
+                    .put("allowHttp", route.allowHttp),
+            )
+        }
+        return JSONObject()
+            .put("v", 2)
+            .put("endpoint", connection.normalizedEndpoint)
+            .put("apiKey", connection.apiKey)
+            .put("allowHttp", connection.allowHttp)
+            .put("name", connection.name)
+            .put("routes", routesArray)
+            .toString()
+    }
 
     fun decode(raw: String): ShelfmarkConnection {
         val json = JSONObject(raw)
         val endpoint = json.getString("endpoint").trimEnd('/')
         require(endpoint.isNotBlank()) { "Missing Shelfmark endpoint." }
+        val allowHttp = json.optBoolean("allowHttp", false)
+        val routesArray = json.optJSONArray("routes")
+        val routes = if (routesArray != null && routesArray.length() > 0) {
+            List(routesArray.length()) { idx ->
+                val r = routesArray.getJSONObject(idx)
+                ServerRoute(
+                    endpoint = r.getString("endpoint").trimEnd('/'),
+                    allowHttp = r.optBoolean("allowHttp", false),
+                )
+            }
+        } else {
+            listOf(ServerRoute(endpoint, allowHttp))
+        }
         return ShelfmarkConnection(
             endpoint = endpoint,
             apiKey = json.optString("apiKey"),
-            allowHttp = json.optBoolean("allowHttp", false),
+            allowHttp = allowHttp,
             name = json.optString("name"),
+            routes = routes,
         )
     }
 }

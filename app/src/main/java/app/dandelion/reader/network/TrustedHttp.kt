@@ -41,9 +41,11 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
         var url = checkedUrl(value)
         repeat(6) {
             val request = Request.Builder().url(url)
-                .header("Authorization", Credentials.basic(connection.username, connection.password, Charsets.UTF_8))
-                .header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}")
                 .apply {
+                    if (connection.username.isNotEmpty() || connection.password.isNotEmpty()) {
+                        header("Authorization", Credentials.basic(connection.username, connection.password, Charsets.UTF_8))
+                    }
+                    header("User-Agent", "DandelionReader/${BuildConfig.VERSION_NAME}")
                     if (accept != null) header("Accept", accept)
                     headers.forEach { (k, v) -> header(k, v) }
                 }.build()
@@ -133,6 +135,8 @@ class TrustedHttp(val connection: Connection, private val client: OkHttpClient =
             .build()
         val probeClient: OkHttpClient = baseClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        val failoverClient: OkHttpClient = baseClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
     }
 }
 

@@ -4,11 +4,12 @@ import app.dandelion.reader.data.stableHash
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-enum class SuwayomiAuthMode(val label: String) {
-    NONE("None"),
-    BASIC("Basic Auth"),
-    SIMPLE_LOGIN("Simple Login"),
-    BEARER("Bearer Token"),
+enum class SuwayomiAuthMode(val label: String, val helper: String) {
+    NONE("None", "No authentication — open LAN or reverse-proxy protected server."),
+    BASIC("Basic Auth", "HTTP Basic auth (Suwayomi BASIC_AUTH mode)."),
+    SIMPLE_LOGIN("UI Login (JWT)", "GraphQL JWT login/refresh tokens (Suwayomi UI_LOGIN mode)."),
+    COOKIE_LOGIN("Simple Login (Cookie)", "Form/session cookie auth via /login.html (Suwayomi SIMPLE_LOGIN mode)."),
+    BEARER("Bearer Token", "Static access token sent in the Authorization header."),
 }
 
 class SuwayomiConnection(

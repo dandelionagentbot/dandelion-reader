@@ -32,6 +32,13 @@ data class ShelfmarkRecoveryContext(
     val failedDownloadId: String,
 )
 
+enum class ShelfmarkReleaseSort(val label: String) {
+    PDF_FIRST("PDF first"),
+    SEEDERS("Most seeders"),
+    SIZE_ASC("Smallest"),
+    SIZE_DESC("Largest"),
+}
+
 data class ShelfmarkReleasesUi(
     val book: ShelfmarkBook,
     val selectedSource: String? = null,
@@ -41,6 +48,7 @@ data class ShelfmarkReleasesUi(
     val expandedSearch: Boolean = false,
     val formatFilter: String = ALL_FILTER,
     val indexerFilter: String = ALL_FILTER,
+    val releaseSort: ShelfmarkReleaseSort = ShelfmarkReleaseSort.PDF_FIRST,
     val queueingReleaseId: String? = null,
     val recovery: ShelfmarkRecoveryContext? = null,
 ) {
@@ -82,12 +90,32 @@ data class ShelfmarkReleasesUi(
             .map { it.key }
 
     val filteredReleases: List<ShelfmarkRelease>
-        get() = releases.filter { release ->
-            val fmtOk = formatFilter == ALL_FILTER ||
-                release.displayFormat.ifBlank { "OTHER" }.equals(formatFilter, ignoreCase = true)
-            val idxOk = indexerFilter == ALL_FILTER ||
-                release.indexer.equals(indexerFilter, ignoreCase = true)
-            fmtOk && idxOk
+        get() {
+            val base = releases.filter { release ->
+                val fmtOk = formatFilter == ALL_FILTER ||
+                    release.displayFormat.ifBlank { "OTHER" }.equals(formatFilter, ignoreCase = true)
+                val idxOk = indexerFilter == ALL_FILTER ||
+                    release.indexer.equals(indexerFilter, ignoreCase = true)
+                fmtOk && idxOk
+            }
+            return when (releaseSort) {
+                ShelfmarkReleaseSort.PDF_FIRST -> base.sortedWith(
+                    compareBy<ShelfmarkRelease> { if (it.isPdf) 0 else 1 }
+                        .thenByDescending { it.seeders ?: -1 },
+                )
+                ShelfmarkReleaseSort.SEEDERS -> base.sortedWith(
+                    compareByDescending<ShelfmarkRelease> { it.seeders ?: -1 }
+                        .thenBy { if (it.isPdf) 0 else 1 },
+                )
+                ShelfmarkReleaseSort.SIZE_ASC -> base.sortedWith(
+                    compareBy<ShelfmarkRelease> { it.sizeBytes ?: Long.MAX_VALUE }
+                        .thenBy { if (it.isPdf) 0 else 1 },
+                )
+                ShelfmarkReleaseSort.SIZE_DESC -> base.sortedWith(
+                    compareByDescending<ShelfmarkRelease> { it.sizeBytes ?: -1L }
+                        .thenBy { if (it.isPdf) 0 else 1 },
+                )
+            }
         }
 
     companion object {
@@ -111,6 +139,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     val editingConnection = MutableStateFlow(false)
     val connectionBusy = MutableStateFlow(false)
     val connectionError = MutableStateFlow<String?>(null)
+    val connectionTestResult = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
 
     val searchState = TextFieldState()
@@ -129,27 +158,45 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     private val _busyDownloadIds = MutableStateFlow<Set<String>>(emptySet())
     val busyDownloadIds: StateFlow<Set<String>> = _busyDownloadIds.asStateFlow()
 
-    private val releaseCache = HashMap<Triple<String, String, Boolean>, List<ShelfmarkRelease>>()
+    private val releaseCache = object : LinkedHashMap<Triple<String, String, Boolean>, List<ShelfmarkRelease>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<String, String, Boolean>, List<ShelfmarkRelease>>?): Boolean = size > 32
+    }
     private var searchJob: Job? = null
+    private var openBookJob: Job? = null
     private var releasesJob: Job? = null
     private var pollingJob: Job? = null
     private val browseVisible = MutableStateFlow(false)
+    private val appForeground = MutableStateFlow(true)
+    private var savedFormatPref = ShelfmarkReleasesUi.ALL_FILTER
+    private var savedReleaseSort = ShelfmarkReleaseSort.PDF_FIRST
+    private var lastResumeStatusMs = 0L
 
     init {
         viewModelScope.launch {
+            app.preferences.values.collect { prefs ->
+                _recentQueries.value = prefs.shelfmarkRecentQueries
+                savedFormatPref = if (prefs.shelfmarkFormatFilter == "ALL") ShelfmarkReleasesUi.ALL_FILTER else prefs.shelfmarkFormatFilter
+                savedReleaseSort = runCatching { ShelfmarkReleaseSort.valueOf(prefs.shelfmarkReleaseSort) }
+                    .getOrDefault(ShelfmarkReleaseSort.PDF_FIRST)
+            }
+        }
+        viewModelScope.launch {
             app.initialized.await()
+            if (app.shelfmarkConnections.unreadable) {
+                connectionError.value = "Your saved Shelfmark connection could not be unlocked. Connect again."
+            }
             if (connection.value != null) {
                 refreshInitialState()
             }
         }
         viewModelScope.launch {
-            // Only poll silently while there is an active in-progress download.
-            // Never auto-reload the Browse tab when idle.
-            combine(connection, status) { conn, snap ->
-                conn != null && snap.activeCount > 0
-            }.distinctUntilChanged().collect { hasActiveDownloads ->
+            // Only poll while app is foregrounded, Shelfmark UI is visible (or activity sheet open),
+            // and there is at least one active in-progress download.
+            combine(connection, status, browseVisible, activitySheetOpen, appForeground) { conn, snap, visible, sheetOpen, fg ->
+                conn != null && snap.activeCount > 0 && fg && (visible || sheetOpen)
+            }.distinctUntilChanged().collect { shouldPoll ->
                 pollingJob?.cancel()
-                if (hasActiveDownloads) {
+                if (shouldPoll) {
                     pollingJob = viewModelScope.launch {
                         while (isActive) {
                             delay(4_000L)
@@ -168,18 +215,26 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
                 if (config.value == null || sources.value.isEmpty()) {
                     repository.refreshMetadataAndSources()
                 }
-                repository.refreshStatus(force = false, showIndicator = false)
+                repository.refreshStatus(force = status.value.activeCount > 0, showIndicator = false)
             }
         }
     }
 
+    fun onPause() {
+        appForeground.value = false
+    }
+
     fun onResume() {
+        appForeground.value = true
         if (connection.value != null) {
+            val now = System.currentTimeMillis()
+            val forceRefresh = status.value.activeCount > 0 || (now - lastResumeStatusMs > 60_000L)
+            lastResumeStatusMs = now
             viewModelScope.launch {
                 if (config.value == null || sources.value.isEmpty()) {
                     repository.refreshMetadataAndSources()
                 }
-                repository.refreshStatus(force = false, showIndicator = false)
+                repository.refreshStatus(force = forceRefresh, showIndicator = false)
             }
         }
     }
@@ -187,15 +242,38 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     fun editConnection(open: Boolean) {
         editingConnection.value = open
         connectionError.value = null
+        connectionTestResult.value = null
     }
 
-    fun connect(address: String, apiKey: String, allowHttp: Boolean, name: String, onConnected: () -> Unit = {}) {
+    fun testConnection(routes: List<RouteDraft>, apiKey: String) {
         if (connectionBusy.value) return
         viewModelScope.launch {
             connectionBusy.value = true
             connectionError.value = null
+            connectionTestResult.value = null
             try {
-                repository.connect(address, apiKey, allowHttp, name)
+                connectionTestResult.value = repository.testConnection(routes, apiKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                connectionError.value = ShelfmarkRepository.userMessage(e)
+            } finally {
+                connectionBusy.value = false
+            }
+        }
+    }
+
+    fun connect(address: String, apiKey: String, allowHttp: Boolean, name: String, onConnected: () -> Unit = {}) =
+        connect(listOf(RouteDraft(address, allowHttp)), apiKey, name, onConnected)
+
+    fun connect(routes: List<RouteDraft>, apiKey: String, name: String, onConnected: () -> Unit = {}) {
+        if (connectionBusy.value) return
+        viewModelScope.launch {
+            connectionBusy.value = true
+            connectionError.value = null
+            connectionTestResult.value = null
+            try {
+                repository.connect(routes, apiKey, name)
                 releaseCache.clear()
                 editingConnection.value = false
                 message.value = "Connected to Shelfmark"
@@ -212,6 +290,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun disconnect() {
         searchJob?.cancel()
+        openBookJob?.cancel()
         releasesJob?.cancel()
         pollingJob?.cancel()
         releaseCache.clear()
@@ -278,6 +357,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openBook(book: ShelfmarkBook, preferredSource: String? = null, recovery: ShelfmarkRecoveryContext? = null) {
+        openBookJob?.cancel()
         val enabledSources = sources.value
         val initialSource = preferredSource?.takeIf { pref -> enabledSources.any { it.name == pref } }
             ?: config.value?.defaultReleaseSource?.takeIf { def -> enabledSources.any { it.name == def } }
@@ -286,11 +366,14 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
             book = book,
             selectedSource = initialSource,
             loading = true,
+            formatFilter = savedFormatPref,
+            releaseSort = savedReleaseSort,
             recovery = recovery,
         )
-        viewModelScope.launch {
+        openBookJob = viewModelScope.launch {
             if (sources.value.isEmpty()) {
                 repository.refreshMetadataAndSources()
+                if (_releasesUi.value?.book?.stableKey != book.stableKey) return@launch
                 val refreshedSource = _releasesUi.value?.selectedSource
                     ?: config.value?.defaultReleaseSource?.takeIf { def -> sources.value.any { it.name == def } }
                     ?: sources.value.firstOrNull()?.name
@@ -303,6 +386,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun closeBook() {
+        openBookJob?.cancel()
         releasesJob?.cancel()
         _releasesUi.value = null
     }
@@ -332,14 +416,46 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setFormatFilter(format: String) {
+        var persisted = "ALL"
         _releasesUi.update { current ->
             if (current == null) return@update null
             val nextFormat = if (current.formatFilter == format) ShelfmarkReleasesUi.ALL_FILTER else format
+            persisted = if (nextFormat == ShelfmarkReleasesUi.ALL_FILTER) "ALL" else nextFormat
             val next = current.copy(formatFilter = nextFormat)
             val validIndexer = next.indexerFilter == ShelfmarkReleasesUi.ALL_FILTER ||
                 next.availableIndexers.any { it.equals(next.indexerFilter, ignoreCase = true) }
             if (validIndexer) next else next.copy(indexerFilter = ShelfmarkReleasesUi.ALL_FILTER)
         }
+        viewModelScope.launch { app.preferences.shelfmarkFormatFilter(persisted) }
+    }
+
+    fun setReleaseSort(sort: ShelfmarkReleaseSort) {
+        _releasesUi.update { it?.copy(releaseSort = sort) }
+        viewModelScope.launch { app.preferences.shelfmarkReleaseSort(sort.name) }
+    }
+
+    fun clearCompletedActivity() {
+        viewModelScope.launch {
+            try {
+                repository.dismissTerminalItems()
+                message.value = "Cleared finished activity"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = ShelfmarkRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun removeRecentQuery(query: String) {
+        val next = _recentQueries.value.filterNot { it.equals(query, ignoreCase = true) }
+        _recentQueries.value = next
+        viewModelScope.launch { app.preferences.shelfmarkRecentQueries(next) }
+    }
+
+    fun clearRecentQueries() {
+        _recentQueries.value = emptyList()
+        viewModelScope.launch { app.preferences.shelfmarkRecentQueries(emptyList()) }
     }
 
     fun setIndexerFilter(indexer: String) {
@@ -476,9 +592,9 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
                 _searchUi.update { current ->
                     val merged = if (append) {
                         val existing = current.books.map { it.stableKey }.toSet()
-                        current.books + result.books.filterNot { it.stableKey in existing }
+                        current.books + result.books.distinctBy { it.stableKey }.filterNot { it.stableKey in existing }
                     } else {
-                        result.books
+                        result.books.distinctBy { it.stableKey }
                     }
                     current.copy(
                         books = merged,
@@ -523,10 +639,20 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
             }
             try {
                 val result = repository.getReleases(book = book, source = source, expandSearch = expand)
-                releaseCache[cacheKey] = result.releases
+                val deduped = result.releases.distinctBy { "${it.source}:${it.sourceId}" }
+                releaseCache[cacheKey] = deduped
                 _releasesUi.update { current ->
                     if (current?.book?.stableKey != book.stableKey) current
-                    else current.copy(releases = result.releases, loading = false, error = null)
+                    else {
+                        val fmt = if (current.formatFilter != ShelfmarkReleasesUi.ALL_FILTER &&
+                            deduped.none { it.displayFormat.ifBlank { "OTHER" }.equals(current.formatFilter, ignoreCase = true) }
+                        ) {
+                            ShelfmarkReleasesUi.ALL_FILTER
+                        } else {
+                            current.formatFilter
+                        }
+                        current.copy(releases = deduped, loading = false, error = null, formatFilter = fmt)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -557,8 +683,8 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun recordRecentQuery(query: String) {
-        _recentQueries.update { current ->
-            (listOf(query) + current.filterNot { it.equals(query, ignoreCase = true) }).take(6)
-        }
+        val next = (listOf(query) + _recentQueries.value.filterNot { it.equals(query, ignoreCase = true) }).take(6)
+        _recentQueries.value = next
+        viewModelScope.launch { app.preferences.shelfmarkRecentQueries(next) }
     }
 }

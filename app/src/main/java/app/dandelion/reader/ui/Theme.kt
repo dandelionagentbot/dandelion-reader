@@ -180,6 +180,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun DandelionTheme(
     theme: AppTheme? = null,
+    darkSystemBars: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -199,10 +200,12 @@ fun DandelionTheme(
         SideEffect {
             val window = context.findActivity()?.window
             if (window != null) {
-                window.decorView.setBackgroundColor(palette.background.toArgb())
+                val bgColor = if (darkSystemBars) Color(0xFF090B0C) else palette.background
+                window.decorView.setBackgroundColor(bgColor.toArgb())
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = palette.isLight
-                controller.isAppearanceLightNavigationBars = palette.isLight
+                val lightBars = palette.isLight && !darkSystemBars
+                controller.isAppearanceLightStatusBars = lightBars
+                controller.isAppearanceLightNavigationBars = lightBars
             }
         }
     }

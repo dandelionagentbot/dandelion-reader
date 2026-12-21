@@ -63,11 +63,14 @@ fun findMatchingLibraryBook(
     val normAuthors = authors.map(::normalizeSearch).filter { it.isNotBlank() }
     val exactTitleMatches = libraryBooks.filter { normalizeSearch(it.book.title) == normTitle }
     if (exactTitleMatches.isEmpty()) return null
-    if (exactTitleMatches.size == 1 || normAuthors.isEmpty()) return exactTitleMatches.first()
-    return exactTitleMatches.firstOrNull { candidate ->
+    if (normAuthors.isEmpty()) return exactTitleMatches.first()
+    val authorMatch = exactTitleMatches.firstOrNull { candidate ->
         val candidateAuthors = candidate.book.authors.map(::normalizeSearch).filter { it.isNotBlank() }
         candidateAuthors.any { ca -> normAuthors.any { na -> ca == na || ca.contains(na) || na.contains(ca) } }
-    } ?: exactTitleMatches.first()
+    }
+    if (authorMatch != null) return authorMatch
+    // Only fall back when the library entry has no recorded author; if both specify distinct authors, don't false-positive.
+    return exactTitleMatches.firstOrNull { it.book.authors.all { a -> a.isBlank() } }
 }
 
 const val LOCAL_LIBRARY_KEY = "__local__"
@@ -75,10 +78,13 @@ const val LOCAL_LIBRARY_KEY = "__local__"
 fun stableHash(value: String): String = MessageDigest.getInstance("SHA-256")
     .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
+private val COMBINING_MARKS_REGEX = Regex("\\p{M}+")
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 fun normalizeSearch(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-    .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
+    .replace(COMBINING_MARKS_REGEX, "").lowercase(Locale.ROOT)
     .replace('ł', 'l').replace("ß", "ss").replace('ø', 'o')
-    .replace(Regex("\\s+"), " ").trim()
+    .replace(WHITESPACE_REGEX, " ").trim()
 
 class SearchQuery(query: String) {
     private val terms = normalizeSearch(query).split(' ').filter { it.isNotBlank() }
@@ -104,9 +110,15 @@ data class BookEntity(
     val searchText: String = "",
     val seenAt: Long = 0,
     val available: Boolean = true,
+    val publishedAt: Long = 0,
+    val language: String = "",
+    val publisher: String = "",
+    val isbn: String = "",
+    val formats: List<String> = emptyList(),
 ) {
     val author: String get() = authors.joinToString(", ")
     val isLocal: Boolean get() = libraryKey == LOCAL_LIBRARY_KEY
+    val hasPdf: Boolean get() = pdfUrl != null || isLocal
 }
 
 @Entity(tableName = "progress")
