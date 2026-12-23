@@ -1,5 +1,6 @@
 package app.dandelion.reader
 
+import android.app.Application
 import app.dandelion.reader.data.AppTheme
 import app.dandelion.reader.data.BookSort
 import app.dandelion.reader.data.BookStatusFilter
@@ -34,10 +35,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class LocalizationTest {
     @After
     fun resetLanguage() {
