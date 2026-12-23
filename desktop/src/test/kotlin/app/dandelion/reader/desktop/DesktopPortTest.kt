@@ -209,7 +209,7 @@ class DesktopPortTest {
         val firstPage = cover.readBytes()
         assertTrue(cover.delete())
         val restored = requireNotNull(DesktopCovers(paths, db).book(imported.book, null))
-        assertEquals(720, restored.height)
+        assertEquals(COVER_MAX_EDGE, restored.height)
         val restoredPath = requireNotNull(db.getLibraryBook(imported.book.id)?.book?.coverPath)
         assertArrayEquals(firstPage, File(restoredPath).readBytes())
         val savedPath = requireNotNull(imported.download?.path)
@@ -487,6 +487,88 @@ class DesktopPortTest {
 
         scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         db.close()
+    }
+
+    @Test
+    fun pdfEngineEvictsPreviewsAndStreamsSearchWithoutBloatingWordCache() = runBlocking {
+        val samplePdf = File(temp.root, "SearchAndCache.pdf")
+        createSamplePdf(samplePdf)
+
+        DesktopPdfEngine.open("cache-book", samplePdf, null).use { engine ->
+            // Render preview then sharp page: preview should be replaced rather than duplicated in cache.
+            engine.renderPage(0, targetDpi = 48, cropEnabled = false)
+            assertEquals(1, engine.cachedBitmapCount)
+            engine.renderPage(0, targetDpi = 180, cropEnabled = false)
+            assertEquals(1, engine.cachedBitmapCount)
+            assertTrue(engine.cachedBitmapBytes <= 80L * 1024L * 1024L)
+
+            // Full-document search should stream uncached pages without growing wordsCache.
+            val matches = engine.searchText("dandelion")
+            assertEquals(4, matches.size)
+            assertEquals(0, engine.cachedWordPageCount)
+
+            // Interactive word selection still populates the bounded wordsCache.
+            assertTrue(engine.extractPageWords(0).isNotEmpty())
+            assertEquals(1, engine.cachedWordPageCount)
+        }
+    }
+
+    @Test
+    fun coverPrefetchSkipsMemoryDecodeAndVisibleLoadPopulatesSharedLru() = runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val pngBytes = org.jetbrains.skia.Surface.makeRasterN32Premul(600, 900).use { s ->
+                s.canvas.clear(0xff336655.toInt())
+                s.makeImageSnapshot().use { img ->
+                    img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.use { it.bytes }
+                }
+            }
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setBody(okio.Buffer().write(pngBytes)))
+            val paths = DesktopPaths(File(temp.root, "AppDataCov"), File(temp.root, "DocsCov/DandelionReader")).apply { ensureDirectories() }
+            val db = DesktopDatabase(paths.databaseFile)
+            val covers = DesktopCovers(paths, db)
+            val conn = Connection(server.url("/opds").toString(), "", "", allowHttp = true)
+            val book = BookEntity("b-cov", conn.libraryKey, "1", "Cover Test", emptyList(), coverUrl = server.url("/cover/1").toString())
+            db.upsertBooks(listOf(book))
+
+            // Background prefetch saves to disk and validates header without allocating an in-memory bitmap.
+            assertTrue(covers.prefetch(book, conn))
+            assertEquals(0, covers.cachedBitmapCount)
+            assertNull(covers.peekBook(book))
+
+            // Visible tile load decodes at COVER_MAX_EDGE and caches in shared memory LRU for instant peek.
+            val loaded = requireNotNull(covers.book(book, conn))
+            assertEquals(COVER_MAX_EDGE, loaded.height)
+            assertEquals(1, covers.cachedBitmapCount)
+            assertSame(loaded, covers.peekBook(book))
+            assertEquals(1, server.requestCount)
+            db.close()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun mangaBitmapCachePreSlicesNeighborsAndBoundsMemory() = runBlocking {
+        val stripFile = temp.newFile("tall_strip.webp")
+        org.jetbrains.skia.Surface.makeRasterN32Premul(400, 5000).use { s ->
+            s.canvas.clear(0xff224466.toInt())
+            s.makeImageSnapshot().use { img ->
+                img.encodeToData(org.jetbrains.skia.EncodedImageFormat.WEBP, 80)!!.use { stripFile.writeBytes(it.bytes) }
+            }
+        }
+        val slices = DesktopTilingMath.computeStripSlices(0, 400, 5000)
+        assertEquals(3, slices.size)
+
+        val cache = app.dandelion.reader.reader.DesktopMangaBitmapCache(maxBytes = 16L * 1024L * 1024L)
+        val first = cache.load(0, stripFile, slices[0], slices)
+        assertNotNull(first)
+        // Loading slice 0 also slices its neighbor (slice 1) from the same decoded image.
+        assertNotNull(cache.peek(0, stripFile, slices[1]))
+        assertTrue(cache.cachedBytes <= 16L * 1024L * 1024L)
+        cache.clear()
+        assertEquals(0L, cache.cachedBytes)
     }
 
     private fun createSamplePdf(file: File) {

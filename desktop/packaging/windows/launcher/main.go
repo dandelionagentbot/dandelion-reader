@@ -127,7 +127,14 @@ func main() {
 	}
 
 	args := []string{
-		"-Xmx2048m",
+		"-Xmx768m",
+		"-XX:+UseG1GC",
+		"-XX:+ExplicitGCInvokesConcurrent",
+		"-XX:MaxHeapFreeRatio=25",
+		"-XX:MinHeapFreeRatio=10",
+		"-XX:G1PeriodicGCInterval=15000",
+		"-XX:SoftRefLRUPolicyMSPerMB=50",
+		"-Dskiko.gpu.resourceCacheLimit=67108864",
 		"-cp", libGlob,
 		"app.dandelion.reader.desktop.MainKt",
 	}

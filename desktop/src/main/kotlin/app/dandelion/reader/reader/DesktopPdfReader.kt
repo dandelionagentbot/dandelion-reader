@@ -43,6 +43,7 @@ import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.Symbols
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -111,6 +112,7 @@ fun DesktopPdfReader(
     var searchResults by remember { mutableStateOf<List<PdfSearchMatch>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var activeSearchIdx by remember { mutableStateOf(-1) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     var selectedText by remember { mutableStateOf<String?>(null) }
     var selectedBounds by remember { mutableStateOf<Pair<Int, List<NormalizedRect>>?>(null) }
@@ -120,6 +122,7 @@ fun DesktopPdfReader(
     val sessionStartPage = remember(book.id) { currentPage }
     val visitedPages = remember(book.id) { mutableSetOf(currentPage) }
     var wide by remember { mutableStateOf(false) }
+    var lastPageWidthPx by remember { mutableStateOf(0) }
     val paired = mode.isDoublePage || (mode.isPaged && preferences.pdfDoublePageAutoWide && wide)
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -138,14 +141,19 @@ fun DesktopPdfReader(
         }.onFailure { loadError = it.message ?: tr("Unable to open PDF.", "No se puede abrir el PDF.") }
     }
 
-    LaunchedEffect(engine, currentPage, cropMargins, paired) {
+    LaunchedEffect(engine, currentPage, cropMargins, paired, lastPageWidthPx) {
         val eng = engine ?: return@LaunchedEffect
-        // Small pause so the currently visible page claims the render lock first
-        delay(120L)
-        val neighbors = listOf(currentPage + (if (paired) 2 else 1), currentPage - 1)
-            .filter { it in 0 until eng.pageCount }
+        // Brief yield so the currently visible page(s) claim renderLock first, then
+        // pre-render adjacent pages at full display DPI so page turns are instant.
+        delay(60L)
+        val prefetchWidth = if (lastPageWidthPx > 0) lastPageWidthPx else 600
+        val neighbors = if (paired) {
+            listOf(currentPage + 2, currentPage + 3, currentPage - 1, currentPage - 2)
+        } else {
+            listOf(currentPage + 1, currentPage - 1, currentPage + 2)
+        }.distinct().filter { it in 0 until eng.pageCount }
         for (p in neighbors) {
-            val prefetchDpi = eng.displayDpi(p, 400, cropMargins)
+            val prefetchDpi = eng.displayDpi(p, prefetchWidth, cropMargins)
             if (!eng.hasExactCachedBitmap(p, prefetchDpi, cropMargins)) {
                 runCatching { eng.renderPage(p, targetDpi = prefetchDpi, cropEnabled = cropMargins) }
             }
@@ -570,15 +578,19 @@ fun DesktopPdfReader(
                                 value = searchQuery,
                                 onValueChange = { q ->
                                     searchQuery = q
-                                    scope.launch {
-                                        val e = engine ?: return@launch
-                                        if (q.trim().length < 2) {
-                                            searchResults = emptyList()
-                                            activeSearchIdx = -1
-                                        } else {
-                                            searching = true
-                                            searchResults = e.searchText(q)
-                                            activeSearchIdx = if (searchResults.isNotEmpty()) 0 else -1
+                                    searchJob?.cancel()
+                                    val e = engine
+                                    if (e == null || q.trim().length < 2) {
+                                        searchResults = emptyList()
+                                        activeSearchIdx = -1
+                                        searching = false
+                                    } else {
+                                        searching = true
+                                        searchJob = scope.launch {
+                                            delay(180L)
+                                            val matches = e.searchText(q)
+                                            searchResults = matches
+                                            activeSearchIdx = if (matches.isNotEmpty()) 0 else -1
                                             searching = false
                                         }
                                     }
@@ -815,6 +827,7 @@ fun DesktopPdfReader(
                                 pageTheme = pageTheme,
                                 cropMargins = cropMargins,
                                 maxWidthDp = (820f * zoom).dp,
+                                onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
                                 searchMatches = searchResults.filter { it.page == p },
                                 activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
                                 selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
@@ -864,6 +877,7 @@ fun DesktopPdfReader(
                                     pageTheme = pageTheme,
                                     cropMargins = cropMargins,
                                     maxWidthDp = fitW.dp,
+                                    onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
                                     onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
                                     searchMatches = searchResults.filter { it.page == p },
                                     activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
@@ -1084,6 +1098,7 @@ private fun PdfPageSurface(
     pageTheme: PageTheme,
     cropMargins: Boolean,
     maxWidthDp: androidx.compose.ui.unit.Dp,
+    onWidthMeasured: ((Int) -> Unit)? = null,
     onEdgeClick: ((Boolean) -> Unit)? = null,
     searchMatches: List<PdfSearchMatch>,
     activeMatch: PdfSearchMatch?,
@@ -1098,7 +1113,7 @@ private fun PdfPageSurface(
     val aspect = pageSize.width / pageSize.height.coerceAtLeast(1f)
     val crop = if (cropMargins) engine.cropFor(pageIndex) else PageCrop()
     val edgeClick by rememberUpdatedState(onEdgeClick)
-    var bitmap by remember(engine, pageIndex, targetDpi, cropMargins) {
+    var bitmap by remember(engine, pageIndex, cropMargins) {
         mutableStateOf(engine.getCachedBitmap(pageIndex, targetDpi, cropMargins))
     }
     var renderError by remember(engine, pageIndex, targetDpi, cropMargins) { mutableStateOf<String?>(null) }
@@ -1110,21 +1125,32 @@ private fun PdfPageSurface(
     LaunchedEffect(engine, pageIndex, targetDpi, cropMargins, retryTick, boxSize == IntSize.Zero) {
         if (boxSize == IntSize.Zero) return@LaunchedEffect
         renderError = null
-        val previewDpi = engine.displayDpi(pageIndex, 360, cropMargins)
-        if (bitmap == null && targetDpi > previewDpi && !engine.hasExactCachedBitmap(pageIndex, targetDpi, cropMargins)) {
-            runCatching {
-                engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
-            }.onSuccess { preview ->
-                bitmap = preview
+        val exactCached = engine.hasExactCachedBitmap(pageIndex, targetDpi, cropMargins)
+        if (exactCached) {
+            bitmap = engine.getCachedBitmap(pageIndex, targetDpi, cropMargins)
+        } else {
+            // If we already have a bitmap on screen (e.g. during smooth Ctrl+Scroll zooming),
+            // debounce re-rendering so intermediate zoom ticks don't queue wasted PDFBox renders.
+            if (bitmap != null) {
+                delay(90L)
+            } else {
+                val previewDpi = engine.displayDpi(pageIndex, 360, cropMargins)
+                if (targetDpi > previewDpi) {
+                    runCatching {
+                        engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
+                    }.onSuccess { preview ->
+                        bitmap = preview
+                    }
+                }
             }
-        }
-        runCatching {
-            engine.renderPage(pageIndex, targetDpi = targetDpi, cropEnabled = cropMargins)
-        }.onSuccess { rendered ->
-            bitmap = rendered
-        }.onFailure { err ->
-            if (bitmap == null) {
-                renderError = err.message ?: err::class.java.simpleName
+            runCatching {
+                engine.renderPage(pageIndex, targetDpi = targetDpi, cropEnabled = cropMargins)
+            }.onSuccess { rendered ->
+                bitmap = rendered
+            }.onFailure { err ->
+                if (bitmap == null) {
+                    renderError = err.message ?: err::class.java.simpleName
+                }
             }
         }
         runCatching {
@@ -1145,7 +1171,10 @@ private fun PdfPageSurface(
             .aspectRatio(aspect)
             .clip(RoundedCornerShape(3.dp))
             .background(DesktopPageThemeFilter.pageFillColor(pageTheme))
-            .onSizeChanged { boxSize = it }
+            .onSizeChanged {
+                boxSize = it
+                if (it.width > 0) onWidthMeasured?.invoke(it.width)
+            }
             .pointerInput(links, boxSize, crop) {
                 detectTapGestures { offset ->
                     if (boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
