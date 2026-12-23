@@ -53,6 +53,7 @@ class DesktopAppContainer(
 
     override fun close() {
         scope.cancel()
+        covers.clearMemoryCache()
         db.close()
     }
 }

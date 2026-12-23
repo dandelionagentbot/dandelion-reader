@@ -974,27 +974,55 @@ internal val LocalArtwork = staticCompositionLocalOf<DesktopArtwork?> { null }
 
 @Composable
 internal fun DesktopCoverArtwork(book: BookEntity, modifier: Modifier) {
-    CoverImage(book.title, book.author, book.id, Triple(book.coverUrl, book.revision, book.coverPath), modifier) { cache.book(book, calibre) }
+    CoverImage(
+        title = book.title,
+        author = book.author,
+        seedKey = book.id,
+        revision = Triple(book.coverUrl, book.revision, book.coverPath),
+        modifier = modifier,
+        peek = { cache.peekBook(book) },
+        load = { cache.book(book, calibre) },
+    )
 }
 
 @Composable
 internal fun DesktopCoverArtwork(series: MangaSeriesEntity, modifier: Modifier) {
-    CoverImage(series.title, series.author, series.id, series.thumbnailUrl to series.coverPath, modifier) { cache.manga(series, suwayomi) }
+    CoverImage(
+        title = series.title,
+        author = series.author,
+        seedKey = series.id,
+        revision = series.thumbnailUrl to series.coverPath,
+        modifier = modifier,
+        peek = { cache.peekManga(series) },
+        load = { cache.manga(series, suwayomi) },
+    )
 }
 
 @Composable
 internal fun DesktopCoverArtwork(series: RemoteMangaSeries, modifier: Modifier) {
     val url = series.thumbnailUrl ?: "/api/v1/manga/${series.remoteId}/thumbnail"
-    CoverImage(series.title, series.author, series.remoteId.toString(), url, modifier) {
-        suwayomi?.let { cache.browse(url, it) }
-    }
+    CoverImage(
+        title = series.title,
+        author = series.author,
+        seedKey = series.remoteId.toString(),
+        revision = url,
+        modifier = modifier,
+        peek = { suwayomi?.let { cache.peekBrowse(url, it) } },
+        load = { suwayomi?.let { cache.browse(url, it) } },
+    )
 }
 
 @Composable
 private fun DesktopCoverArtwork(book: ShelfmarkBook, modifier: Modifier) {
-    CoverImage(book.title, book.authorText, book.stableKey, book.coverUrl, modifier) {
-        shelfmark?.let { client -> book.coverUrl?.let { cache.shelfmark(it, client) } }
-    }
+    CoverImage(
+        title = book.title,
+        author = book.authorText,
+        seedKey = book.stableKey,
+        revision = book.coverUrl,
+        modifier = modifier,
+        peek = { shelfmark?.let { client -> book.coverUrl?.let { cache.peekShelfmark(it, client) } } },
+        load = { shelfmark?.let { client -> book.coverUrl?.let { cache.shelfmark(it, client) } } },
+    )
 }
 
 @Composable
@@ -1004,12 +1032,18 @@ private fun CoverImage(
     seedKey: String,
     revision: Any?,
     modifier: Modifier,
+    peek: DesktopArtwork.() -> ImageBitmap? = { null },
     load: suspend DesktopArtwork.() -> ImageBitmap?,
 ) {
     val artwork = LocalArtwork.current
-    var loaded by remember(artwork, seedKey) { mutableStateOf<ImageBitmap?>(null) }
+    var loaded by remember(artwork, seedKey) { mutableStateOf(artwork?.peek()) }
     LaunchedEffect(artwork, seedKey, revision) {
-        loaded = artwork?.load()
+        val hit = artwork?.peek()
+        if (hit != null) {
+            loaded = hit
+        } else {
+            loaded = artwork?.load()
+        }
     }
     val bmp = loaded
     if (bmp != null) {

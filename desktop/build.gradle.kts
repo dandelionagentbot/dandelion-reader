@@ -156,7 +156,16 @@ tasks.register<JavaExec>("generateWindowsIcon") {
 compose.desktop {
     application {
         mainClass = "app.dandelion.reader.desktop.MainKt"
-        jvmArgs += listOf("-Xmx2048m")
+        jvmArgs += listOf(
+            "-Xmx768m",
+            "-XX:+UseG1GC",
+            "-XX:+ExplicitGCInvokesConcurrent",
+            "-XX:MaxHeapFreeRatio=25",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:G1PeriodicGCInterval=15000",
+            "-XX:SoftRefLRUPolicyMSPerMB=50",
+            "-Dskiko.gpu.resourceCacheLimit=67108864",
+        )
         providers.gradleProperty("desktopJavaHome").orNull?.takeIf { it.isNotBlank() }?.let { customJdk ->
             javaHome = customJdk
         }
@@ -164,7 +173,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.1.2"
+            packageVersion = "3.1.3"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

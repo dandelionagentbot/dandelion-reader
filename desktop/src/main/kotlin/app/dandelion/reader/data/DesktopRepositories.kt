@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.apache.pdfbox.Loader
+import org.apache.pdfbox.io.MemoryUsageSetting
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -28,7 +29,7 @@ object DesktopPdfIntegrity {
                 throw IOException("PDF download is incomplete (missing EOF marker).")
             }
         }
-        return Loader.loadPDF(file).use { doc ->
+        return Loader.loadPDF(file, MemoryUsageSetting.setupMixed(16L * 1024L * 1024L).streamCache).use { doc ->
             if (doc.numberOfPages <= 0) throw IOException("This PDF has no pages.")
             doc.numberOfPages
         }
@@ -101,9 +102,14 @@ class DesktopLibraryRepository(
                 )
             }
             scope.launch(Dispatchers.IO) {
+                var updated = 0
                 for (book in db.getBooksForLibrary(connection.libraryKey)) {
-                    if (book.available && book.coverUrl != null) covers.prefetch(book, connection)
+                    if (book.available && book.coverUrl != null && covers.prefetch(book, connection)) {
+                        updated++
+                        if (updated % 25 == 0) db.notifyBooksChanged()
+                    }
                 }
+                if (updated % 25 != 0) db.notifyBooksChanged()
             }
             Result.success(count)
         } catch (e: Throwable) {
@@ -544,7 +550,14 @@ class DesktopMangaRepository(
             })
             preferences.update { it.copy(mangaLastSync = System.currentTimeMillis(), mangaSyncKey = conn.id) }
             scope.launch(Dispatchers.IO) {
-                for (entry in db.queryMangaLibrary(conn.id)) covers.prefetch(entry.series, client)
+                var updated = 0
+                for (entry in db.queryMangaLibrary(conn.id)) {
+                    if (covers.prefetch(entry.series, client)) {
+                        updated++
+                        if (updated % 25 == 0) db.notifyMangaChanged()
+                    }
+                }
+                if (updated % 25 != 0) db.notifyMangaChanged()
             }
             Result.success(seriesEntities.size)
         } catch (e: Throwable) {

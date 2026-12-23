@@ -32,12 +32,20 @@ import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.LocalAppPalette
 import app.dandelion.reader.ui.Symbols
 import app.dandelion.reader.ui.mangaBackgroundColor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
-import kotlinx.coroutines.CancellationException
+import java.util.LinkedHashMap
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -56,6 +64,112 @@ private data class MangaPage(
 ) {
     val slices = DesktopTilingMath.computeStripSlices(index, width, height)
     val longStrip get() = height > width * 3L
+}
+
+/**
+ * Bounded per-chapter bitmap LRU cache (64 MB) that decodes each tall Webtoon strip file once
+ * for neighboring slices, caps concurrent decodes to prevent native memory spikes, and serves
+ * instant cache hits during scrolling and page turns.
+ */
+internal class DesktopMangaBitmapCache(
+    private val maxBytes: Long = 64L * 1024L * 1024L,
+) {
+    private data class SliceKey(val pageIndex: Int, val sliceIndex: Int, val fileStamp: Long)
+
+    private val lock = Any()
+    private var currentBytes = 0L
+    private val lru = LinkedHashMap<SliceKey, Pair<ImageBitmap, Long>>(24, 0.75f, true)
+    private val pageLocks = Array(16) { Mutex() }
+    private val decodePermits = Semaphore(2)
+
+    internal val cachedBytes: Long get() = synchronized(lock) { currentBytes }
+    internal val cachedCount: Int get() = synchronized(lock) { lru.size }
+
+    private fun keyFor(pageIndex: Int, file: File, slice: ImageStripSlice?): SliceKey =
+        SliceKey(pageIndex, slice?.sliceIndex ?: -1, file.lastModified() xor file.length())
+
+    fun peek(pageIndex: Int, file: File?, slice: ImageStripSlice?): ImageBitmap? {
+        val f = file ?: return null
+        val key = keyFor(pageIndex, f, slice)
+        return synchronized(lock) { lru[key]?.first }
+    }
+
+    private fun put(key: SliceKey, bmp: ImageBitmap) {
+        val bytes = bmp.width.toLong() * bmp.height.toLong() * 4L
+        var evicted = 0L
+        synchronized(lock) {
+            lru.put(key, bmp to bytes)?.let { old ->
+                currentBytes -= old.second
+                evicted += old.second
+            }
+            currentBytes += bytes
+            while (currentBytes > maxBytes && lru.size > 1) {
+                val eldest = lru.keys.first()
+                val removed = lru.remove(eldest)!!
+                currentBytes -= removed.second
+                evicted += removed.second
+            }
+        }
+        NativeBitmapReclaimer.onEvicted(evicted)
+    }
+
+    suspend fun load(
+        pageIndex: Int,
+        file: File,
+        slice: ImageStripSlice?,
+        allSlices: List<ImageStripSlice>,
+    ): ImageBitmap? {
+        val key = keyFor(pageIndex, file, slice)
+        synchronized(lock) { lru[key]?.let { return it.first } }
+        return withContext(Dispatchers.IO) {
+            pageLocks[pageIndex.mod(pageLocks.size)].withLock {
+                synchronized(lock) { lru[key]?.let { return@withContext it.first } }
+                currentCoroutineContext().ensureActive()
+                decodePermits.withPermit {
+                    runCatching {
+                        file.openImage().use { img ->
+                            if (slice == null) {
+                                val bmp = img.decodeRows(0, img.height, maxWidth = MAX_MANGA_DECODE_WIDTH)
+                                put(key, bmp)
+                                bmp
+                            } else {
+                                // Decode the requested slice plus immediate adjacent slices from the
+                                // same open Skia Image so long Webtoon strips are never decoded once per slice.
+                                val target = img.decodeRows(slice.topPx, slice.sliceHeightPx, maxWidth = MAX_MANGA_DECODE_WIDTH)
+                                put(key, target)
+                                val neighbors = listOf(slice.sliceIndex + 1, slice.sliceIndex - 1)
+                                for (nIdx in neighbors) {
+                                    val neighbor = allSlices.getOrNull(nIdx) ?: continue
+                                    val nKey = keyFor(pageIndex, file, neighbor)
+                                    val already = synchronized(lock) { lru.containsKey(nKey) }
+                                    if (!already) {
+                                        currentCoroutineContext().ensureActive()
+                                        val nBmp = img.decodeRows(neighbor.topPx, neighbor.sliceHeightPx, maxWidth = MAX_MANGA_DECODE_WIDTH)
+                                        put(nKey, nBmp)
+                                    }
+                                }
+                                target
+                            }
+                        }
+                    }.getOrNull()
+                }
+            }
+        }
+    }
+
+    fun clear() {
+        val released: Long
+        synchronized(lock) {
+            released = currentBytes
+            lru.clear()
+            currentBytes = 0L
+        }
+        NativeBitmapReclaimer.onEvicted(released)
+    }
+
+    companion object {
+        internal const val MAX_MANGA_DECODE_WIDTH = 1920
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -81,10 +195,15 @@ fun DesktopMangaReader(
     var activeChapter by remember(initialChapter.id) { mutableStateOf(initialChapter) }
     var source by remember(activeChapter.id) { mutableStateOf<DesktopChapterPages?>(null) }
     val pages = remember(activeChapter.id) { mutableStateListOf<MangaPage>() }
+    val bitmapCache = remember(activeChapter.id) { DesktopMangaBitmapCache() }
     var retry by remember(activeChapter.id) { mutableStateOf(0) }
     val shown = remember(activeChapter.id) { mutableStateMapOf<Int, Boolean>() }
     var loading by remember(activeChapter.id) { mutableStateOf(true) }
     var loadError by remember(activeChapter.id) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(activeChapter.id) {
+        onDispose { bitmapCache.clear() }
+    }
 
     var mode by remember(series.id, shelfNames) { mutableStateOf(series.readerModeOverride ?: defaultMangaReaderModeForShelves(shelfNames, preferences.mangaReaderMode)) }
     var background by remember { mutableStateOf(preferences.mangaReaderBackground) }
@@ -186,6 +305,25 @@ fun DesktopMangaReader(
     }
     val visiblePages = spreads.getOrNull(currentSlot)?.pageIndices.orEmpty()
     val hasLongStrip = visiblePages.any { layoutPages[it].longStrip }
+
+    // Pre-decode the immediate next page/spread already on disk into the bounded LRU cache
+    // so flipping pages in paged/double-page/webtoon mode is instantaneous.
+    LaunchedEffect(bitmapCache, currentSlot, spreads, layoutPages, mode) {
+        if (layoutPages.isEmpty()) return@LaunchedEffect
+        delay(50L)
+        val candidateIndices = buildList {
+            spreads.getOrNull(currentSlot + 1)?.pageIndices?.let(::addAll)
+            spreads.getOrNull(currentSlot - 1)?.pageIndices?.let(::addAll)
+        }.distinct()
+        for (pIdx in candidateIndices) {
+            val p = layoutPages.getOrNull(pIdx) ?: continue
+            val f = p.file ?: continue
+            val firstSlice = if (mode == MangaReaderMode.WEBTOON || p.longStrip) p.slices.firstOrNull() else null
+            if (bitmapCache.peek(p.index, f, firstSlice) == null) {
+                bitmapCache.load(p.index, f, firstSlice, p.slices)
+            }
+        }
+    }
     val rendered = visiblePages.isNotEmpty() && visiblePages.all { shown[it] == true }
     LaunchedEffect(activeChapter.id, visiblePages, rendered) {
         if (rendered && !preferences.mangaIncognito) {
@@ -493,6 +631,7 @@ fun DesktopMangaReader(
                             items(flatSlices, key = { (p, s) -> "${p.index}:${s.sliceIndex}" }) { (page, slice) ->
                                 MangaPageImage(
                                     page = page,
+                                    cache = bitmapCache,
                                     slice = slice,
                                     onRetry = { retryPage(page.index) },
                                     onShown = { shown[page.index] = true },
@@ -536,7 +675,7 @@ fun DesktopMangaReader(
                                     key(pIdx) {
                                         LazyColumn(Modifier.width(perW.coerceAtMost(960.dp) * zoom).height(availH)) {
                                             items(page.slices) { slice ->
-                                                MangaPageImage(page, Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
+                                                MangaPageImage(page, bitmapCache, Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
                                                     onRetry = { retryPage(pIdx) }, onShown = { shown[pIdx] = true }, slice = slice)
                                             }
                                         }
@@ -548,6 +687,7 @@ fun DesktopMangaReader(
                                 val fitW = fitH * aspect
                                 MangaPageImage(
                                     page = page,
+                                    cache = bitmapCache,
                                     onRetry = { retryPage(page.index) },
                                     onShown = { shown[page.index] = true },
                                     modifier = Modifier.size(fitW.dp, fitH.dp),
@@ -617,15 +757,27 @@ fun DesktopMangaReader(
 }
 
 @Composable
-private fun MangaPageImage(page: MangaPage, modifier: Modifier, onRetry: () -> Unit, onShown: () -> Unit, slice: ImageStripSlice? = null) {
-    var bmp by remember(page, slice) { mutableStateOf<ImageBitmap?>(null) }
+private fun MangaPageImage(
+    page: MangaPage,
+    cache: DesktopMangaBitmapCache,
+    modifier: Modifier,
+    onRetry: () -> Unit,
+    onShown: () -> Unit,
+    slice: ImageStripSlice? = null,
+) {
+    var bmp by remember(page, slice, cache) { mutableStateOf(cache.peek(page.index, page.file, slice)) }
     var failed by remember(page, slice) { mutableStateOf(page.failed) }
-    LaunchedEffect(page, slice) {
+    LaunchedEffect(page, slice, cache) {
         val file = page.file ?: return@LaunchedEffect
-        bmp = withContext(Dispatchers.IO) {
-            runCatching { file.openImage().use { it.decodeRows(slice?.topPx ?: 0, slice?.sliceHeightPx ?: it.height) } }.getOrNull()
+        val existing = cache.peek(page.index, file, slice)
+        if (existing != null) {
+            bmp = existing
+            onShown()
+            return@LaunchedEffect
         }
-        if (bmp == null) failed = true else onShown()
+        val decoded = cache.load(page.index, file, slice, page.slices)
+        bmp = decoded
+        if (decoded == null) failed = true else onShown()
     }
     val img = bmp
     if (img != null) {

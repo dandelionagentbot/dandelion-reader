@@ -387,12 +387,16 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun setBookCover(bookId: String, coverPath: String?) = dbWrite(booksSignal) {
+    fun setBookCover(bookId: String, coverPath: String?, notify: Boolean = true) = dbWrite(if (notify) booksSignal else null) {
         conn.prepareStatement("UPDATE books SET coverPath = ? WHERE id = ?").use { ps ->
             ps.setString(1, coverPath)
             ps.setString(2, bookId)
             ps.executeUpdate()
         }
+    }
+
+    fun notifyBooksChanged() {
+        booksSignal.value = booksSignal.value + 1L
     }
 
     fun updateLocalBookMetadata(
@@ -887,12 +891,16 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun setMangaCover(seriesId: String, coverPath: String?) = dbWrite(mangaSignal) {
+    fun setMangaCover(seriesId: String, coverPath: String?, notify: Boolean = true) = dbWrite(if (notify) mangaSignal else null) {
         conn.prepareStatement("UPDATE manga_series SET coverPath = ? WHERE id = ?").use { ps ->
             ps.setString(1, coverPath)
             ps.setString(2, seriesId)
             ps.executeUpdate()
         }
+    }
+
+    fun notifyMangaChanged() {
+        mangaSignal.value = mangaSignal.value + 1L
     }
 
     fun setMangaReaderModeOverride(seriesId: String, mode: MangaReaderMode?) = dbWrite(mangaSignal) {
