@@ -193,7 +193,7 @@ fun DesktopMangaWorkspace(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    DesktopCoverArtwork(series.coverPath, series.title, series.author, series.id, Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)))
+                                    DesktopCoverArtwork(series, Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)))
                                     Column(Modifier.weight(1f)) {
                                         Text(series.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(item.chapter.name, style = MaterialTheme.typography.bodySmall, color = if (item.chapter.isRead) Ink.Muted else Ink.Accent, maxLines = 1)
@@ -297,7 +297,7 @@ fun DesktopMangaWorkspace(
                             ) {
                                 items(browseResults, key = { it.remoteId }) { m ->
                                     Column {
-                                        DesktopCoverArtwork(null, m.title, m.author, m.remoteId.toString(), Modifier.fillMaxWidth().aspectRatio(0.68f).clip(RoundedCornerShape(6.dp)))
+                                        DesktopCoverArtwork(m, Modifier.fillMaxWidth().aspectRatio(0.68f).clip(RoundedCornerShape(6.dp)))
                                         Spacer(Modifier.height(6.dp))
                                         Text(m.title, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         TextButton(
@@ -384,7 +384,7 @@ fun DesktopMangaWorkspace(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                    DesktopCoverArtwork(entry.series.coverPath, entry.series.title, entry.series.author, entry.series.id, Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)))
+                                    DesktopCoverArtwork(entry.series, Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)))
                                     Column(Modifier.weight(1f)) {
                                         Text(entry.series.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
                                         val count = entry.series.downloadedCount
@@ -495,7 +495,7 @@ private fun MangaGridCard(
                 .clip(RoundedCornerShape(6.dp))
                 .border(1.dp, if (selected) Ink.Accent else Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
         ) {
-            DesktopCoverArtwork(series.coverPath, series.title, series.author, series.id, Modifier.fillMaxSize())
+            DesktopCoverArtwork(series, Modifier.fillMaxSize())
             if (series.unreadCount > 0) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -566,7 +566,7 @@ private fun MangaSeriesInspectorPanel(
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DesktopCoverArtwork(series.coverPath, series.title, series.author, series.id, Modifier.size(84.dp, 122.dp).clip(RoundedCornerShape(6.dp)))
+                DesktopCoverArtwork(series, Modifier.size(84.dp, 122.dp).clip(RoundedCornerShape(6.dp)))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(series.title, style = MaterialTheme.typography.titleLarge, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (series.author.isNotBlank()) Text(series.author, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)

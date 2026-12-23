@@ -200,7 +200,6 @@ object SharedLabels {
         "ACTION_SYNC" -> tr("Refresh", "Actualizar", lang)
         "ACTION_IMPORT_PDF" -> tr("Open local PDF", "Abrir PDF local", lang)
         "ACTION_FILTERS" -> tr("Filter", "Filtrar", lang)
-        "ACTION_MANAGE_SHELVES" -> tr("Shelves", "Estanterías", lang)
         "ACTION_INCOGNITO" -> tr("Incognito", "Incógnito", lang)
         "ACTION_OPEN_DOWNLOADS" -> tr("Downloads folder", "Carpeta de descargas", lang)
         "UTIL_STATS" -> tr("Reading history", "Historial de lectura", lang)

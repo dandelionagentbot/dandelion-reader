@@ -214,6 +214,17 @@ fun defaultMangaReaderModeForShelves(
     return fallback
 }
 
+fun displayMangaShelves(categories: List<MangaCategoryEntity>, library: List<MangaSeriesWithCategories>): List<MangaCategoryEntity> {
+    val visible = categories.filterNot { it.hidden }
+    if (visible.none { !it.isDefault }) return visible
+    return visible.filterNot { cat -> cat.isDefault && library.none { cat.id in it.categoryIds } }
+}
+
+fun effectiveMangaShelf(categories: List<MangaCategoryEntity>, library: List<MangaSeriesWithCategories>, selected: Int?, showAll: Boolean): Int? {
+    val visible = displayMangaShelves(categories, library)
+    return selected?.takeIf { id -> visible.any { it.id == id } } ?: if (showAll) null else visible.firstOrNull()?.id
+}
+
 fun filterAndSortMangaLibrary(
     items: List<MangaSeriesWithCategories>,
     filter: MangaLibraryFilter,

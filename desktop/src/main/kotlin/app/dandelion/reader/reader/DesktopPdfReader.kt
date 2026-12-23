@@ -21,7 +21,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
@@ -119,6 +119,10 @@ fun DesktopPdfReader(
     val sessionStartMs = remember(book.id) { System.currentTimeMillis() }
     val sessionStartPage = remember(book.id) { currentPage }
     val visitedPages = remember(book.id) { mutableSetOf(currentPage) }
+    var wide by remember { mutableStateOf(false) }
+    val paired = mode.isDoublePage || (mode.isPaged && preferences.pdfDoublePageAutoWide && wide)
+
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     LaunchedEffect(pdfFile) {
         loadError = null
@@ -134,14 +138,14 @@ fun DesktopPdfReader(
         }.onFailure { loadError = it.message ?: tr("Unable to open PDF.", "No se puede abrir el PDF.") }
     }
 
-    LaunchedEffect(engine, currentPage, cropMargins, zoom) {
+    LaunchedEffect(engine, currentPage, cropMargins, paired) {
         val eng = engine ?: return@LaunchedEffect
-        val prefetchDpi = (144f * zoom).roundToInt().coerceIn(96, 256)
         // Small pause so the currently visible page claims the render lock first
         delay(120L)
-        val neighbors = listOf(currentPage + 1, currentPage + 2, currentPage - 1)
+        val neighbors = listOf(currentPage + (if (paired) 2 else 1), currentPage - 1)
             .filter { it in 0 until eng.pageCount }
         for (p in neighbors) {
+            val prefetchDpi = eng.displayDpi(p, 400, cropMargins)
             if (!eng.hasExactCachedBitmap(p, prefetchDpi, cropMargins)) {
                 runCatching { eng.renderPage(p, targetDpi = prefetchDpi, cropEnabled = cropMargins) }
             }
@@ -215,9 +219,9 @@ fun DesktopPdfReader(
 
     val eng = engine
     val pageCount = eng?.pageCount ?: 0
-    val spreads = remember(eng, mode) {
+    val spreads = remember(eng, paired) {
         if (eng == null) emptyList()
-        else if (mode == ReadingMode.DOUBLE_PAGE) {
+        else if (paired) {
             DesktopTilingMath.pairDoublePages(eng.pages.map { it.width.roundToInt() to it.height.roundToInt() })
         } else {
             (0 until eng.pageCount).map { DoublePageSpread(listOf(it)) }
@@ -238,7 +242,7 @@ fun DesktopPdfReader(
 
     fun stepPage(delta: Int) {
         if (pageCount <= 0) return
-        if (mode == ReadingMode.DOUBLE_PAGE && spreads.isNotEmpty()) {
+        if (paired && spreads.isNotEmpty()) {
             val nextSlot = (currentSlot + delta).coerceIn(0, spreads.lastIndex)
             currentPage = spreads[nextSlot].primaryPage
         } else {
@@ -265,7 +269,7 @@ fun DesktopPdfReader(
     val isBookmarked = bookmarks.any { it.page == currentPage }
     val activeTocTitle = remember(toc, currentPage) { toc.lastOrNull { it.page <= currentPage }?.title }
     val backdrop = DesktopPageThemeFilter.backdropColor(pageTheme)
-    val isRtlMode = mode == ReadingMode.BOOK_RTL || (mode == ReadingMode.DOUBLE_PAGE && doublePageRtl)
+    val isRtlMode = mode == ReadingMode.BOOK_RTL || (paired && doublePageRtl)
 
     Row(
         modifier = Modifier
@@ -756,6 +760,7 @@ fun DesktopPdfReader(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .onSizeChanged { wide = it.width > it.height }
                 .background(backdrop)
                 .onPointerEvent(PointerEventType.Scroll) { ev ->
                     val change = ev.changes.firstOrNull() ?: return@onPointerEvent
@@ -809,7 +814,6 @@ fun DesktopPdfReader(
                                 pageIndex = p,
                                 pageTheme = pageTheme,
                                 cropMargins = cropMargins,
-                                zoom = zoom,
                                 maxWidthDp = (820f * zoom).dp,
                                 searchMatches = searchResults.filter { it.page == p },
                                 activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
@@ -850,7 +854,7 @@ fun DesktopPdfReader(
                         ) {
                             for (p in orderedPages) {
                                 val size = eng.effectivePageSize(p, cropMargins)
-                                val aspect = (size.width / size.height.coerceAtLeast(1f)).coerceIn(0.4f, 2.2f)
+                                val aspect = size.width / size.height.coerceAtLeast(1f)
                                 val perPageMaxW = if (orderedPages.size == 2) (availW - 10.dp) / 2f else availW
                                 val fitH = min(availH.value, perPageMaxW.value / aspect) * zoom
                                 val fitW = fitH * aspect
@@ -859,8 +863,8 @@ fun DesktopPdfReader(
                                     pageIndex = p,
                                     pageTheme = pageTheme,
                                     cropMargins = cropMargins,
-                                    zoom = zoom,
                                     maxWidthDp = fitW.dp,
+                                    onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
                                     searchMatches = searchResults.filter { it.page == p },
                                     activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
                                     selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
@@ -1079,17 +1083,21 @@ private fun PdfPageSurface(
     pageIndex: Int,
     pageTheme: PageTheme,
     cropMargins: Boolean,
-    zoom: Float,
     maxWidthDp: androidx.compose.ui.unit.Dp,
+    onEdgeClick: ((Boolean) -> Unit)? = null,
     searchMatches: List<PdfSearchMatch>,
     activeMatch: PdfSearchMatch?,
     selectedRects: List<NormalizedRect>,
     onTextSelected: (String, List<NormalizedRect>) -> Unit,
     onLinkClicked: (PdfLink) -> Unit,
 ) {
-    val targetDpi = (144f * zoom).roundToInt().coerceIn(96, 320)
+    // Consecutive pages can reuse a layout node without another size change.
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val targetDpi = engine.displayDpi(pageIndex, boxSize.width, cropMargins)
     val pageSize = engine.effectivePageSize(pageIndex, cropMargins)
-    val aspect = (pageSize.width / pageSize.height.coerceAtLeast(1f)).coerceIn(0.35f, 2.5f)
+    val aspect = pageSize.width / pageSize.height.coerceAtLeast(1f)
+    val crop = if (cropMargins) engine.cropFor(pageIndex) else PageCrop()
+    val edgeClick by rememberUpdatedState(onEdgeClick)
     var bitmap by remember(engine, pageIndex, targetDpi, cropMargins) {
         mutableStateOf(engine.getCachedBitmap(pageIndex, targetDpi, cropMargins))
     }
@@ -1097,16 +1105,15 @@ private fun PdfPageSurface(
     var retryTick by remember(engine, pageIndex) { mutableStateOf(0) }
     var links by remember(engine, pageIndex) { mutableStateOf<List<PdfLink>>(emptyList()) }
     var words by remember(engine, pageIndex) { mutableStateOf<List<PdfWord>>(emptyList()) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(engine, pageIndex, targetDpi, cropMargins, retryTick) {
+    LaunchedEffect(engine, pageIndex, targetDpi, cropMargins, retryTick, boxSize == IntSize.Zero) {
+        if (boxSize == IntSize.Zero) return@LaunchedEffect
         renderError = null
-        // Progressive rendering: show a fast 72 DPI preview immediately on uncached pages
-        // (especially scanned PDFs) before upgrading to full target DPI.
-        if (bitmap == null && targetDpi > 72 && !engine.hasExactCachedBitmap(pageIndex, targetDpi, cropMargins)) {
+        val previewDpi = engine.displayDpi(pageIndex, 360, cropMargins)
+        if (bitmap == null && targetDpi > previewDpi && !engine.hasExactCachedBitmap(pageIndex, targetDpi, cropMargins)) {
             runCatching {
-                engine.renderPage(pageIndex, targetDpi = 72, cropEnabled = cropMargins)
+                engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
             }.onSuccess { preview ->
                 bitmap = preview
             }
@@ -1139,18 +1146,20 @@ private fun PdfPageSurface(
             .clip(RoundedCornerShape(3.dp))
             .background(DesktopPageThemeFilter.pageFillColor(pageTheme))
             .onSizeChanged { boxSize = it }
-            .pointerInput(links, boxSize) {
+            .pointerInput(links, boxSize, crop) {
                 detectTapGestures { offset ->
                     if (boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
-                    val nx = offset.x / boxSize.width
-                    val ny = offset.y / boxSize.height
+                    val x = offset.x / boxSize.width
+                    val nx = crop.left + x * crop.widthFraction
+                    val ny = crop.top + offset.y / boxSize.height * crop.heightFraction
                     val hit = links.firstOrNull {
                         nx in it.bounds.left..it.bounds.right && ny in it.bounds.top..it.bounds.bottom
                     }
                     if (hit != null) onLinkClicked(hit)
+                    else if (x < 0.2f || x > 0.8f) edgeClick?.invoke(x > 0.8f)
                 }
             }
-            .pointerInput(engine, pageIndex, boxSize) {
+            .pointerInput(engine, pageIndex, boxSize, crop) {
                 detectDragGestures(
                     onDragStart = { start ->
                         dragStart = start
@@ -1161,10 +1170,10 @@ private fun PdfPageSurface(
                     onDrag = { change, _ ->
                         val s = dragStart ?: return@detectDragGestures
                         if (boxSize.width <= 0 || boxSize.height <= 0 || words.isEmpty()) return@detectDragGestures
-                        val l = min(s.x, change.position.x) / boxSize.width
-                        val r = max(s.x, change.position.x) / boxSize.width
-                        val t = min(s.y, change.position.y) / boxSize.height
-                        val b = max(s.y, change.position.y) / boxSize.height
+                        val l = crop.left + min(s.x, change.position.x) / boxSize.width * crop.widthFraction
+                        val r = crop.left + max(s.x, change.position.x) / boxSize.width * crop.widthFraction
+                        val t = crop.top + min(s.y, change.position.y) / boxSize.height * crop.heightFraction
+                        val b = crop.top + max(s.y, change.position.y) / boxSize.height * crop.heightFraction
                         val picked = words.filter { w ->
                             w.bounds.right >= l && w.bounds.left <= r && w.bounds.bottom >= t && w.bounds.top <= b
                         }
@@ -1182,6 +1191,7 @@ private fun PdfPageSurface(
                 bitmap = img,
                 contentDescription = t("Page ${pageIndex + 1}", "Página ${pageIndex + 1}"),
                 contentScale = ContentScale.FillBounds,
+                filterQuality = FilterQuality.High,
                 colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1221,7 +1231,8 @@ private fun PdfPageSurface(
                 for (m in searchMatches) {
                     val isActive = m == activeMatch
                     val fill = if (isActive) warm.copy(alpha = 0.42f) else accent.copy(alpha = 0.28f)
-                    for (r in m.bounds) {
+                    for (bounds in m.bounds) {
+                        val r = crop.project(bounds)
                         drawRect(
                             color = fill,
                             topLeft = Offset(r.left * size.width, r.top * size.height),
@@ -1237,7 +1248,8 @@ private fun PdfPageSurface(
                         }
                     }
                 }
-                for (r in selectedRects) {
+                for (bounds in selectedRects) {
+                    val r = crop.project(bounds)
                     drawRect(
                         color = accent.copy(alpha = 0.35f),
                         topLeft = Offset(r.left * size.width, r.top * size.height),

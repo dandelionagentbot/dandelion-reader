@@ -16,7 +16,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
-import javax.imageio.ImageIO
+import kotlinx.coroutines.CancellationException
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -46,13 +46,17 @@ private enum class MangaLeftTab(val label: String) {
     DISPLAY("Display"),
 }
 
-private data class DecodedMangaPage(
+private data class MangaPage(
     val index: Int,
-    val file: File,
-    val width: Int,
-    val height: Int,
-    val slices: List<ImageStripSlice>,
-)
+    val file: File? = null,
+    val width: Int = 1000,
+    val height: Int = 1400,
+    val failed: Boolean = false,
+    val refresh: Boolean = false,
+) {
+    val slices = DesktopTilingMath.computeStripSlices(index, width, height)
+    val longStrip get() = height > width * 3L
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -61,7 +65,8 @@ fun DesktopMangaReader(
     chapters: List<MangaChapterEntity>,
     initialChapter: MangaChapterEntity,
     preferences: DesktopAppPreferences,
-    loadPages: suspend (MangaChapterEntity) -> Result<List<File>>,
+    loadPages: suspend (MangaChapterEntity) -> Result<DesktopChapterPages>,
+    shelfNames: List<String>,
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onUpdateChapterProgress: (MangaChapterEntity, Boolean?, Int?) -> Unit,
     onRecordSession: (ReadingSessionEntity) -> Unit,
@@ -74,11 +79,14 @@ fun DesktopMangaReader(
     val orderedChapters = remember(chapters) { sortMangaChaptersAscending(chapters) }
 
     var activeChapter by remember(initialChapter.id) { mutableStateOf(initialChapter) }
-    var pages by remember(activeChapter.id) { mutableStateOf<List<DecodedMangaPage>>(emptyList()) }
+    var source by remember(activeChapter.id) { mutableStateOf<DesktopChapterPages?>(null) }
+    val pages = remember(activeChapter.id) { mutableStateListOf<MangaPage>() }
+    var retry by remember(activeChapter.id) { mutableStateOf(0) }
+    val shown = remember(activeChapter.id) { mutableStateMapOf<Int, Boolean>() }
     var loading by remember(activeChapter.id) { mutableStateOf(true) }
     var loadError by remember(activeChapter.id) { mutableStateOf<String?>(null) }
 
-    var mode by remember { mutableStateOf(series.readerModeOverride ?: preferences.mangaReaderMode) }
+    var mode by remember(series.id, shelfNames) { mutableStateOf(series.readerModeOverride ?: defaultMangaReaderModeForShelves(shelfNames, preferences.mangaReaderMode)) }
     var background by remember { mutableStateOf(preferences.mangaReaderBackground) }
     var sidePadding by remember { mutableStateOf(preferences.mangaWebtoonSidePadding) }
     var dimming by remember { mutableStateOf(preferences.mangaDimming) }
@@ -90,28 +98,23 @@ fun DesktopMangaReader(
     var leftTab by remember { mutableStateOf(MangaLeftTab.CHAPTERS) }
 
     val sessionStartMs = remember(series.id) { System.currentTimeMillis() }
-    val visitedPages = remember(series.id) { mutableSetOf(0) }
+    val visitedPages = remember(series.id) { mutableSetOf<Pair<String, Int>>() }
+    val lastVisited by rememberUpdatedState(currentPage)
 
-    LaunchedEffect(activeChapter.id) {
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    DisposableEffect(preferences.keepAwake) {
+        WindowsPlatform.setKeepAwake(preferences.keepAwake)
+        onDispose { WindowsPlatform.setKeepAwake(false) }
+    }
+
+    LaunchedEffect(activeChapter.id, retry) {
+        if (source != null) return@LaunchedEffect
         loading = true
         loadError = null
         loadPages(activeChapter).onSuccess { files ->
-            val measured = withContext(Dispatchers.IO) {
-                files.mapIndexed { idx, file ->
-                    val img = runCatching { ImageIO.read(file) }.getOrNull()
-                    val w = img?.width ?: 1000
-                    val h = img?.height ?: 1400
-                    DecodedMangaPage(
-                        index = idx,
-                        file = file,
-                        width = w,
-                        height = h,
-                        slices = DesktopTilingMath.computeStripSlices(idx, w, h),
-                    )
-                }
-            }
-            pages = measured
-            currentPage = activeChapter.lastPageRead.coerceIn(0, (measured.size - 1).coerceAtLeast(0))
+            pages.addAll(List(files.count) { MangaPage(it) })
+            source = files
+            currentPage = activeChapter.lastPageRead.coerceIn(0, pages.lastIndex)
             loading = false
         }.onFailure {
             loadError = it.message ?: tr("Unable to load chapter pages.", "No se han podido cargar las páginas del capítulo.")
@@ -119,11 +122,39 @@ fun DesktopMangaReader(
         }
     }
 
+    // Fetch the resumed page first. A slow or damaged later page must not block reading.
+    val files = source
+    val requestedPage = currentPage
+    LaunchedEffect(files, requestedPage, retry, preferences.mangaPreloadPages) {
+        if (files == null) return@LaunchedEffect
+        val indices = pages.filter { it.refresh }.map { it.index } + listOf(requestedPage, requestedPage + 1, requestedPage - 1) +
+            (2..preferences.mangaPreloadPages).map { requestedPage + it }
+        for (idx in indices) {
+            if (idx !in pages.indices || pages[idx].file != null || pages[idx].failed) continue
+            val refresh = pages[idx].refresh
+            pages[idx] = try {
+                withContext(Dispatchers.IO) {
+                    val file = files.fileAt(idx, refresh)
+                    file.openImage().use { MangaPage(idx, file, it.width, it.height) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                MangaPage(idx, failed = true)
+            }
+        }
+    }
+
+    fun retryPage(index: Int) {
+        pages[index] = MangaPage(index, refresh = true)
+        retry++
+    }
+
     DisposableEffect(series.id) {
         onDispose {
             val now = System.currentTimeMillis()
             val dur = now - sessionStartMs
-            if (dur >= 5_000L && !preferences.mangaIncognito) {
+            if (dur >= 5_000L && visitedPages.isNotEmpty() && !preferences.mangaIncognito) {
                 onRecordSession(
                     ReadingSessionEntity(
                         bookId = series.id,
@@ -131,9 +162,9 @@ fun DesktopMangaReader(
                         startedAt = sessionStartMs,
                         endedAt = now,
                         durationMs = dur,
-                        pagesRead = visitedPages.size.coerceAtLeast(1),
-                        startPage = 0,
-                        endPage = currentPage,
+                        pagesRead = visitedPages.size,
+                        startPage = visitedPages.first().second,
+                        endPage = lastVisited,
                         dayKey = localDayKey(now),
                     ),
                 )
@@ -141,28 +172,37 @@ fun DesktopMangaReader(
         }
     }
 
-    LaunchedEffect(currentPage, pages.size, activeChapter.id) {
-        if (pages.isNotEmpty()) {
-            visitedPages += currentPage
-            val finished = currentPage >= pages.lastIndex
-            onUpdateChapterProgress(activeChapter, if (finished) true else null, currentPage)
-        }
-    }
-
-    val spreads = remember(pages, mode) {
+    // Keep geometry and subcomposed page content on the same snapshot during asynchronous loads.
+    val layoutPages = pages.toList()
+    val spreads = remember(layoutPages, mode) {
         if (mode == MangaReaderMode.DOUBLE_PAGE) {
-            DesktopTilingMath.pairDoublePages(pages.map { it.width to it.height })
+            DesktopTilingMath.pairDoublePages(layoutPages.map { it.width to it.height })
         } else {
-            pages.indices.map { DoublePageSpread(listOf(it)) }
+            layoutPages.indices.map { DoublePageSpread(listOf(it)) }
         }
     }
     val currentSlot = remember(spreads, currentPage) {
         spreads.indexOfFirst { currentPage in it.pageIndices }.coerceAtLeast(0)
     }
+    val visiblePages = spreads.getOrNull(currentSlot)?.pageIndices.orEmpty()
+    val hasLongStrip = visiblePages.any { layoutPages[it].longStrip }
+    val rendered = visiblePages.isNotEmpty() && visiblePages.all { shown[it] == true }
+    LaunchedEffect(activeChapter.id, visiblePages, rendered) {
+        if (rendered && !preferences.mangaIncognito) {
+            visiblePages.forEach { visitedPages.add(activeChapter.id to it) }
+            val last = visiblePages.last()
+            onUpdateChapterProgress(activeChapter, if (last == pages.lastIndex) true else null, last)
+        }
+    }
     val chapterIdx = orderedChapters.indexOfFirst { it.id == activeChapter.id }
     val prevChapter = orderedChapters.getOrNull(chapterIdx - 1)
     val nextChapter = orderedChapters.getOrNull(chapterIdx + 1)
     val isRtl = mode == MangaReaderMode.PAGED_RTL || (mode == MangaReaderMode.DOUBLE_PAGE && preferences.mangaDoublePageRtl)
+    var scrollTarget by remember(activeChapter.id) { mutableStateOf<Int?>(null) }
+
+    fun goTo(index: Int) {
+        if (mode == MangaReaderMode.WEBTOON) scrollTarget = index else currentPage = index
+    }
 
     fun stepPage(delta: Int) {
         if (pages.isEmpty()) return
@@ -182,7 +222,7 @@ fun DesktopMangaReader(
             } else if (next > pages.lastIndex && nextChapter != null) {
                 activeChapter = nextChapter
             } else {
-                currentPage = next.coerceIn(0, pages.lastIndex)
+                goTo(next.coerceIn(0, pages.lastIndex))
             }
         }
     }
@@ -203,10 +243,12 @@ fun DesktopMangaReader(
                     ev.isCtrlPressed && (ev.key == Key.Equals || ev.key == Key.NumPadAdd) -> { zoom = (zoom + 0.15f).coerceAtMost(2.5f); true }
                     ev.isCtrlPressed && (ev.key == Key.Minus || ev.key == Key.NumPadSubtract) -> { zoom = (zoom - 0.15f).coerceAtLeast(0.5f); true }
                     ev.isCtrlPressed && ev.key == Key.Zero -> { zoom = 1f; true }
-                    ev.key == Key.DirectionRight || ev.key == Key.PageDown || ev.key == Key.Spacebar -> {
+                    ev.key == Key.PageDown || ev.key == Key.Spacebar -> { stepPage(1); true }
+                    ev.key == Key.PageUp -> { stepPage(-1); true }
+                    ev.key == Key.DirectionRight -> {
                         stepPage(if (isRtl) -1 else 1); true
                     }
-                    ev.key == Key.DirectionLeft || ev.key == Key.PageUp -> {
+                    ev.key == Key.DirectionLeft -> {
                         stepPage(if (isRtl) 1 else -1); true
                     }
                     else -> false
@@ -408,9 +450,9 @@ fun DesktopMangaReader(
                     val deltaY = ev.changes.firstOrNull()?.scrollDelta?.y ?: return@onPointerEvent
                     if (ev.keyboardModifiers.isCtrlPressed) {
                         zoom = (zoom - deltaY * 0.12f).coerceIn(0.5f, 2.5f)
-                    } else if (mode != MangaReaderMode.WEBTOON) {
-                        if (deltaY > 0.2f) stepPage(if (isRtl) -1 else 1)
-                        else if (deltaY < -0.2f) stepPage(if (isRtl) 1 else -1)
+                    } else if (mode != MangaReaderMode.WEBTOON && !hasLongStrip && zoom <= 1f) {
+                        if (deltaY > 0.2f) stepPage(1)
+                        else if (deltaY < -0.2f) stepPage(-1)
                     }
                 },
         ) {
@@ -420,40 +462,52 @@ fun DesktopMangaReader(
                         Text(t("Could not load chapter", "No se ha podido cargar el capítulo"), style = MaterialTheme.typography.titleLarge, color = Ink.Error)
                         Spacer(Modifier.height(6.dp))
                         Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        TextButton(onClick = { retry++ }) { Text(t("Retry", "Reintentar")) }
                     }
                 }
                 loading -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Ink.Accent)
                 mode == MangaReaderMode.WEBTOON -> {
-                    val flatSlices = remember(pages) {
-                        pages.flatMap { p -> p.slices.map { p to it } }
+                    val flatSlices = remember(layoutPages) {
+                        layoutPages.flatMap { p -> p.slices.map { p to it } }
                     }
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(listState.firstVisibleItemIndex, flatSlices) {
-                        flatSlices.getOrNull(listState.firstVisibleItemIndex)?.let { (page, _) ->
-                            currentPage = page.index
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = flatSlices.indexOfFirst { it.first.index == currentPage }.coerceAtLeast(0))
+                    LaunchedEffect(scrollTarget) {
+                        val target = scrollTarget ?: return@LaunchedEffect
+                        listState.scrollToItem(flatSlices.indexOfFirst { it.first.index == target }.coerceAtLeast(0))
+                        scrollTarget = null
+                    }
+                    LaunchedEffect(listState) {
+                        // Prepending slices for a tall previous page changes list indices during resume.
+                        snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key }.collect { key ->
+                            (key as? String)?.substringBefore(':')?.toIntOrNull()?.let { currentPage = it }
                         }
                     }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(horizontal = sidePadding.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        contentPadding = PaddingValues(bottom = 84.dp),
-                    ) {
-                        items(flatSlices, key = { (p, s) -> "${p.file.path}:${s.key}" }) { (page, slice) ->
-                            MangaSliceImage(
-                                file = page.file,
-                                slice = slice,
-                                modifier = Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
-                            )
-                        }
-                        if (nextChapter != null) {
-                            item {
-                                Spacer(Modifier.height(24.dp))
-                                Button(
-                                    onClick = { activeChapter = nextChapter },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                                ) {
-                                    Text("${t("Next", "Siguiente")}: ${nextChapter.name}")
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val width = (maxWidth - sidePadding.dp.coerceAtMost(maxWidth * 0.4f) * 2) * zoom
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.align(Alignment.Center).fillMaxHeight().horizontalScroll(rememberScrollState()).width(width),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            contentPadding = PaddingValues(bottom = 84.dp),
+                        ) {
+                            items(flatSlices, key = { (p, s) -> "${p.index}:${s.sliceIndex}" }) { (page, slice) ->
+                                MangaPageImage(
+                                    page = page,
+                                    slice = slice,
+                                    onRetry = { retryPage(page.index) },
+                                    onShown = { shown[page.index] = true },
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
+                                )
+                            }
+                            if (nextChapter != null) {
+                                item {
+                                    Spacer(Modifier.height(24.dp))
+                                    Button(
+                                        onClick = { activeChapter = nextChapter },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                                    ) {
+                                        Text("${t("Next", "Siguiente")}: ${nextChapter.name}")
+                                    }
                                 }
                             }
                         }
@@ -463,23 +517,39 @@ fun DesktopMangaReader(
                     val spread = spreads.getOrNull(currentSlot) ?: DoublePageSpread(listOf(currentPage))
                     val ordered = if (spread.pageIndices.size == 2 && isRtl) spread.pageIndices.asReversed() else spread.pageIndices
                     BoxWithConstraints(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 78.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         val availW = maxWidth
-                        val availH = (maxHeight - 52.dp).coerceAtLeast(240.dp)
+                        val availH = maxHeight.coerceAtLeast(1.dp)
+                        val perW = if (ordered.size == 2) (availW - 8.dp).coerceAtLeast(2.dp) / 2f else availW
+                        val vertical = rememberScrollState()
+                        LaunchedEffect(currentSlot) { vertical.scrollTo(0) }
                         Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).then(if (hasLongStrip) Modifier else Modifier.verticalScroll(vertical)),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             for (pIdx in ordered) {
-                                val page = pages.getOrNull(pIdx) ?: continue
-                                val aspect = (page.width.toFloat() / page.height.coerceAtLeast(1)).coerceIn(0.35f, 2.2f)
-                                val perW = if (ordered.size == 2) (availW - 8.dp) / 2f else availW
+                                val page = layoutPages.getOrNull(pIdx) ?: continue
+                                if (page.longStrip) {
+                                    key(pIdx) {
+                                        LazyColumn(Modifier.width(perW.coerceAtMost(960.dp) * zoom).height(availH)) {
+                                            items(page.slices) { slice ->
+                                                MangaPageImage(page, Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
+                                                    onRetry = { retryPage(pIdx) }, onShown = { shown[pIdx] = true }, slice = slice)
+                                            }
+                                        }
+                                    }
+                                    continue
+                                }
+                                val aspect = page.width.toFloat() / page.height.coerceAtLeast(1)
                                 val fitH = min(availH.value, perW.value / aspect) * zoom
                                 val fitW = fitH * aspect
-                                MangaFullPageImage(
-                                    file = page.file,
+                                MangaPageImage(
+                                    page = page,
+                                    onRetry = { retryPage(page.index) },
+                                    onShown = { shown[page.index] = true },
                                     modifier = Modifier.size(fitW.dp, fitH.dp),
                                 )
                             }
@@ -515,7 +585,7 @@ fun DesktopMangaReader(
                         Text("${currentPage + 1} / ${pages.size}", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
                         Slider(
                             value = if (pages.size <= 1) 0f else currentPage.toFloat() / (pages.size - 1),
-                            onValueChange = { f -> currentPage = (f * (pages.size - 1)).roundToInt() },
+                            onValueChange = { f -> goTo((f * (pages.size - 1)).roundToInt()) },
                             modifier = Modifier.weight(1f),
                             colors = SliderDefaults.colors(thumbColor = Ink.Accent, activeTrackColor = Ink.Accent),
                         )
@@ -547,41 +617,24 @@ fun DesktopMangaReader(
 }
 
 @Composable
-private fun MangaFullPageImage(file: File, modifier: Modifier = Modifier) {
-    var bmp by remember(file.path) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file.path) {
+private fun MangaPageImage(page: MangaPage, modifier: Modifier, onRetry: () -> Unit, onShown: () -> Unit, slice: ImageStripSlice? = null) {
+    var bmp by remember(page, slice) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(page, slice) { mutableStateOf(page.failed) }
+    LaunchedEffect(page, slice) {
+        val file = page.file ?: return@LaunchedEffect
         bmp = withContext(Dispatchers.IO) {
-            runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
+            runCatching { file.openImage().use { it.decodeRows(slice?.topPx ?: 0, slice?.sliceHeightPx ?: it.height) } }.getOrNull()
         }
+        if (bmp == null) failed = true else onShown()
     }
     val img = bmp
     if (img != null) {
-        Image(img, contentDescription = null, contentScale = ContentScale.Fit, modifier = modifier)
+        Image(img, contentDescription = null, contentScale = if (slice == null) ContentScale.Fit else ContentScale.FillBounds,
+            filterQuality = FilterQuality.Medium, modifier = modifier)
     } else {
         Box(modifier.background(Ink.Surface), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Muted, modifier = Modifier.size(22.dp))
+            if (failed) TextButton(onClick = onRetry) { Text(t("Page failed · Retry", "Error de página · Reintentar")) }
+            else CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Muted, modifier = Modifier.size(22.dp))
         }
-    }
-}
-
-@Composable
-private fun MangaSliceImage(file: File, slice: ImageStripSlice, modifier: Modifier = Modifier) {
-    var bmp by remember(file.path, slice.key) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file.path, slice.key) {
-        bmp = withContext(Dispatchers.IO) {
-            runCatching {
-                val full = ImageIO.read(file) ?: return@runCatching null
-                val y = slice.topPx.coerceIn(0, full.height - 1)
-                val h = slice.sliceHeightPx.coerceIn(1, full.height - y)
-                val sub = if (slice.sliceCount <= 1) full else full.getSubimage(0, y, full.width, h)
-                sub.toComposeImageBitmap()
-            }.getOrNull()
-        }
-    }
-    val img = bmp
-    if (img != null) {
-        Image(img, contentDescription = null, contentScale = ContentScale.FillWidth, modifier = modifier)
-    } else {
-        Box(modifier.background(Ink.Surface))
     }
 }

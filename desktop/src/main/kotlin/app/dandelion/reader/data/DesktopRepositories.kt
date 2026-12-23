@@ -8,13 +8,11 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.apache.pdfbox.Loader
-import org.apache.pdfbox.rendering.PDFRenderer
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
-import javax.imageio.ImageIO
 
 object DesktopPdfIntegrity {
     fun validate(file: File): Int {
@@ -43,6 +41,7 @@ class DesktopLibraryRepository(
     val connections: DesktopConnectionStore,
     val preferences: DesktopPreferences,
     private val scope: CoroutineScope,
+    private val covers: DesktopCovers = DesktopCovers(paths, db),
 ) {
     private val downloadMutexes = ConcurrentHashMap<String, Mutex>()
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
@@ -76,13 +75,11 @@ class DesktopLibraryRepository(
             val client = OpdsClient(http)
             val generation = System.currentTimeMillis()
             var count = 0
-            val synced = ArrayList<BookEntity>()
             val result = client.synchronizeIncremental(
                 generation = generation,
                 validator = validator,
                 onBatch = { batch ->
                     db.upsertBooks(batch)
-                    synced += batch
                     count += batch.size
                 },
             )
@@ -104,7 +101,9 @@ class DesktopLibraryRepository(
                 )
             }
             scope.launch(Dispatchers.IO) {
-                fetchMissingCovers(connection, synced.ifEmpty { db.getBooksForLibrary(connection.libraryKey) })
+                for (book in db.getBooksForLibrary(connection.libraryKey)) {
+                    if (book.available && book.coverUrl != null) covers.prefetch(book, connection)
+                }
             }
             Result.success(count)
         } catch (e: Throwable) {
@@ -112,25 +111,6 @@ class DesktopLibraryRepository(
             Result.failure(e)
         } finally {
             _syncing.value = false
-        }
-    }
-
-    private suspend fun fetchMissingCovers(connection: Connection, books: List<BookEntity>) {
-        val http = TrustedHttp(connection)
-        for (book in books) {
-            val url = book.coverUrl ?: continue
-            val existing = book.coverPath?.let(::File)
-            if (existing != null && existing.isFile && existing.length() > 0L) continue
-            runCatching {
-                val target = File(paths.coversDir, "book_${stableHash(book.id).take(16)}.jpg")
-                http.get(url).consume { resp ->
-                    val bytes = resp.body?.bytes() ?: return@consume
-                    if (bytes.isNotEmpty()) {
-                        target.writeBytes(bytes)
-                        db.setBookCover(book.id, target.absolutePath)
-                    }
-                }
-            }
         }
     }
 
@@ -191,17 +171,7 @@ class DesktopLibraryRepository(
                 val looksLikeFilePath = rawTitle.matches(Regex("^[A-Za-z]:[/\\\\].*")) || rawTitle.startsWith("/")
                 val t = if (rawTitle.isBlank() || looksLikeFilePath) sourceFile.nameWithoutExtension else rawTitle
                 val a = app.dandelion.reader.reader.DesktopPdfEngine.repairPdfMojibake(info?.author?.trim().orEmpty())
-                runCatching {
-                    if (doc.numberOfPages > 0) {
-                        val firstPage = doc.getPage(0)
-                        val box = firstPage.cropBox ?: firstPage.mediaBox
-                        val maxPt = maxOf(box.width, box.height).coerceAtLeast(1f)
-                        val thumbScale = minOf(1.2f, 480f / maxPt).coerceAtLeast(0.1f)
-                        val renderer = app.dandelion.reader.reader.DesktopPdfEngine.createFastRenderer(doc)
-                        val rendered = renderer.renderImage(0, thumbScale, org.apache.pdfbox.rendering.ImageType.RGB)
-                        ImageIO.write(rendered, "png", coverFile)
-                    }
-                }
+                runCatching { renderFirstPageCover(doc, coverFile) }.onFailure { coverFile.delete() }
                 t to a
             }
 
@@ -299,6 +269,7 @@ class DesktopLibraryRepository(
                             path = dest.absolutePath,
                         ),
                     )
+                    if (book.coverPath == null) scope.launch(Dispatchers.IO) { covers.book(book, connection) }
                 } catch (ce: CancellationException) {
                     part.delete()
                     db.deleteDownload(book.id)
@@ -465,12 +436,22 @@ class DesktopShelfmarkRepository(
     }
 }
 
+class DesktopChapterPages(val count: Int, private val load: suspend (Int, Boolean) -> File) {
+    init { if (count <= 0) throw IOException("Chapter has no pages.") }
+
+    suspend fun fileAt(index: Int, refresh: Boolean = false): File {
+        require(index in 0 until count)
+        return load(index, refresh)
+    }
+}
+
 class DesktopMangaRepository(
     val paths: DesktopPaths,
     val db: DesktopDatabase,
     val connections: DesktopSuwayomiStore,
     val preferences: DesktopPreferences,
     private val scope: CoroutineScope,
+    private val covers: DesktopCovers = DesktopCovers(paths, db),
 ) {
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -553,8 +534,18 @@ class DesktopMangaRepository(
             for (m in remoteManga) {
                 db.replaceSeriesCategories(mangaSeriesId(conn.id, m.remoteId), m.categoryIds)
             }
+            // Some Suwayomi versions lack the recent-updates query. Library sync can still succeed.
+            val libraryIds = remoteManga.mapTo(hashSetOf()) { it.remoteId }
+            val updates = runCatching { client.fetchRecentUpdates() }.getOrElse { ensureActive(); emptyList() }
+            db.upsertMangaChapters(updates.mapNotNull { update ->
+                val chapter = update.chapter
+                if (chapter.mangaRemoteId !in libraryIds) return@mapNotNull null
+                chapter.toDesktopChapter(conn.id, mangaSeriesId(conn.id, chapter.mangaRemoteId))
+            })
             preferences.update { it.copy(mangaLastSync = System.currentTimeMillis(), mangaSyncKey = conn.id) }
-            scope.launch(Dispatchers.IO) { fetchMissingMangaCovers(client, seriesEntities) }
+            scope.launch(Dispatchers.IO) {
+                for (entry in db.queryMangaLibrary(conn.id)) covers.prefetch(entry.series, client)
+            }
             Result.success(seriesEntities.size)
         } catch (e: Throwable) {
             _syncError.value = e.message ?: "Suwayomi sync failed."
@@ -564,54 +555,20 @@ class DesktopMangaRepository(
         }
     }
 
-    private suspend fun fetchMissingMangaCovers(client: SuwayomiClient, seriesList: List<MangaSeriesEntity>) {
-        for (s in seriesList) {
-            val url = s.thumbnailUrl ?: continue
-            val existing = s.coverPath?.let(::File)
-            if (existing != null && existing.isFile && existing.length() > 0L) continue
-            runCatching {
-                val target = File(paths.coversDir, "manga_${stableHash(s.id).take(16)}.jpg")
-                client.downloadMediaToFile(url, target)
-                if (target.isFile && target.length() > 0L) {
-                    db.setMangaCover(s.id, target.absolutePath)
-                }
-            }
-        }
-    }
+    private fun RemoteMangaChapter.toDesktopChapter(serverId: String, seriesId: String) = MangaChapterEntity(
+        id = mangaChapterId(serverId, remoteId), seriesId = seriesId, remoteId = remoteId, name = name,
+        chapterNumber = chapterNumber, scanlator = scanlator, uploadDate = uploadDate, fetchedAt = fetchedAt,
+        pageCount = pageCount, isRead = isRead, isBookmarked = isBookmarked, lastPageRead = lastPageRead,
+        lastReadAt = lastReadAt, serverDownloaded = isDownloaded, sourceOrder = sourceOrder,
+    )
 
     suspend fun syncSeriesChapters(series: MangaSeriesEntity, fetchOnline: Boolean = false): Result<List<MangaChapterEntity>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val conn = connections.connection.value ?: error("No Suwayomi server connected.")
-                val client = SuwayomiClient(conn)
+                val client = activeClient(series.serverId)
                 val remote = client.fetchChapters(series.remoteId, refreshOnline = fetchOnline)
-                val existing = db.queryMangaChapters(series.id).associateBy { it.id }
-                val entities = remote.map { ch ->
-                    val cid = mangaChapterId(conn.id, ch.remoteId)
-                    val prev = existing[cid]
-                    MangaChapterEntity(
-                        id = cid,
-                        seriesId = series.id,
-                        remoteId = ch.remoteId,
-                        name = ch.name,
-                        chapterNumber = ch.chapterNumber,
-                        scanlator = ch.scanlator,
-                        uploadDate = ch.uploadDate,
-                        fetchedAt = ch.fetchedAt,
-                        pageCount = ch.pageCount,
-                        isRead = ch.isRead,
-                        isBookmarked = ch.isBookmarked,
-                        lastPageRead = ch.lastPageRead,
-                        lastReadAt = ch.lastReadAt,
-                        localState = prev?.localState ?: MangaChapterEntity.NONE,
-                        localPath = prev?.localPath,
-                        localBytes = prev?.localBytes ?: 0L,
-                        serverDownloaded = ch.isDownloaded,
-                        sourceOrder = ch.sourceOrder,
-                    )
-                }
-                db.upsertMangaChapters(entities)
-                entities
+                db.upsertMangaChapters(remote.map { it.toDesktopChapter(series.serverId, series.id) })
+                db.queryMangaChapters(series.id)
             }
         }
 
@@ -627,7 +584,7 @@ class DesktopMangaRepository(
             try {
                 db.updateMangaChapterLocalDownload(chapter.id, MangaChapterEntity.RUNNING, dir.absolutePath, 0L)
                 val client = SuwayomiClient(conn)
-                val pageUrls = client.fetchChapterPages(chapter.remoteId)
+                val pageUrls = pageUrls(client, chapter)
                 if (pageUrls.isEmpty()) throw IOException("Chapter has no pages.")
                 var totalBytes = 0L
                 pageUrls.forEachIndexed { idx, pageUrl ->
@@ -653,33 +610,42 @@ class DesktopMangaRepository(
         activeChapterDownloads[chapter.id] = job
     }
 
-    suspend fun loadChapterPageFiles(chapter: MangaChapterEntity): Result<List<File>> = withContext(Dispatchers.IO) {
+    private suspend fun pageUrls(client: SuwayomiClient, chapter: MangaChapterEntity): List<String> {
+        val series = db.getMangaSeries(chapter.seriesId)
+        require(series == null || series.serverId == client.connection.id) { "The active Suwayomi server changed." }
+        // Server downloads already have an index. Avoid refreshing the source just to read them.
+        if (series != null && chapter.serverDownloaded && chapter.sourceOrder > 0 && chapter.pageCount > 0) {
+            return List(chapter.pageCount) { index ->
+                "/api/v1/manga/${series.remoteId}/chapter/${chapter.sourceOrder}/page/$index?updateProgress=false"
+            }
+        }
+        // Prefetch and downloads must never advance the user's progress, even outside incognito.
+        return client.fetchChapterPages(chapter.remoteId).map { url ->
+            client.checkedUrl(url).newBuilder().setQueryParameter("updateProgress", "false").build().toString()
+        }
+    }
+
+    suspend fun loadChapterPages(chapter: MangaChapterEntity): Result<DesktopChapterPages> = withContext(Dispatchers.IO) {
         runCatching {
             val localDir = chapter.localPath?.let(::File)
             if (chapter.isDownloaded && localDir != null && localDir.isDirectory) {
                 val files = localDir.listFiles()
-                    ?.filter { it.isFile && it.length() > 0L }
+                    ?.filter { it.isFile && it.length() > 0L && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp", "img") }
                     ?.sortedBy { it.name }
                     .orEmpty()
-                if (files.isNotEmpty()) return@runCatching files
+                if (files.isNotEmpty()) return@runCatching DesktopChapterPages(files.size) { index, _ -> files[index] }
             }
             val conn = connections.connection.value ?: error("Connect Suwayomi to read undownloaded chapters.")
             val client = SuwayomiClient(conn)
             val cacheDir = File(paths.mangaTempCacheDir, stableHash(chapter.id).take(16)).apply { mkdirs() }
-            val urls = client.fetchChapterPages(chapter.remoteId)
-            urls.mapIndexed { idx, url ->
-                val existing = cacheDir.listFiles()?.firstOrNull { it.nameWithoutExtension == "%04d".format(idx + 1) }
-                if (existing != null && existing.length() > 0L) {
-                    existing
-                } else {
-                    val tmp = File(cacheDir, "%04d.img".format(idx + 1))
-                    client.downloadMediaToFile(url, tmp)
-                    val finalFile = File(cacheDir, "%04d.%s".format(idx + 1, guessImageExt(tmp)))
-                    if (finalFile != tmp) {
-                        if (finalFile.exists()) finalFile.delete()
-                        tmp.renameTo(finalFile)
+            val urls = pageUrls(client, chapter)
+            DesktopChapterPages(urls.size) { idx, refresh ->
+                withContext(Dispatchers.IO) {
+                    val file = File(cacheDir, "%04d.img".format(idx + 1))
+                    if (refresh || !file.isFile || runCatching { file.openImage().close() }.isFailure) {
+                        client.downloadMediaToFile(urls[idx], file)
                     }
-                    finalFile
+                    file
                 }
             }
         }
@@ -695,6 +661,7 @@ class DesktopMangaRepository(
         val now = System.currentTimeMillis()
         db.updateMangaChapterProgress(chapter.id, isRead, lastPageRead, isBookmarked, now)
         val conn = connections.connection.value ?: return@withContext
+        if (chapter.id != mangaChapterId(conn.id, chapter.remoteId)) return@withContext
         val ok = runCatching {
             SuwayomiClient(conn).updateChapter(
                 chapterId = chapter.remoteId,
@@ -759,15 +726,66 @@ class DesktopMangaRepository(
 
     suspend fun createCategory(name: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            (clientOrNull() ?: error("Connect Suwayomi first.")).createCategory(name)
-            syncLibrary()
-            Unit
+            val client = clientOrNull() ?: error("Connect Suwayomi first.")
+            val serverId = client.connection.id
+            val existing = db.queryMangaCategories(serverId)
+            require(existing.none { it.name.equals(name.trim(), ignoreCase = true) }) { "Shelf already exists." }
+            val created = client.createCategory(name)
+            db.replaceMangaCategories(serverId, existing + MangaCategoryEntity(serverId, created.id, created.name, created.order, created.isDefault))
         }
     }
 
     suspend fun fetchServerDownloadStatus(): Result<SuwayomiServerDownloadStatus> = withContext(Dispatchers.IO) {
         runCatching { (clientOrNull() ?: error("Connect Suwayomi first.")).fetchDownloadStatus() }
     }
+
+    private fun activeClient(serverId: String) = requireNotNull(clientOrNull()?.takeIf { it.connection.id == serverId }) {
+        "The active Suwayomi server changed."
+    }
+
+    suspend fun removeLocalDownloads(serverId: String) = withContext(Dispatchers.IO) {
+        activeClient(serverId)
+        val root = paths.mangaDownloadDir.canonicalFile
+        val pageName = Regex("""\d{4,}\.(jpg|png|webp|gif|img)""")
+        for (chapter in db.localMangaDownloads(serverId)) {
+            val dir = File(requireNotNull(chapter.localPath)).canonicalFile
+            require(dir.parentFile?.parentFile == root) { "Chapter is outside the downloads folder." }
+            if (dir.exists()) {
+                // Documents is user-accessible. Leave unrelated files and subfolders alone.
+                val files = dir.listFiles() ?: throw IOException("Could not list chapter pages.")
+                for (file in files) {
+                    if (file.isFile && pageName.matches(file.name)) java.nio.file.Files.delete(file.toPath())
+                }
+                dir.delete() // succeeds only if empty
+            }
+            db.updateMangaChapterLocalDownload(chapter.id, MangaChapterEntity.NONE, null, 0L)
+        }
+    }
+
+    suspend fun removeServerDownloads(serverId: String) = withContext(Dispatchers.IO) {
+        val client = activeClient(serverId)
+        client.fetchAllServerDownloadedChapterIds().chunked(200).forEach { client.deleteServerDownloads(it) }
+        db.clearServerDownloads(serverId)
+    }
+
+    suspend fun dequeueChapter(serverId: String, chapterId: Int): SuwayomiServerDownloadStatus {
+        val client = activeClient(serverId)
+        client.dequeueServerDownloads(listOf(chapterId))
+        return client.fetchDownloadStatus()
+    }
+
+    suspend fun controlQueue(serverId: String, running: Boolean?): SuwayomiServerDownloadStatus {
+        val client = activeClient(serverId)
+        when (running) {
+            true -> client.startServerDownloader()
+            false -> client.stopServerDownloader()
+            null -> client.clearServerDownloader()
+        }
+        return client.fetchDownloadStatus()
+    }
+
+    suspend fun triggerLibraryUpdate(serverId: String, categoryId: Int?) =
+        activeClient(serverId).triggerLibraryUpdate(categoryId?.let(::listOf))
 
     suspend fun toggleSeriesInLibrary(remoteId: Int, inLibrary: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {

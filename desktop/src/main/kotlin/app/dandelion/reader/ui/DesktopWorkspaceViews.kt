@@ -228,12 +228,23 @@ fun DesktopSettingsView(
     onOpenLeftColumnCustomizer: () -> Unit,
     onOpenServers: () -> Unit,
     onImportPdf: () -> Unit,
+    onOpenHistory: () -> Unit = {},
+    onOpenShelfmark: () -> Unit = onOpenServers,
+    categories: List<MangaCategoryEntity> = emptyList(),
+    mangaLibrary: List<MangaSeriesWithCategories> = emptyList(),
+    selectedShelf: Int? = null,
+    mangaRepo: DesktopMangaRepository? = null,
+    removableBooks: List<LibraryBook> = emptyList(),
+    onRemoveBooks: suspend (List<LibraryBook>) -> Unit = {},
 ) {
+    val manga = preferences.appMode == AppMode.MANGA
+    val folder = if (manga) paths.mangaDownloadDir else paths.booksDownloadDir
+    val scroll = key(manga) { rememberScrollState() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Ink.Background)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scroll),
     ) {
         Column(
             modifier = Modifier
@@ -241,54 +252,35 @@ fun DesktopSettingsView(
                 .fillMaxWidth()
                 .padding(horizontal = 36.dp, vertical = 28.dp),
         ) {
-            Text(t("Settings", "Ajustes"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-
-            // 1. Reading (same section order & labels as Android SettingsSheet)
-            DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
-            Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
-
-            Spacer(Modifier.height(18.dp))
-            Text(t("Page appearance", "Apariencia de la página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
+            Text(if (manga) t("Manga settings", "Ajustes de manga") else t("Book settings", "Ajustes de libros"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+            if (manga) {
+                key(activeSuwayomi?.id) {
+                    MangaSettings(preferences, onUpdatePreferences, activeSuwayomi, categories, mangaLibrary, selectedShelf, mangaRepo, onOpenServers)
+                }
+            } else {
+                DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
+                Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
+                Spacer(Modifier.height(18.dp))
+                Text(t("Page appearance", "Apariencia de la página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
+                BookReadingSettings(preferences, onUpdatePreferences)
+            }
 
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text("${((if (manga) preferences.mangaDimming else preferences.pdfDimming) * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
-                value = preferences.pdfDimming,
-                onValueChange = { v -> onUpdatePreferences { it.copy(pdfDimming = v) } },
-                valueRange = 0f..0.75f,
+                value = if (manga) preferences.mangaDimming else preferences.pdfDimming,
+                onValueChange = { v -> onUpdatePreferences { if (manga) it.copy(mangaDimming = v) else it.copy(pdfDimming = v) } },
+                valueRange = 0f..0.7f,
             )
 
             Spacer(Modifier.height(4.dp))
-            DesktopSettingsSwitchRow(
-                t("Crop white margins", "Recortar márgenes blancos"),
-                t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"),
-                preferences.cropMargins,
-            ) { v ->
-                onUpdatePreferences { it.copy(cropMargins = v) }
-            }
-            DesktopSettingsSwitchRow(
-                t("Double-page on wide windows", "Doble página en ventanas anchas"),
-                t("Auto-pair pages side-by-side on wide screens", "Empareja páginas lado a lado automáticamente en pantallas anchas"),
-                preferences.pdfDoublePageAutoWide,
-            ) { v ->
-                onUpdatePreferences { it.copy(pdfDoublePageAutoWide = v) }
-            }
-            if (preferences.mode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageAutoWide) {
-                DesktopSettingsSwitchRow(
-                    t("Right-to-left spreads", "Páginas dobles de derecha a izquierda"),
-                    t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"),
-                    preferences.pdfDoublePageRtl,
-                ) { v ->
-                    onUpdatePreferences { it.copy(pdfDoublePageRtl = v) }
-                }
-            }
             DesktopSettingsSwitchRow(
                 t("Keep screen awake", "Mantener la pantalla encendida"),
                 t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
@@ -297,15 +289,41 @@ fun DesktopSettingsView(
                 onUpdatePreferences { it.copy(keepAwake = v) }
             }
 
+            DesktopActionRow(t("Reading statistics & history", "Estadísticas e historial de lectura"), Symbols.History, onClick = onOpenHistory)
+            if (!manga) {
+                DesktopSectionLabel(t("Library", "Biblioteca"))
+                DesktopActionRow(t("Manage Calibre servers", "Gestionar servidores Calibre"), Symbols.Server, activeCalibre?.displayName, onClick = onOpenServers)
+                DesktopActionRow(t("Open local PDF", "Abrir PDF local"), Symbols.File, onClick = onImportPdf)
+                DesktopActionRow(t("Configure Shelfmark", "Configurar Shelfmark"), Symbols.Browse, shelfmarkConnection?.displayName, onClick = onOpenShelfmark)
+                DesktopSettingsSwitchRow(t("PDFs only", "Solo PDF"), t("Hide books without a PDF", "Oculta libros sin PDF"), preferences.bookHideNonPdf) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
+            }
             HorizontalDivider(Modifier.padding(top = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
             // 2. Downloads (Documents\DandelionReader)
             DesktopSectionLabel(t("Downloads", "Descargas"))
-            Text(paths.downloadsRootDir.absolutePath, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-            Text(t("Downloaded books and manga chapters are stored here.", "Los libros y capítulos de manga descargados se guardan aquí."), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(folder.absolutePath, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
             DesktopActionRow(t("Open downloads folder", "Abrir carpeta de descargas"), Symbols.Export) {
-                WindowsPlatform.openInFileManager(paths.downloadsRootDir)
+                WindowsPlatform.openInFileManager(folder)
+            }
+            if (!manga && removableBooks.isNotEmpty()) {
+                ConfirmDownloadRemoval(t("Remove downloaded PDFs", "Eliminar PDF descargados"),
+                    t("Keep imported PDFs and reading progress.", "Se conservarán los PDF importados y el progreso de lectura.")) { onRemoveBooks(removableBooks) }
+            }
+            if (manga && activeSuwayomi != null && mangaRepo != null) {
+                key(activeSuwayomi.id) {
+                    val host = activeSuwayomi.displayName
+                    ConfirmDownloadRemoval(
+                        t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
+                        t("Remove chapters from $host on this computer? Server copies will be kept.",
+                            "¿Eliminar de este ordenador los capítulos de $host? Se conservarán las copias del servidor."),
+                    ) { mangaRepo.removeLocalDownloads(activeSuwayomi.id) }
+                    ConfirmDownloadRemoval(
+                        t("Remove downloads on Suwayomi", "Eliminar descargas de Suwayomi"),
+                        t("Delete every downloaded chapter on $host for all users? This cannot be undone. Local copies will be kept.",
+                            "¿Eliminar todos los capítulos descargados en $host para todos los usuarios? No se puede deshacer. Se conservarán las copias locales."),
+                    ) { mangaRepo.removeServerDownloads(activeSuwayomi.id) }
+                }
             }
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
@@ -319,33 +337,6 @@ fun DesktopSettingsView(
                 "${SharedLabels.desktopSidebarWidth(preferences.sidebarWidthPreset.name, lang)} (${preferences.sidebarWidthPreset.widthDp}dp)"
             }
             DesktopActionRow(t("Customize left column", "Personalizar columna izquierda"), Symbols.Edit, sidebarSummary, onClick = onOpenLeftColumnCustomizer)
-
-            HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-            // 4. Library & Servers
-            DesktopSectionLabel(t("Library", "Biblioteca"))
-            if (activeCalibre != null) {
-                Text(activeCalibre.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                Text(activeCalibre.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            } else {
-                Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            if (shelfmarkConnection != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(t("Browse (Shelfmark): ${shelfmarkConnection.displayName}", "Explorar (Shelfmark): ${shelfmarkConnection.displayName}"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            if (activeSuwayomi != null) {
-                Spacer(Modifier.height(6.dp))
-                Text("Manga (Suwayomi): ${activeSuwayomi.displayName}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Spacer(Modifier.height(6.dp))
-            DesktopActionRow(t("Manage servers", "Gestionar servidores"), Symbols.Server, onClick = onOpenServers)
-            DesktopActionRow(
-                t("Open local PDF", "Abrir PDF local"),
-                Symbols.File,
-                t("Import one or more PDFs from this computer", "Importa uno o más PDF desde este ordenador"),
-                onClick = onImportPdf,
-            )
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
@@ -370,16 +361,6 @@ fun DesktopSettingsView(
                 t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con la página, el reloj y la batería al leer"),
                 preferences.readerMiniHud,
             ) { v -> onUpdatePreferences { it.copy(readerMiniHud = v) } }
-            DesktopSettingsSwitchRow(
-                t("New chapter notifications", "Notificaciones de nuevos capítulos"),
-                t("Check Suwayomi periodically for unread updates", "Comprueba Suwayomi periódicamente en busca de novedades sin leer"),
-                preferences.mangaNotifyNewChapters,
-            ) { v -> onUpdatePreferences { it.copy(mangaNotifyNewChapters = v) } }
-            DesktopSettingsSwitchRow(
-                t("Show \"All\" shelf", "Mostrar estantería «Todos»"),
-                t("Show a combined shelf across all Manga categories", "Muestra una estantería combinada con todas las categorías de manga"),
-                preferences.mangaShowAllShelf,
-            ) { v -> onUpdatePreferences { it.copy(mangaShowAllShelf = v) } }
             DesktopCheckForUpdatesRow(
                 state = updateState,
                 currentVersion = BuildConfig.VERSION_NAME,
@@ -698,7 +679,7 @@ private fun DesktopAppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Un
 }
 
 @Composable
-private fun DesktopSettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun DesktopSettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -716,6 +697,7 @@ private fun DesktopSettingsSwitchRow(title: String, subtitle: String, checked: B
 
 @Composable
 fun DesktopServersView(
+    initialTab: String,
     calibreServers: List<Connection>,
     activeCalibre: Connection?,
     shelfmarkConnection: ShelfmarkConnection?,
@@ -731,7 +713,7 @@ fun DesktopServersView(
     onRemoveSuwayomi: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf("Calibre-Web") }
+    var tab by remember { mutableStateOf(initialTab) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }

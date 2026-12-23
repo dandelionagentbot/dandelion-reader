@@ -35,7 +35,6 @@ enum class SidebarItemId(
     ACTION_SYNC("Refresh", SidebarSection.ACTIONS),
     ACTION_IMPORT_PDF("Open local PDF", SidebarSection.ACTIONS, booksOnly = true),
     ACTION_FILTERS("Filter", SidebarSection.ACTIONS),
-    ACTION_MANAGE_SHELVES("Shelves", SidebarSection.ACTIONS, mangaOnly = true),
     ACTION_INCOGNITO("Incognito", SidebarSection.ACTIONS, mangaOnly = true),
     ACTION_OPEN_DOWNLOADS("Downloads folder", SidebarSection.ACTIONS),
 
@@ -91,7 +90,8 @@ data class DesktopAppPreferences(
     val keepAwake: Boolean = true,
     val cropMargins: Boolean = true,
     val pdfDimming: Float = 0f,
-    val pdfDoublePageAutoWide: Boolean = true,
+    val pdfTapZones: Boolean = true,
+    val pdfDoublePageAutoWide: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
     val syncKey: String = "",
     val lastSync: Long = 0L,
@@ -185,7 +185,8 @@ class DesktopPreferences(private val file: File) {
                 keepAwake = j.optBoolean("keepAwake", true),
                 cropMargins = j.optBoolean("cropMargins", true),
                 pdfDimming = j.optDouble("pdfDimming", 0.0).toFloat().coerceIn(0f, 0.7f),
-                pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", true),
+                pdfTapZones = j.optBoolean("pdfTapZones", true),
+                pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", false),
                 pdfDoublePageRtl = j.optBoolean("pdfDoublePageRtl", false),
                 syncKey = j.optString("syncKey", ""),
                 lastSync = j.optLong("lastSync", 0L),
@@ -253,6 +254,7 @@ class DesktopPreferences(private val file: File) {
             .put("cropMargins", p.cropMargins)
             .put("pdfDimming", p.pdfDimming.toDouble())
             .put("pdfDoublePageAutoWide", p.pdfDoublePageAutoWide)
+            .put("pdfTapZones", p.pdfTapZones)
             .put("pdfDoublePageRtl", p.pdfDoublePageRtl)
             .put("syncKey", p.syncKey)
             .put("lastSync", p.lastSync)

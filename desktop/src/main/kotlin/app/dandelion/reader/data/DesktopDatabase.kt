@@ -906,6 +906,32 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     fun observeMangaChapters(seriesId: String): Flow<List<MangaChapterEntity>> = mangaSignal
         .mapLatest { withContext(Dispatchers.IO) { queryMangaChapters(seriesId) } }
 
+    fun localMangaDownloads(serverId: String): List<MangaChapterEntity> = dbRead {
+        conn.prepareStatement("""
+            SELECT c.* FROM manga_chapters c JOIN manga_series s ON s.id = c.seriesId
+            WHERE s.serverId = ? AND c.localState = ? AND c.localPath IS NOT NULL
+        """.trimIndent()).use { ps ->
+            ps.setString(1, serverId)
+            ps.setString(2, MangaChapterEntity.READY)
+            ps.executeQuery().use { rs -> buildList { while (rs.next()) add(readMangaChapter(rs)) } }
+        }
+    }
+
+    fun clearServerDownloads(serverId: String) = dbWrite(mangaSignal) {
+        conn.prepareStatement("UPDATE manga_chapters SET serverDownloaded=0 WHERE seriesId IN (SELECT id FROM manga_series WHERE serverId=?)").use { ps ->
+            ps.setString(1, serverId)
+            ps.executeUpdate()
+        }
+        conn.prepareStatement("""
+            UPDATE manga_series SET downloadedCount=(SELECT COUNT(*) FROM manga_chapters c
+                WHERE c.seriesId=manga_series.id AND c.localState=?) WHERE serverId=?
+        """.trimIndent()).use { ps ->
+            ps.setString(1, MangaChapterEntity.READY)
+            ps.setString(2, serverId)
+            ps.executeUpdate()
+        }
+    }
+
     fun queryMangaChapters(seriesId: String): List<MangaChapterEntity> = dbRead {
         conn.prepareStatement("SELECT * FROM manga_chapters WHERE seriesId = ?").use { ps ->
             ps.setString(1, seriesId)
