@@ -1,8 +1,8 @@
 # Dandelion Reader
 
-A quiet, native **Android & Windows Desktop** reader for **Books (Calibre-Web OPDS, local PDFs & Shelfmark)** and **Manga / Manhwa / Manhua (Suwayomi-Server)**—built with Kotlin, Jetpack Compose / Compose Multiplatform, SQLite/Room, and native PDF rendering.
+A quiet, native **Android, Windows & Linux** reader for **Books (Calibre-Web OPDS, local PDFs & Shelfmark)** and **Manga / Manhwa / Manhua (Suwayomi-Server)**—built with Kotlin, Jetpack Compose / Compose Multiplatform, SQLite/Room, and native PDF rendering.
 
-Installable releases for **Android (signed APK)** and **Windows (x64 portable desktop bundle)** are available in [GitHub Releases](https://github.com/dandelionagentbot/dandelion-reader/releases).
+Installable releases for **Windows (`.exe` installer)**, **Linux (`.AppImage` & `.deb`)**, and **Android (signed `.apk`)** are available in [GitHub Releases](https://github.com/dandelionagentbot/dandelion-reader/releases).
 
 ## Highlights
 
@@ -40,17 +40,20 @@ Release builds use R8 minification and resource shrinking; provide signing crede
 
 Use the same signing key for updates to retain local data.
 
-### Windows Desktop (and native Linux)
-The `:desktop` module shares the networking stack and vector symbols with Android, moves all navigation and action controls into a **configurable left column** (width presets, icon rail, show/hide & reorder buttons), encrypts credentials with **Windows DPAPI**, and saves all Book & Manga downloads under **`Documents\DandelionReader`**.
+### Windows & Linux Desktop
+The `:desktop` module shares the networking stack and vector symbols with Android, moves all navigation and action controls into a **configurable left column** (width presets, icon rail, show/hide & reorder buttons), encrypts credentials with **Windows DPAPI** (AES-256-GCM on Linux/macOS), and saves all Book & Manga downloads under **`Documents\DandelionReader`** (`~/Documents/DandelionReader` on Linux).
 
-- **Prebuilt Windows Release:** Download `DandelionReader-Windows-x64.zip` from Releases, extract it, and double-click `Dandelion Reader.vbs` (or run `Create-Desktop-Shortcut.vbs` to create Desktop & Start Menu shortcuts). No separate Java installation is needed.
+- **Windows Installer:** Download `DandelionReader-Setup-Windows-x64.exe` from Releases and double-click to install into `%LOCALAPPDATA%\Programs\DandelionReader` with Start Menu & Desktop shortcuts and Windows Apps & Features uninstall support. No Java installation required.
+- **Linux Universal Executable:** Download `DandelionReader-Linux-x64.AppImage`, make it executable (`chmod +x DandelionReader-Linux-x64.AppImage`), and run it on any distro.
+- **Linux Debian / Ubuntu Installer:** Download `DandelionReader-Linux-x64.deb` and install with `sudo apt install ./DandelionReader-Linux-x64.deb`.
 - **Run from source (Windows / Linux / macOS, JDK 21):**
   ```sh
   ./gradlew :desktop:run
   ```
-- **Build a native Windows MSI installer (on Windows):**
+- **Build native packages from source:**
   ```sh
-  ./gradlew :desktop:packageMsi
+  ./gradlew :desktop:packageDeb   # Debian/Ubuntu .deb on Linux
+  ./gradlew :desktop:packageMsi   # Windows .msi on Windows
   ```
 
 ## Connect
