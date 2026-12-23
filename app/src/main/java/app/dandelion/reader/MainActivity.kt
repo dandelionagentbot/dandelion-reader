@@ -176,6 +176,7 @@ fun DandelionApp(
                     vm.onResume()
                     shelfmarkVm.onResume()
                     mangaVm.onResume()
+                    (context.applicationContext as? DandelionApplication)?.appUpdater?.onHostResumed()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     shelfmarkVm.onPause()

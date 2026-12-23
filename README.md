@@ -23,7 +23,7 @@ Installable releases for **Windows (`.exe` installer)**, **Linux (`.AppImage` & 
   - Swipe-to-mark-read chapters (with toggleable haptic tick), bulk selection, device & server download queues, and **Incognito mode**.
 - **Global Comfort, Themes & Reading Stats**
   - **6 App Themes**: *Green*, *Purple*, *OLED Black*, *Dark*, *Ocean Dark*, and *Light*.
-  - Global toggles for **hardware volume-key page turning**, **subtle always-on mini-HUD** (page, clock, battery), and **chapter-swipe haptics**.
+  - Global toggles for **hardware volume-key page turning**, **subtle always-on mini-HUD** (page, clock, battery), **chapter-swipe haptics**, and **in-app GitHub Releases updater** with SHA-256 verification and automatic restart.
   - Unified **Reading Statistics & History** across Books and Manga (total time, 7-day chart, streaks, recent sessions), smooth animated screen transitions, and Android 14+ **Predictive Back** support.
 
 ## Build and install

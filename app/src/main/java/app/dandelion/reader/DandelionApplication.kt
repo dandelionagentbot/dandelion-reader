@@ -65,6 +65,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
         MangaRepository(this, database.manga(), database.library(), suwayomiConnections, preferences, applicationScope)
     }
     val pdfPrewarmer by lazy { PdfPrewarmer(this) }
+    val appUpdater by lazy { AndroidAppUpdater(this, applicationScope) }
     val initialized = CompletableDeferred<Unit>()
     private val memoryTrimListeners = CopyOnWriteArrayList<(Int) -> Unit>()
 

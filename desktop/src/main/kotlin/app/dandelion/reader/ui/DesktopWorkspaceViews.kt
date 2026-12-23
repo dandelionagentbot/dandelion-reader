@@ -1,5 +1,12 @@
 package app.dandelion.reader.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -9,7 +16,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -207,6 +223,9 @@ fun DesktopSettingsView(
     activeCalibre: Connection?,
     shelfmarkConnection: ShelfmarkConnection?,
     activeSuwayomi: SuwayomiConnection?,
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onOpenLeftColumnCustomizer: () -> Unit,
     onOpenServers: () -> Unit,
@@ -331,14 +350,234 @@ fun DesktopSettingsView(
                 "Show a combined shelf across all Manga categories",
                 preferences.mangaShowAllShelf,
             ) { v -> onUpdatePreferences { it.copy(mangaShowAllShelf = v) } }
+            DesktopCheckForUpdatesRow(
+                state = updateState,
+                currentVersion = BuildConfig.VERSION_NAME,
+                onCheck = onCheckForUpdates,
+                onInstall = onInstallUpdate,
+            )
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
             // 6. About
             DesktopSectionLabel("About")
+            val platformLabel = when {
+                DesktopPaths.isWindows -> "Windows Desktop"
+                DesktopPaths.isMac -> "macOS Desktop"
+                else -> "Linux Desktop"
+            }
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-            Text("Version ${BuildConfig.VERSION_NAME} · Windows Desktop", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text("Version ${BuildConfig.VERSION_NAME} · $platformLabel", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@Composable
+fun DesktopCheckForUpdatesRow(
+    state: AppUpdateState,
+    currentVersion: String,
+    onCheck: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    val subtitle = when (state) {
+        AppUpdateState.Idle -> "Version $currentVersion · Click to check"
+        AppUpdateState.Checking -> "Checking GitHub releases…"
+        is AppUpdateState.UpToDate -> "Up to date (v${state.currentVersion})"
+        is AppUpdateState.UpdateAvailable -> "v${state.release.version} available · Click cloud to update"
+        is AppUpdateState.Downloading -> "Downloading v${state.release.version}… ${(state.progress * 100f).roundToInt()}%"
+        is AppUpdateState.Installing -> state.status
+        is AppUpdateState.NeedsPermission -> state.message
+        is AppUpdateState.Error -> state.message
+    }
+    val subtitleColor = when (state) {
+        is AppUpdateState.UpdateAvailable,
+        is AppUpdateState.Downloading,
+        is AppUpdateState.Installing,
+        -> Ink.Accent
+        is AppUpdateState.NeedsPermission -> Ink.Warm
+        is AppUpdateState.Error -> Ink.Error
+        else -> Ink.Muted
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .then(
+                    if (!state.isBusy) {
+                        Modifier
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(onClick = onCheck)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(vertical = 4.dp)
+                .padding(end = 12.dp),
+        ) {
+            Text("Check for updates", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subtitleColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        DesktopUpdateCloudButton(
+            state = state,
+            onClick = onInstall,
+        )
+    }
+}
+
+@Composable
+fun DesktopUpdateCloudButton(
+    state: AppUpdateState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = Ink.Accent
+    val line = Ink.Line
+    val raised = Ink.Raised
+    val muted = Ink.Muted
+
+    val ringProgress = state.ringProgress
+    val animatedRing by animateFloatAsState(
+        targetValue = ringProgress ?: 0f,
+        animationSpec = tween(durationMillis = 180, easing = LinearEasing),
+        label = "desktopUpdateRingProgress",
+    )
+
+    val checkingRotation = if (state is AppUpdateState.Checking) {
+        val infinite = rememberInfiniteTransition(label = "desktopUpdateCheckSpin")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "desktopUpdateCheckAngle",
+        ).value
+    } else 0f
+
+    val canClick = state.canStartUpdate
+    val iconTint = when {
+        ringProgress != null || canClick -> accent
+        state is AppUpdateState.Checking -> muted.copy(alpha = 0.72f)
+        else -> muted.copy(alpha = 0.42f)
+    }
+    val description = when {
+        canClick -> "Download and install update"
+        ringProgress != null -> "Updating application"
+        state is AppUpdateState.Checking -> "Checking for updates"
+        else -> "No update available"
+    }
+
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .then(
+                if (canClick) {
+                    Modifier
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 2.6.dp.toPx()
+            val inset = strokePx / 2f + 1.dp.toPx()
+            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+            val topLeft = Offset(inset, inset)
+
+            when {
+                ringProgress != null -> {
+                    drawCircle(color = accent.copy(alpha = 0.10f), radius = size.minDimension / 2f - 1.dp.toPx())
+                    drawArc(
+                        color = line.copy(alpha = 0.75f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                    drawArc(
+                        color = accent,
+                        startAngle = -90f,
+                        sweepAngle = (animatedRing.coerceIn(0f, 1f) * 360f).coerceAtLeast(6f),
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+                state is AppUpdateState.Checking -> {
+                    drawCircle(color = raised.copy(alpha = 0.75f), radius = size.minDimension / 2f - 1.dp.toPx())
+                    drawArc(
+                        color = line.copy(alpha = 0.55f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    drawArc(
+                        color = accent.copy(alpha = 0.75f),
+                        startAngle = checkingRotation - 90f,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+                canClick -> {
+                    drawCircle(color = accent.copy(alpha = 0.14f), radius = size.minDimension / 2f - 1.dp.toPx())
+                    drawArc(
+                        color = accent.copy(alpha = 0.45f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                }
+                else -> {
+                    drawCircle(color = raised.copy(alpha = 0.65f), radius = size.minDimension / 2f - 1.dp.toPx())
+                    drawArc(
+                        color = line.copy(alpha = 0.55f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+            }
+        }
+        Icon(
+            imageVector = Symbols.CloudUpdate,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = iconTint,
+        )
     }
 }
 
