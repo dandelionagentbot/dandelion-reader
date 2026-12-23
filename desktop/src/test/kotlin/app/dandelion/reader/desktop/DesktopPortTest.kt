@@ -1,5 +1,9 @@
 package app.dandelion.reader.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.ShelfmarkConnection
@@ -176,6 +180,117 @@ class DesktopPortTest {
         assertEquals(3, DesktopTilingMath.computeStripSlices(0, 800, 5200).size)
 
         db.close()
+    }
+
+    @Test
+    fun desktopUpdaterChecksReleaseAndTransitionsStates() = runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("").toString().trimEnd('/')
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "tag_name": "v3.2.0",
+                      "name": "Dandelion Reader v3.2.0",
+                      "html_url": "https://github.com/dandelionagentbot/dandelion-reader/releases/tag/v3.2.0",
+                      "assets": [
+                        {
+                          "name": "DandelionReader-Setup-Windows-x64.exe",
+                          "browser_download_url": "$baseUrl/DandelionReader-Setup-Windows-x64.exe",
+                          "size": 1024
+                        },
+                        {
+                          "name": "DandelionReader-Linux-x64.AppImage",
+                          "browser_download_url": "$baseUrl/DandelionReader-Linux-x64.AppImage",
+                          "size": 2048
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val paths = DesktopPaths(File(temp.root, "AppData"), File(temp.root, "Documents/DandelionReader"))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val client = app.dandelion.reader.network.GitHubReleaseClient(apiBaseUrl = baseUrl)
+            val updater = DesktopAppUpdater(
+                paths = paths,
+                scope = scope,
+                releaseClient = client,
+                currentVersion = "3.0.2",
+                platformOverride = app.dandelion.reader.network.UpdatePlatform.WINDOWS_EXE,
+            )
+            assertFalse(updater.state.value.canStartUpdate)
+            updater.checkForUpdates()
+            var waited = 0
+            while (updater.state.value !is app.dandelion.reader.network.AppUpdateState.UpdateAvailable && waited < 40) {
+                kotlinx.coroutines.delay(50)
+                waited++
+            }
+            val state = updater.state.value
+            assertTrue("Expected UpdateAvailable, got $state", state is app.dandelion.reader.network.AppUpdateState.UpdateAvailable)
+            assertTrue(state.canStartUpdate)
+            val avail = state as app.dandelion.reader.network.AppUpdateState.UpdateAvailable
+            assertEquals("DandelionReader-Setup-Windows-x64.exe", avail.release.asset.name)
+            assertEquals("3.2.0", avail.release.version)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun updaterRowRendersAllVisualStatesCleanly() {
+        val sampleRelease = app.dandelion.reader.network.ReleaseUpdateInfo(
+            tagName = "v3.1.0",
+            version = "3.1.0",
+            title = "Dandelion Reader v3.1.0",
+            htmlUrl = "https://github.com/dandelionagentbot/dandelion-reader/releases/tag/v3.1.0",
+            asset = app.dandelion.reader.network.ReleaseAsset("DandelionReader-Setup-Windows-x64.exe", "https://github.com/dl/setup.exe", 10_000_000),
+        )
+        val states = listOf(
+            app.dandelion.reader.network.AppUpdateState.Idle,
+            app.dandelion.reader.network.AppUpdateState.UpToDate("3.0.2", "3.0.2"),
+            app.dandelion.reader.network.AppUpdateState.Checking,
+            app.dandelion.reader.network.AppUpdateState.UpdateAvailable(sampleRelease),
+            app.dandelion.reader.network.AppUpdateState.Downloading(sampleRelease, 0.65f, 6_500_000, 10_000_000),
+            app.dandelion.reader.network.AppUpdateState.Installing(sampleRelease, 0.9f, "Installing & restarting…"),
+        )
+        val scene = androidx.compose.ui.ImageComposeScene(width = 720, height = 880, density = androidx.compose.ui.unit.Density(2f)) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier
+                        .fillMaxSize()
+                        .background(app.dandelion.reader.ui.Ink.Background)
+                        .padding(24.dp),
+                ) {
+                    states.forEach { st ->
+                        app.dandelion.reader.ui.DesktopCheckForUpdatesRow(
+                            state = st,
+                            currentVersion = "3.0.2",
+                            onCheck = {},
+                            onInstall = {},
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            var nano = 0L
+            repeat(20) {
+                scene.render(nano)
+                nano += 16_666_666L
+            }
+            val img = scene.render(nano)
+            val bytes = img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes
+            assertNotNull(bytes)
+            assertTrue(bytes!!.size > 1024)
+            System.getenv("DANDELION_PREVIEW_OUT")?.takeIf { it.isNotBlank() }?.let { outPath ->
+                File(outPath).writeBytes(bytes)
+            }
+        } finally {
+            scene.close()
+        }
     }
 
     private fun createSamplePdf(file: File) {

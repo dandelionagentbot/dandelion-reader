@@ -27,6 +27,7 @@ class DesktopAppContainer(
     val libraryRepo: DesktopLibraryRepository
     val shelfmarkRepo: DesktopShelfmarkRepository
     val mangaRepo: DesktopMangaRepository
+    val appUpdater: DesktopAppUpdater
 
     init {
         paths.ensureDirectories()
@@ -41,6 +42,7 @@ class DesktopAppContainer(
             scope.launch { libraryRepo.refresh(forceFull = true) }
         }
         mangaRepo = DesktopMangaRepository(paths, db, suwayomiStore, preferences, scope)
+        appUpdater = DesktopAppUpdater(paths, scope)
         libraryRepo.reconcileDownloads()
         mangaRepo.startPeriodicUpdateChecker()
     }
@@ -61,11 +63,13 @@ fun DandelionDesktopApp(
     container: DesktopAppContainer,
     initialPdfFiles: List<File> = emptyList(),
     onToggleFullscreen: () -> Unit = {},
+    onRequestAppExit: () -> Unit = {},
     initialDestination: DesktopDestination? = null,
     initialShowLeftCustomizer: Boolean = false,
     initialSelectedBookId: String? = null,
     initialSelectedSeriesId: String? = null,
     initialActiveReader: ActiveReaderSession? = null,
+    updateStateOverride: AppUpdateState? = null,
 ) {
     val scope = rememberCoroutineScope()
     val prefs by container.preferences.values.collectAsState()
@@ -87,6 +91,8 @@ fun DandelionDesktopApp(
     val mangaUpdates by container.mangaRepo.updates.collectAsState(initial = emptyList())
     val mangaSyncing by container.mangaRepo.syncing.collectAsState()
     val mangaSyncError by container.mangaRepo.syncError.collectAsState()
+    val liveUpdateState by container.appUpdater.state.collectAsState()
+    val updateState = updateStateOverride ?: liveUpdateState
 
     var destination by remember {
         mutableStateOf(
@@ -474,6 +480,9 @@ fun DandelionDesktopApp(
                         activeCalibre = activeCalibre,
                         shelfmarkConnection = shelfmarkConn,
                         activeSuwayomi = activeSuwayomi,
+                        updateState = updateState,
+                        onCheckForUpdates = container.appUpdater::checkForUpdates,
+                        onInstallUpdate = { container.appUpdater.downloadAndInstall(onRequestAppExit) },
                         onUpdatePreferences = container.preferences::update,
                         onOpenLeftColumnCustomizer = { showLeftCustomizer = true },
                         onOpenServers = { destination = DesktopDestination.SERVERS },

@@ -26,6 +26,7 @@ object Symbols {
     val Refresh by lazy { outline("Refresh", "M20 9 A8 8 0 1 0 20 15 M20 3 V9 H14") }
     val CloudOff by lazy { outline("Offline", "M5 8 A5 5 0 0 0 7 19 H17 M10 5 A6 6 0 0 1 18 10 A4 4 0 0 1 21 16 M3 3 L21 21") }
     val Download by lazy { outline("Download", "M12 3 V16 M7 11 L12 16 L17 11 M4 17 V21 H20 V17") }
+    val CloudUpdate by lazy { outline("Update", "M7.8 15.8 H6.4 C4.3 15.8 2.6 14.2 2.6 12.1 C2.6 10.2 4.0 8.6 5.9 8.4 C6.6 5.7 9.0 4.0 11.8 4.0 C14.9 4.0 17.5 6.2 18.0 9.1 C19.9 9.4 21.4 10.9 21.4 12.6 C21.4 14.4 19.9 15.8 18.0 15.8 H16.2 M12 11.0 V19.6 M9.0 16.8 L12 19.8 L15.0 16.8") }
     val Downloaded by lazy { outline("Downloaded", "M6 8 L10 12 L18 4 M4 17 V21 H20 V17") }
     val Library by lazy { outline("Library", "M4 4 H8 V21 H4 Z M10 4 H14 V21 H10 Z M16 5 L19 4 L23 20 L20 21 Z M4 8 H8 M10 8 H14") }
     val Book by lazy { outline("Book", "M12 6 C9 4 5 3 2 4 V19 C6 18 9 19 12 21 C15 19 18 18 22 19 V4 C18 3 15 4 12 6 Z M12 6 V21", true) }

@@ -66,6 +66,11 @@ fun main(args: Array<String>) {
                         WindowPlacement.Fullscreen
                     }
                 },
+                onRequestAppExit = {
+                    container.close()
+                    exitApplication()
+                    kotlin.system.exitProcess(0)
+                },
             )
         }
     }

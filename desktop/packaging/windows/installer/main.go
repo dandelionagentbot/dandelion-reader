@@ -11,19 +11,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
 //go:embed payload.zip
 var payloadZip []byte
 
-const appVersion = "3.0.1"
+const appVersion = "3.0.2"
 
 var (
-	user32          = syscall.NewLazyDLL("user32.dll")
-	procMessageBoxW = user32.NewProc("MessageBoxW")
+	user32                  = syscall.NewLazyDLL("user32.dll")
+	procMessageBoxW         = user32.NewProc("MessageBoxW")
+	kernel32                = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcess         = kernel32.NewProc("OpenProcess")
+	procWaitForSingleObject = kernel32.NewProc("WaitForSingleObject")
+	procCloseHandle         = kernel32.NewProc("CloseHandle")
 )
 
 const (
@@ -35,6 +41,7 @@ const (
 	mbIconInformation = 0x00000040
 	idOK              = 1
 	idYes             = 6
+	processSync       = 0x00100000
 )
 
 func messageBox(title, text string, flags uintptr) int {
@@ -48,6 +55,19 @@ func runHidden(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Run()
+}
+
+func waitForPidExit(pid int, timeoutMs uint32) {
+	if pid <= 0 {
+		return
+	}
+	handle, _, _ := procOpenProcess.Call(processSync, 0, uintptr(pid))
+	if handle != 0 {
+		_, _, _ = procWaitForSingleObject.Call(handle, uintptr(timeoutMs))
+		_, _, _ = procCloseHandle.Call(handle)
+	}
+	// Give Windows a brief moment to release file handles on jars/runtime
+	time.Sleep(350 * time.Millisecond)
 }
 
 func extractZip(data []byte, destDir string) error {
@@ -93,37 +113,83 @@ func extractZip(data []byte, destDir string) error {
 	return nil
 }
 
+func parseArgs() (silentUpdate bool, waitPid int, customInstallDir string) {
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		switch strings.ToLower(args[i]) {
+		case "--silent-update", "/silent-update", "--silent", "/s":
+			silentUpdate = true
+		case "--wait-pid":
+			if i+1 < len(args) {
+				if p, err := strconv.Atoi(args[i+1]); err == nil && p > 0 {
+					waitPid = p
+				}
+				i++
+			}
+		case "--install-dir":
+			if i+1 < len(args) {
+				customInstallDir = strings.TrimSpace(args[i+1])
+				i++
+			}
+		}
+	}
+	return
+}
+
 func main() {
-	localAppData := os.Getenv("LOCALAPPDATA")
-	if localAppData == "" {
-		home, _ := os.UserHomeDir()
-		localAppData = filepath.Join(home, "AppData", "Local")
-	}
-	installDir := filepath.Join(localAppData, "Programs", "DandelionReader")
+	silentUpdate, waitPid, customInstallDir := parseArgs()
 
-	confirm := messageBox(
-		"Dandelion Reader Setup",
-		fmt.Sprintf(
-			"Install Dandelion Reader %s?\n\nInstall location:\n%s\n\nAll downloaded Books and Manga are saved under Documents\\DandelionReader.\nNo administrator privileges or Java installation required.",
-			appVersion,
-			installDir,
-		),
-		mbOKCancel|mbIconInformation,
-	)
-	if confirm != idOK {
-		return
+	installDir := customInstallDir
+	if installDir == "" {
+		localAppData := os.Getenv("LOCALAPPDATA")
+		if localAppData == "" {
+			home, _ := os.UserHomeDir()
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		installDir = filepath.Join(localAppData, "Programs", "DandelionReader")
 	}
 
-	// Clean previous lib & runtime folders on upgrade to avoid stale JARs
-	_ = os.RemoveAll(filepath.Join(installDir, "lib"))
-	_ = os.RemoveAll(filepath.Join(installDir, "runtime"))
+	if !silentUpdate {
+		confirm := messageBox(
+			"Dandelion Reader Setup",
+			fmt.Sprintf(
+				"Install Dandelion Reader %s?\n\nInstall location:\n%s\n\nAll downloaded Books and Manga are saved under Documents\\DandelionReader.\nNo administrator privileges or Java installation required.",
+				appVersion,
+				installDir,
+			),
+			mbOKCancel|mbIconInformation,
+		)
+		if confirm != idOK {
+			return
+		}
+	} else if waitPid > 0 {
+		waitForPidExit(waitPid, 20000)
+	}
+
+	// Clean previous lib & runtime folders on upgrade to avoid stale JARs (retry briefly if files are still releasing)
+	for attempt := 0; attempt < 6; attempt++ {
+		errLib := os.RemoveAll(filepath.Join(installDir, "lib"))
+		errRt := os.RemoveAll(filepath.Join(installDir, "runtime"))
+		if errLib == nil && errRt == nil {
+			break
+		}
+		time.Sleep(350 * time.Millisecond)
+	}
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
 		messageBox("Dandelion Reader Setup", "Could not create install folder:\n"+err.Error(), mbOK|mbIconError)
 		os.Exit(1)
 	}
 
-	if err := extractZip(payloadZip, installDir); err != nil {
-		messageBox("Dandelion Reader Setup", "Installation failed while extracting files:\n"+err.Error(), mbOK|mbIconError)
+	var extractErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		extractErr = extractZip(payloadZip, installDir)
+		if extractErr == nil {
+			break
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	if extractErr != nil {
+		messageBox("Dandelion Reader Setup", "Installation failed while extracting files:\n"+extractErr.Error(), mbOK|mbIconError)
 		os.Exit(1)
 	}
 
@@ -165,12 +231,16 @@ Set-ItemProperty -Path $regPath -Name 'NoRepair' -Type DWord -Value 1
 
 	_ = runHidden("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
 
-	launch := messageBox(
-		"Dandelion Reader Setup",
-		fmt.Sprintf("Dandelion Reader %s has been installed with Start Menu and Desktop shortcuts.\n\nLaunch Dandelion Reader now?", appVersion),
-		mbYesNo|mbIconInformation,
-	)
-	if launch == idYes {
+	shouldLaunch := silentUpdate
+	if !silentUpdate {
+		launch := messageBox(
+			"Dandelion Reader Setup",
+			fmt.Sprintf("Dandelion Reader %s has been installed with Start Menu and Desktop shortcuts.\n\nLaunch Dandelion Reader now?", appVersion),
+			mbYesNo|mbIconInformation,
+		)
+		shouldLaunch = (launch == idYes)
+	}
+	if shouldLaunch {
 		cmd := exec.Command(exePath)
 		cmd.Dir = installDir
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
