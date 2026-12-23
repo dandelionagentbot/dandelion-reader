@@ -87,9 +87,9 @@ compose.desktop {
         mainClass = "app.dandelion.reader.desktop.MainKt"
 
         nativeDistributions {
-            targetFormats(TargetFormat.Msi, TargetFormat.Exe)
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.0.0"
+            packageVersion = "3.0.1"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"
@@ -112,6 +112,18 @@ compose.desktop {
                 val ico = file("src/main/resources/dandelion-reader.ico")
                 if (ico.isFile) {
                     iconFile.set(ico)
+                }
+            }
+
+            linux {
+                packageName = "dandelion-reader"
+                debMaintainer = "dandelionagentbot@gmail.com"
+                menuGroup = "Office;Education;Viewer;"
+                appCategory = "Office"
+                shortcut = true
+                val png = file("src/main/resources/dandelion-reader.png")
+                if (png.isFile) {
+                    iconFile.set(png)
                 }
             }
 

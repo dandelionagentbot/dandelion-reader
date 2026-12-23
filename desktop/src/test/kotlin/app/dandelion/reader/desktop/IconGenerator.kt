@@ -10,9 +10,10 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 
-/** Generates a 256x256 PNG-backed Windows `.ico` file from DandelionBrandMark. */
+/** Generates 256x256 PNG and Windows `.ico` icons from DandelionBrandMark. */
 fun main(args: Array<String>) {
     val outFile = File(args.firstOrNull() ?: "desktop/src/main/resources/dandelion-reader.ico")
+    val pngFile = File(outFile.parentFile, "dandelion-reader.png")
     outFile.parentFile?.mkdirs()
     val scene = ImageComposeScene(256, 256, Density(1f)) {
         DandelionBrandMark(Modifier.fillMaxSize())
@@ -23,6 +24,7 @@ fun main(args: Array<String>) {
     } finally {
         scene.close()
     }
+    pngFile.writeBytes(pngBytes)
     // Standard ICO header with 1 PNG entry (256x256 => width/height bytes = 0)
     val baos = ByteArrayOutputStream()
     DataOutputStream(baos).use { out ->
