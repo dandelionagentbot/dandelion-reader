@@ -532,6 +532,9 @@ if __name__ == "__main__":
 
     (brand / "dandelion-reader.svg").write_text(generate_color_svg(g))
     (brand / "dandelion-reader-monochrome.svg").write_text(generate_monochrome_svg(g))
+    desktop_res = ROOT / "desktop/src/main/resources"
+    if desktop_res.exists():
+        (desktop_res / "dandelion-reader.svg").write_text(generate_color_svg(g))
     (drawables / "ic_launcher_background.xml").write_text(generate_background_vector())
     (drawables / "dandelion_mark.xml").write_text(generate_foreground_vector(g))
     (drawables / "dandelion_monochrome.xml").write_text(generate_monochrome_vector(g))

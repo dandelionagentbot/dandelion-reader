@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+HERE="$(dirname "$(readlink -f "$0")")"
+
+# Skiko's bundled libskiko-linux-x64.so statically links FreeType and exports global
+# FT_* symbols, which collide with the host system's GTK/Cairo/Pango libraries if loaded
+# in-process. Preload the host's libfreetype.so.6 so system libraries resolve their own
+# FreeType, while recording the original LD_PRELOAD so child processes can restore it.
+find_system_freetype() {
+    for p in \
+        /usr/lib/libfreetype.so.6 \
+        /usr/lib64/libfreetype.so.6 \
+        /usr/lib/x86_64-linux-gnu/libfreetype.so.6 \
+        /lib/x86_64-linux-gnu/libfreetype.so.6 \
+        /lib64/libfreetype.so.6; do
+        if [ -r "$p" ]; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+    if command -v ldconfig >/dev/null 2>&1; then
+        ldconfig -p 2>/dev/null | awk '/libfreetype\.so\.6[[:space:]].*x86-64/ { print $NF; exit }'
+    fi
+}
+
+SYS_FT="$(find_system_freetype || true)"
+if [ -n "$SYS_FT" ]; then
+    case ":${LD_PRELOAD:-}:" in
+        *":$SYS_FT:"*) ;;
+        *)
+            export DANDELION_ORIG_LD_PRELOAD="${LD_PRELOAD:-}"
+            export DANDELION_APPIMAGE_PRELOAD="$SYS_FT"
+            export LD_PRELOAD="${SYS_FT}${LD_PRELOAD:+:$LD_PRELOAD}"
+            ;;
+    esac
+fi
+
+exec "$HERE/usr/bin/Dandelion Reader" "$@"

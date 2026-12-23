@@ -134,34 +134,85 @@ class DesktopLibraryRepository(
         }
     }
 
+    private fun fileContentSha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /**
      * Imports a local PDF into `<Documents>\DandelionReader\Books\`,
      * extracts PDF metadata & first-page thumbnail, and registers it in SQLite.
+     *
+     * Deduplicates by canonical file path and SHA-256 content hash so reopening a PDF
+     * from the file explorer, CLI, or `Documents\DandelionReader\Books\` returns the
+     * existing library entry (preserving reading progress and bookmarks) without copying
+     * or creating duplicate rows.
      */
     suspend fun importLocalPdf(sourceFile: File): Result<LibraryBook> = withContext(Dispatchers.IO) {
         runCatching {
             DesktopPdfIntegrity.validate(sourceFile)
-            val (pdfTitle, pdfAuthor) = Loader.loadPDF(sourceFile).use { doc ->
+            val canonicalSource = sourceFile.canonicalFile
+            val existingLocals = db.queryLibraryBooks(null)
+
+            // 1. Exact path match (e.g. opening a file already stored in Documents\DandelionReader\Books\)
+            existingLocals.firstOrNull { entry ->
+                val p = entry.download?.path ?: return@firstOrNull false
+                val f = File(p)
+                f.isFile && runCatching { f.canonicalFile == canonicalSource }.getOrDefault(false)
+            }?.let { return@runCatching it }
+
+            // 2. Deterministic content hash match (same PDF opened from Downloads, Explorer, etc.)
+            val contentHash = fileContentSha256(sourceFile)
+            val id = "local:${contentHash.take(20)}"
+            db.getLibraryBook(id)?.takeIf { existing ->
+                val p = existing.download?.path
+                p != null && File(p).isFile
+            }?.let { return@runCatching it }
+
+            val sourceLength = sourceFile.length()
+            existingLocals.firstOrNull { entry ->
+                val p = entry.download?.path ?: return@firstOrNull false
+                val f = File(p)
+                f.isFile && f.length() == sourceLength && runCatching { fileContentSha256(f) == contentHash }.getOrDefault(false)
+            }?.let { return@runCatching it }
+
+            val coverFile = File(paths.coversDir, "book_${stableHash(id).take(16)}.png")
+            val (pdfTitle, pdfAuthor) = Loader.loadPDF(sourceFile, app.dandelion.reader.reader.DesktopPdfEngine.pdfStreamCache()).use { doc ->
                 val info = doc.documentInformation
-                val t = info?.title?.trim().orEmpty().ifBlank { sourceFile.nameWithoutExtension }
-                val a = info?.author?.trim().orEmpty()
+                val rawTitle = app.dandelion.reader.reader.DesktopPdfEngine.repairPdfMojibake(info?.title?.trim().orEmpty())
+                val looksLikeFilePath = rawTitle.matches(Regex("^[A-Za-z]:[/\\\\].*")) || rawTitle.startsWith("/")
+                val t = if (rawTitle.isBlank() || looksLikeFilePath) sourceFile.nameWithoutExtension else rawTitle
+                val a = app.dandelion.reader.reader.DesktopPdfEngine.repairPdfMojibake(info?.author?.trim().orEmpty())
+                runCatching {
+                    if (doc.numberOfPages > 0) {
+                        val firstPage = doc.getPage(0)
+                        val box = firstPage.cropBox ?: firstPage.mediaBox
+                        val maxPt = maxOf(box.width, box.height).coerceAtLeast(1f)
+                        val thumbScale = minOf(1.2f, 480f / maxPt).coerceAtLeast(0.1f)
+                        val renderer = app.dandelion.reader.reader.DesktopPdfEngine.createFastRenderer(doc)
+                        val rendered = renderer.renderImage(0, thumbScale, org.apache.pdfbox.rendering.ImageType.RGB)
+                        ImageIO.write(rendered, "png", coverFile)
+                    }
+                }
                 t to a
             }
-            val id = "local:${stableHash("${sourceFile.name}:${sourceFile.length()}:${System.currentTimeMillis()}").take(20)}"
-            val dest = if (sourceFile.parentFile?.canonicalFile == paths.booksDownloadDir.canonicalFile) {
-                sourceFile
+
+            val dest = if (canonicalSource.parentFile == paths.booksDownloadDir.canonicalFile) {
+                canonicalSource
             } else {
                 val target = paths.bookDownloadFile(id, pdfTitle)
                 sourceFile.copyTo(target, overwrite = true)
                 target
             }
-            val coverFile = File(paths.coversDir, "book_${stableHash(id).take(16)}.png")
-            runCatching {
-                Loader.loadPDF(dest).use { doc ->
-                    val rendered = PDFRenderer(doc).renderImageWithDPI(0, 96f)
-                    ImageIO.write(rendered, "png", coverFile)
-                }
-            }
+
             val authors = if (pdfAuthor.isBlank()) emptyList() else listOf(pdfAuthor)
             val book = BookEntity(
                 id = id,

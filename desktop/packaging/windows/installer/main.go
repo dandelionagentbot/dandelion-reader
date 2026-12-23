@@ -21,7 +21,7 @@ import (
 //go:embed payload.zip
 var payloadZip []byte
 
-const appVersion = "3.1.0"
+var appVersion = "3.1.1"
 
 var (
 	user32                  = syscall.NewLazyDLL("user32.dll")
@@ -243,7 +243,6 @@ Set-ItemProperty -Path $regPath -Name 'NoRepair' -Type DWord -Value 1
 	if shouldLaunch {
 		cmd := exec.Command(exePath)
 		cmd.Dir = installDir
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		_ = cmd.Start()
 	}
 }

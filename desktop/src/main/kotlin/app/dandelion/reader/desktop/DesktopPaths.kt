@@ -17,6 +17,10 @@ import java.awt.image.BufferedImage
 import java.io.File
 import java.net.URI
 import java.util.Locale
+import javax.imageio.ImageIO
+import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
+import javax.swing.filechooser.FileNameExtensionFilter
 
 /**
  * Resolves standard Windows / desktop directories for Dandelion Reader:
@@ -81,6 +85,7 @@ class DesktopPaths(
     companion object {
         val isWindows: Boolean = System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win")
         val isMac: Boolean = System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("mac")
+        val isLinux: Boolean = !isWindows && !isMac
 
         fun resolveUserDocumentsDir(): File {
             if (isWindows) {
@@ -163,6 +168,30 @@ object WindowsPlatform {
         }.getOrNull()
     }
 
+    internal fun sanitizedLinuxProcessBuilder(vararg command: String): ProcessBuilder =
+        ProcessBuilder(*command).apply {
+            val env = environment()
+            val injectedPreload = env.remove("DANDELION_APPIMAGE_PRELOAD")
+            val origPreload = env.remove("DANDELION_ORIG_LD_PRELOAD")
+            if (!injectedPreload.isNullOrBlank()) {
+                if (origPreload.isNullOrBlank()) {
+                    env.remove("LD_PRELOAD")
+                } else {
+                    env["LD_PRELOAD"] = origPreload
+                }
+            }
+        }
+
+    internal fun findExecutableOnPath(name: String, pathEnv: String? = System.getenv("PATH")): File? {
+        if (pathEnv.isNullOrBlank()) return null
+        for (dir in pathEnv.split(File.pathSeparatorChar)) {
+            if (dir.isBlank()) continue
+            val candidate = File(dir, name)
+            if (candidate.isFile && candidate.canExecute()) return candidate
+        }
+        return null
+    }
+
     fun openInFileManager(target: File) {
         runCatching {
             if (DesktopPaths.isWindows) {
@@ -171,6 +200,15 @@ object WindowsPlatform {
                 } else {
                     target.mkdirs()
                     ProcessBuilder("explorer.exe", target.absolutePath).start()
+                }
+            } else if (DesktopPaths.isLinux) {
+                val dir = if (target.isDirectory) target else target.parentFile ?: target
+                dir.mkdirs()
+                val xdgOpen = findExecutableOnPath("xdg-open")
+                if (xdgOpen != null) {
+                    sanitizedLinuxProcessBuilder(xdgOpen.absolutePath, dir.absolutePath).start()
+                } else if (Desktop.isDesktopSupported()) {
+                    Desktop.getDesktop().open(dir)
                 }
             } else if (Desktop.isDesktopSupported()) {
                 val dir = if (target.isDirectory) target else target.parentFile ?: target
@@ -186,6 +224,13 @@ object WindowsPlatform {
             return false
         }
         return runCatching {
+            if (DesktopPaths.isLinux) {
+                val xdgOpen = findExecutableOnPath("xdg-open")
+                if (xdgOpen != null) {
+                    sanitizedLinuxProcessBuilder(xdgOpen.absolutePath, uri.trim()).start()
+                    return@runCatching true
+                }
+            }
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
                 Desktop.getDesktop().browse(URI(uri.trim()))
                 true
@@ -193,7 +238,20 @@ object WindowsPlatform {
         }.getOrDefault(false)
     }
 
+    /**
+     * Picks one or more local PDF files.
+     *
+     * On Linux, avoids OpenJDK's in-process GTK3 `java.awt.FileDialog` because Skiko's native
+     * library exports statically linked FreeType (`FT_*`) symbols that collide with system
+     * GTK/Cairo/Pango and break `GtkFileChooserDialog` rendering. Instead, uses out-of-process
+     * native desktop pickers (`zenity` / `kdialog` / `qarma`, which also work cleanly on Wayland)
+     * with a Swing `JFileChooser` (Java2D) fallback when none is installed.
+     */
     fun pickPdfFiles(parent: Frame? = null): List<File> {
+        if (DesktopPaths.isLinux) {
+            tryLinuxExternalOpenPdfPicker()?.let { return it }
+            return pickPdfFilesWithSwing(parent)
+        }
         return runCatching {
             val dialog = FileDialog(parent, "Import PDF Books", FileDialog.LOAD).apply {
                 isMultipleMode = true
@@ -206,6 +264,11 @@ object WindowsPlatform {
     }
 
     fun pickExportPdfFile(defaultName: String, initialDir: File, parent: Frame? = null): File? {
+        if (DesktopPaths.isLinux) {
+            val (handled, picked) = tryLinuxExternalSavePdfPicker(defaultName, initialDir)
+            if (handled) return picked
+            return pickExportPdfWithSwing(defaultName, initialDir, parent)
+        }
         return runCatching {
             val dialog = FileDialog(parent, "Save PDF Copy", FileDialog.SAVE).apply {
                 directory = initialDir.absolutePath
@@ -214,8 +277,166 @@ object WindowsPlatform {
             }
             val dir = dialog.directory ?: return@runCatching null
             val name = dialog.file ?: return@runCatching null
-            File(dir, if (name.endsWith(".pdf", ignoreCase = true)) name else "$name.pdf")
+            ensurePdfExtension(File(dir, name))
         }.getOrNull()
+    }
+
+    private fun ensurePdfExtension(file: File): File =
+        if (file.name.endsWith(".pdf", ignoreCase = true)) file
+        else File(file.parentFile, "${file.name}.pdf")
+
+    private fun tryLinuxExternalOpenPdfPicker(): List<File>? {
+        val homeDir = File(System.getProperty("user.home", ".")).absolutePath
+        val candidates = listOf(
+            "zenity" to listOf(
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Import PDF Books",
+                "--file-filter=PDF documents (*.pdf) | *.pdf",
+                "--file-filter=All files | *",
+            ),
+            "kdialog" to listOf(
+                "--title", "Import PDF Books",
+                "--multiple",
+                "--separate-output",
+                "--getopenfilename", homeDir,
+                "*.pdf",
+            ),
+            "qarma" to listOf(
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Import PDF Books",
+                "--file-filter=PDF documents (*.pdf) | *.pdf",
+                "--file-filter=All files | *",
+            ),
+        )
+        for ((tool, args) in candidates) {
+            val bin = findExecutableOnPath(tool) ?: continue
+            val result = runExternalPicker(bin.absolutePath, args) ?: continue
+            val (exitCode, stdout) = result
+            if (exitCode == 0) {
+                return parsePickerOutputPaths(stdout)
+                    .filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+            }
+            if (exitCode == 1 || exitCode == 5) {
+                // User cancelled or closed the dialog cleanly
+                return emptyList()
+            }
+        }
+        return null
+    }
+
+    private fun tryLinuxExternalSavePdfPicker(defaultName: String, initialDir: File): Pair<Boolean, File?> {
+        val initialPath = File(initialDir, defaultName).absolutePath
+        val candidates = listOf(
+            "zenity" to listOf(
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                "--title=Save PDF Copy",
+                "--filename=$initialPath",
+                "--file-filter=PDF documents (*.pdf) | *.pdf",
+            ),
+            "kdialog" to listOf(
+                "--title", "Save PDF Copy",
+                "--getsavefilename", initialPath,
+                "*.pdf",
+            ),
+            "qarma" to listOf(
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                "--title=Save PDF Copy",
+                "--filename=$initialPath",
+                "--file-filter=PDF documents (*.pdf) | *.pdf",
+            ),
+        )
+        for ((tool, args) in candidates) {
+            val bin = findExecutableOnPath(tool) ?: continue
+            val result = runExternalPicker(bin.absolutePath, args) ?: continue
+            val (exitCode, stdout) = result
+            if (exitCode == 0) {
+                val chosen = parsePickerOutputPaths(stdout).firstOrNull()
+                return true to chosen?.let(::ensurePdfExtension)
+            }
+            if (exitCode == 1 || exitCode == 5) {
+                return true to null
+            }
+        }
+        return false to null
+    }
+
+    internal fun parsePickerOutputPaths(stdout: String): List<File> =
+        stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map(::File)
+            .toList()
+
+    private fun runExternalPicker(executable: String, args: List<String>): Pair<Int, String>? {
+        return runCatching {
+            val cmd = ArrayList<String>(args.size + 1).apply {
+                add(executable)
+                addAll(args)
+            }
+            val proc = sanitizedLinuxProcessBuilder(*cmd.toTypedArray())
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            val stdout = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val code = proc.waitFor()
+            code to stdout
+        }.getOrNull()
+    }
+
+    private fun pickPdfFilesWithSwing(parent: Frame?): List<File> {
+        var result: List<File> = emptyList()
+        val task = Runnable {
+            runCatching {
+                val chooser = JFileChooser(DesktopPaths.resolveUserDocumentsDir()).apply {
+                    dialogTitle = "Import PDF Books"
+                    isMultiSelectionEnabled = true
+                    fileSelectionMode = JFileChooser.FILES_ONLY
+                    fileFilter = FileNameExtensionFilter("PDF Documents (*.pdf)", "pdf")
+                    isAcceptAllFileFilterUsed = true
+                }
+                if (chooser.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) {
+                    val selected = chooser.selectedFiles.takeIf { it.isNotEmpty() }
+                        ?: chooser.selectedFile?.let { arrayOf(it) }
+                        ?: emptyArray()
+                    result = selected.filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+                }
+            }
+        }
+        runOnEdtAndWait(task)
+        return result
+    }
+
+    private fun pickExportPdfWithSwing(defaultName: String, initialDir: File, parent: Frame?): File? {
+        var result: File? = null
+        val task = Runnable {
+            runCatching {
+                val chooser = JFileChooser(initialDir).apply {
+                    dialogTitle = "Save PDF Copy"
+                    selectedFile = File(initialDir, defaultName)
+                    fileFilter = FileNameExtensionFilter("PDF Documents (*.pdf)", "pdf")
+                }
+                if (chooser.showSaveDialog(parent) == JFileChooser.APPROVE_OPTION) {
+                    chooser.selectedFile?.let { result = ensurePdfExtension(it) }
+                }
+            }
+        }
+        runOnEdtAndWait(task)
+        return result
+    }
+
+    private fun runOnEdtAndWait(task: Runnable) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            task.run()
+        } else {
+            runCatching { SwingUtilities.invokeAndWait(task) }
+        }
     }
 
     private var trayIcon: TrayIcon? = null
@@ -224,7 +445,9 @@ object WindowsPlatform {
         runCatching {
             if (!SystemTray.isSupported()) return
             val icon = trayIcon ?: run {
-                val img = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB).apply {
+                val img = runCatching {
+                    WindowsPlatform::class.java.getResourceAsStream("/dandelion-reader.png")?.use { ImageIO.read(it) }
+                }.getOrNull() ?: BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB).apply {
                     val g = createGraphics()
                     g.color = java.awt.Color(0xC8, 0xD9, 0xC1)
                     g.fillOval(2, 2, 12, 12)

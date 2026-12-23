@@ -6,12 +6,9 @@ import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +18,8 @@ import app.dandelion.reader.data.MangaBackground
 import app.dandelion.reader.i18n.AppI18n
 import app.dandelion.reader.i18n.AppLanguage
 import app.dandelion.reader.i18n.LocalAppLanguage
+import org.jetbrains.skia.Data
+import org.jetbrains.skia.svg.SVGDOM
 
 @Immutable
 data class AppPalette(
@@ -264,74 +263,45 @@ fun DesktopDandelionTheme(
     }
 }
 
-/** Crisp vector Dandelion mark for the desktop left column header and onboarding screen. */
+private val brandSvgBytes: ByteArray? by lazy {
+    AppPalette::class.java.getResourceAsStream("/dandelion-reader.svg")?.use { it.readBytes() }
+}
+
+/**
+ * Renders the exact official Android Dandelion Reader SVG (`dandelion-reader.svg`),
+ * framed to the Android adaptive icon safe viewport (`18..90` of the `108x108` canvas)
+ * so Android, Windows, and Linux all share the exact same crisp vector mark.
+ */
 @Composable
 fun DandelionBrandMark(modifier: Modifier = Modifier) {
+    val svgDom = remember {
+        brandSvgBytes?.let { bytes ->
+            runCatching { SVGDOM(Data.makeFromBytes(bytes)) }.getOrNull()
+        }
+    }
+    DisposableEffect(svgDom) {
+        onDispose { svgDom?.close() }
+    }
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val s = minOf(w, h) / 108f
-        drawRect(
-            brush = Brush.linearGradient(
-                listOf(Color(0xFF254037), Color(0xFF152722), Color(0xFF0A1211)),
-                start = Offset(14f * s, 8f * s),
-                end = Offset(96f * s, 102f * s),
-            ),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                listOf(Color(0x61EDD49A), Color(0x2E96BD9B), Color.Transparent),
-                center = Offset(52f * s, 42f * s),
-                radius = 46f * s,
-            ),
-        )
-        // Open book pages
-        val pageL = Path().apply {
-            moveTo(54f * s, 76f * s)
-            cubicTo(46f * s, 70f * s, 36f * s, 69f * s, 28f * s, 70f * s)
-            lineTo(28f * s, 57f * s)
-            cubicTo(36f * s, 56f * s, 46f * s, 58f * s, 54f * s, 64f * s)
-            close()
-        }
-        val pageR = Path().apply {
-            moveTo(54f * s, 76f * s)
-            cubicTo(62f * s, 70f * s, 72f * s, 69f * s, 80f * s, 70f * s)
-            lineTo(80f * s, 57f * s)
-            cubicTo(72f * s, 56f * s, 62f * s, 58f * s, 54f * s, 64f * s)
-            close()
-        }
-        drawPath(pageL, color = Color(0xFFE8EFE2))
-        drawPath(pageR, color = Color(0xFFC8DAC4))
-        // Stem
-        val stem = Path().apply {
-            moveTo(54f * s, 64f * s)
-            cubicTo(53.5f * s, 56f * s, 51.5f * s, 50f * s, 50f * s, 43f * s)
-        }
-        drawPath(stem, color = Color(0xFFEAD193), style = Stroke(width = 2.6f * s, cap = StrokeCap.Round))
-        // Dandelion head & floating seeds
-        val cx = 50f * s
-        val cy = 40f * s
-        val rays = listOf(
-            -90.0, -125.0, -160.0, 165.0, 130.0, 45.0, -45.0,
-        )
-        for (deg in rays) {
-            val rad = Math.toRadians(deg)
-            val ex = cx + (Math.cos(rad) * 11f * s).toFloat()
-            val ey = cy + (Math.sin(rad) * 11f * s).toFloat()
-            drawLine(Color(0xFFF3EFE2).copy(alpha = 0.78f), Offset(cx, cy), Offset(ex, ey), strokeWidth = 1.2f * s, cap = StrokeCap.Round)
-        }
-        drawCircle(Color(0xFFF7DF9F), radius = 3.8f * s, center = Offset(cx, cy))
-        // Drifting seeds to the upper right
-        val driftOffsets = listOf(Offset(68f * s, 32f * s), Offset(76f * s, 25f * s), Offset(63f * s, 24f * s))
-        for (pt in driftOffsets) {
-            drawCircle(Color(0xFFF8E8BD).copy(alpha = 0.85f), radius = 1.5f * s, center = pt)
-            drawLine(
-                Color(0xFFE6ECDF).copy(alpha = 0.55f),
-                pt,
-                Offset(pt.x - 4f * s, pt.y + 3f * s),
-                strokeWidth = 0.9f * s,
-                cap = StrokeCap.Round,
-            )
+        val dom = svgDom ?: return@Canvas
+        val side = minOf(size.width, size.height)
+        if (side <= 0f) return@Canvas
+        val dx = (size.width - side) / 2f
+        val dy = (size.height - side) / 2f
+        // Map Android's 72x72 adaptive viewport (18..90 inside 0..108) onto the full canvas.
+        val scale = side / 72f
+        drawIntoCanvas { canvas ->
+            val sk = canvas.nativeCanvas
+            val saveCount = sk.save()
+            try {
+                sk.clipRect(org.jetbrains.skia.Rect.makeXYWH(dx, dy, side, side))
+                sk.translate(dx - 18f * scale, dy - 18f * scale)
+                sk.scale(scale, scale)
+                dom.setContainerSize(108f, 108f)
+                dom.render(sk)
+            } finally {
+                sk.restoreToCount(saveCount)
+            }
         }
     }
 }
