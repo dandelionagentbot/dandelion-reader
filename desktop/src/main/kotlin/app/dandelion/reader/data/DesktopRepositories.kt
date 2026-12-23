@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.apache.pdfbox.Loader
+import app.dandelion.reader.epub.EpubBook
 import org.apache.pdfbox.io.MemoryUsageSetting
 import java.io.File
 import java.io.FileOutputStream
@@ -71,7 +72,7 @@ class DesktopLibraryRepository(
         _syncError.value = null
         try {
             val prefs = preferences.current
-            val validator = if (forceFull || prefs.syncKey != connection.libraryKey) null else prefs.syncValidators[connection.endpoint]
+            val validator = if (forceFull || prefs.syncKey != connection.libraryKey || db.needsEpubSync(connection.libraryKey)) null else prefs.syncValidators[connection.endpoint]
             val http = TrustedHttp(connection)
             val client = OpdsClient(http)
             val generation = System.currentTimeMillis()
@@ -144,7 +145,8 @@ class DesktopLibraryRepository(
      */
     suspend fun importLocalPdf(sourceFile: File): Result<LibraryBook> = withContext(Dispatchers.IO) {
         runCatching {
-            DesktopPdfIntegrity.validate(sourceFile)
+            val format = BookFormat.fromPath(sourceFile.path)
+            if (format == BookFormat.EPUB) EpubBook.validate(sourceFile) else DesktopPdfIntegrity.validate(sourceFile)
             val canonicalSource = sourceFile.canonicalFile
             val existingLocals = db.queryLibraryBooks(null)
 
@@ -171,7 +173,11 @@ class DesktopLibraryRepository(
             }?.let { return@runCatching it }
 
             val coverFile = File(paths.coversDir, "book_${stableHash(id).take(16)}.png")
-            val (pdfTitle, pdfAuthor) = Loader.loadPDF(sourceFile, app.dandelion.reader.reader.DesktopPdfEngine.pdfStreamCache()).use { doc ->
+            val epub = if (format == BookFormat.EPUB) EpubBook.open(sourceFile) else null
+            val (pdfTitle, pdfAuthor) = if (epub != null) {
+                epub.cover?.let { runCatching { coverFile.writeBytes(epub.image(it)) }.onFailure { coverFile.delete() } }
+                epub.title.ifBlank { sourceFile.nameWithoutExtension } to ""
+            } else Loader.loadPDF(sourceFile, app.dandelion.reader.reader.DesktopPdfEngine.pdfStreamCache()).use { doc ->
                 val info = doc.documentInformation
                 val rawTitle = app.dandelion.reader.reader.DesktopPdfEngine.repairPdfMojibake(info?.title?.trim().orEmpty())
                 val looksLikeFilePath = rawTitle.matches(Regex("^[A-Za-z]:[/\\\\].*")) || rawTitle.startsWith("/")
@@ -184,12 +190,12 @@ class DesktopLibraryRepository(
             val dest = if (canonicalSource.parentFile == paths.booksDownloadDir.canonicalFile) {
                 canonicalSource
             } else {
-                val target = paths.bookDownloadFile(id, pdfTitle)
+                val target = paths.bookDownloadFile(id, pdfTitle, format = format)
                 sourceFile.copyTo(target, overwrite = true)
                 target
             }
 
-            val authors = if (pdfAuthor.isBlank()) emptyList() else listOf(pdfAuthor)
+            val authors = epub?.authors ?: if (pdfAuthor.isBlank()) emptyList() else listOf(pdfAuthor)
             val book = BookEntity(
                 id = id,
                 libraryKey = LOCAL_LIBRARY_KEY,
@@ -197,11 +203,12 @@ class DesktopLibraryRepository(
                 title = pdfTitle,
                 authors = authors,
                 coverPath = coverFile.takeIf { it.isFile }?.absolutePath,
-                pdfBytes = dest.length(),
+                pdfBytes = if (epub == null) dest.length() else 0,
+                epubBytes = if (epub != null) dest.length() else 0,
                 searchText = normalizeSearch((listOf(pdfTitle) + authors).joinToString(" ")),
                 seenAt = System.currentTimeMillis(),
                 available = true,
-                formats = listOf("PDF"),
+                formats = listOf(format.name),
             )
             db.upsertBooks(listOf(book))
             db.putDownload(
@@ -221,23 +228,23 @@ class DesktopLibraryRepository(
      * Streams a Calibre-Web PDF into `<Documents>\DandelionReader\Books\<Sanitized Title>.pdf`
      * via an atomic `.part` file, validates PDF integrity, and updates SQLite progress.
      */
-    fun enqueueDownload(book: BookEntity) {
-        val url = book.pdfUrl ?: return
-        val connection = connections.connection.value ?: return
-        activeDownloadJobs[book.id]?.cancel()
-        db.putDownload(DownloadEntity(bookId = book.id, state = DownloadEntity.QUEUED, bytes = 0L, total = book.pdfBytes))
+    fun enqueueDownload(book: BookEntity, format: BookFormat = book.defaultFormat) {
+        val url = format.url(book) ?: return
+        val connection = connections.servers.value.firstOrNull { it.libraryKey == book.libraryKey } ?: return
+        if (db.getDownload(book.id)?.state == DownloadEntity.READY || activeDownloadJobs[book.id]?.isActive == true) return
+        val sizeHint = format.bytes(book)
+        db.putDownload(DownloadEntity(bookId = book.id, state = DownloadEntity.QUEUED, bytes = 0L, total = sizeHint))
         val job = scope.launch(Dispatchers.IO) {
             val mutex = downloadMutexes.computeIfAbsent(book.id) { Mutex() }
             mutex.withLock {
-                val existingPath = db.getDownload(book.id)?.path
-                val dest = paths.bookDownloadFile(book.id, book.title, existingPath)
-                val part = File(dest.parentFile, ".${dest.name}.part")
+                val dest = paths.bookDownloadFile(book.id, book.title, format = format)
+                val part = File(dest.parentFile, ".${stableHash(book.id)}.part")
                 try {
-                    db.putDownload(DownloadEntity(book.id, DownloadEntity.RUNNING, 0L, book.pdfBytes, dest.absolutePath))
+                    db.putDownload(DownloadEntity(book.id, DownloadEntity.RUNNING, 0L, sizeHint, dest.absolutePath))
                     val http = TrustedHttp(connection)
-                    http.get(url, accept = "application/pdf").consume { resp ->
+                    http.get(connection.rewriteUrlForRoute(url), accept = format.mime).consume { resp ->
                         val body = resp.body ?: throw IOException("Empty download response.")
-                        val total = body.contentLength().takeIf { it > 0L } ?: book.pdfBytes
+                        val total = body.contentLength().takeIf { it > 0L } ?: sizeHint
                         dest.parentFile?.mkdirs()
                         var copied = 0L
                         var lastEmit = 0L
@@ -260,12 +267,9 @@ class DesktopLibraryRepository(
                             }
                         }
                     }
-                    DesktopPdfIntegrity.validate(part)
-                    if (dest.exists()) dest.delete()
-                    if (!part.renameTo(dest)) {
-                        part.copyTo(dest, overwrite = true)
-                        part.delete()
-                    }
+                    if (format == BookFormat.EPUB) EpubBook.validate(part) else DesktopPdfIntegrity.validate(part)
+                    ensureActive()
+                    java.nio.file.Files.move(part.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                     db.putDownload(
                         DownloadEntity(
                             bookId = book.id,
@@ -287,7 +291,7 @@ class DesktopLibraryRepository(
                             bookId = book.id,
                             state = DownloadEntity.FAILED,
                             bytes = 0L,
-                            total = book.pdfBytes,
+                            total = sizeHint,
                             error = e.message ?: "Download failed.",
                         ),
                     )

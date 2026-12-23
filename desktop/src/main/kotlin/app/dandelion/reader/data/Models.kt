@@ -130,10 +130,12 @@ data class BookEntity(
     val publisher: String = "",
     val isbn: String = "",
     val formats: List<String> = emptyList(),
+    val epubUrl: String? = null,
+    val epubBytes: Long = 0,
 ) {
     val author: String get() = authors.joinToString(", ")
     val isLocal: Boolean get() = libraryKey == LOCAL_LIBRARY_KEY
-    val hasPdf: Boolean get() = pdfUrl != null || isLocal
+    val hasPdf: Boolean get() = pdfUrl != null || (isLocal && "EPUB" !in formats)
 }
 
 data class ReadingProgress(

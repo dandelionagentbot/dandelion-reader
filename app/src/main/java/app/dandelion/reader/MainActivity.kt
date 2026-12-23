@@ -30,6 +30,8 @@ import app.dandelion.reader.data.LibraryBook
 import app.dandelion.reader.data.MangaUpdateNotifier
 import app.dandelion.reader.data.PdfExport
 import app.dandelion.reader.data.findMatchingLibraryBook
+import app.dandelion.reader.data.format
+import app.dandelion.reader.data.readable
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.reader.MangaReaderActivity
 import app.dandelion.reader.reader.ReaderActivity
@@ -151,9 +153,9 @@ fun DandelionApp(
             vm.importLocalPdfs(uris)
         }
     }
-    val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf")) }
+    val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf", "application/epub+zip")) }
     var pendingExportBookId by rememberSaveable { mutableStateOf<String?>(null) }
-    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val bookId = pendingExportBookId
         pendingExportBookId = null
         val book = bookId?.let { id -> ui.allBooks.firstOrNull { it.book.id == id } }
@@ -166,7 +168,7 @@ fun DandelionApp(
             vm.exportPdfToDownloads(book)
         } else {
             pendingExportBookId = book.book.id
-            exportPdfLauncher.launch(PdfExport.sanitizePdfFileName(book.book.title))
+            exportPdfLauncher.launch(PdfExport.sanitizeBookFileName(book.book.title, book.format))
         }
     }
 
@@ -238,7 +240,7 @@ fun DandelionApp(
     val openLibraryBookFromShelfmark: (app.dandelion.reader.data.LibraryBook) -> Unit = { book ->
         shelfmarkVm.closeBook()
         shelfmarkVm.closeActivitySheet()
-        if (book.book.pdfUrl != null || book.download?.state == DownloadEntity.READY) {
+        if (book.book.readable || book.download?.state == DownloadEntity.READY) {
             vm.open(book)
         } else {
             vm.destination(Destination.LIBRARY)

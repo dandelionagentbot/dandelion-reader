@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import app.dandelion.reader.epub.EpubBook
+import app.dandelion.reader.epub.InvalidEpub
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -241,7 +243,7 @@ class LibraryRepository(
             withContext(Dispatchers.IO) {
                 val old = dao.books(connection.libraryKey).associateBy { it.id }
                 val prefs = preferences.values.first()
-                val validator = if (!forceFull && old.isNotEmpty()) prefs.syncValidators[connection.libraryKey] else null
+                val validator = if (!forceFull && old.isNotEmpty() && old.values.none { "EPUB" in it.formats && it.epubUrl == null }) prefs.syncValidators[connection.libraryKey] else null
                 val covers = ArrayList<BookEntity>()
                 var count = 0
                 val (routedConnection, http, result) = withFailover(connection) { routed, clientHttp ->
@@ -386,19 +388,28 @@ class LibraryRepository(
         finally { raw.delete(); partial.delete(); coversInFlight.remove(book.id) }
     }
 
-    fun pdfFile(id: String): File = File(pdfDirectory, "${stableHash(id)}.pdf")
+    fun bookFile(id: String, format: BookFormat) = File(pdfDirectory, "${stableHash(id)}.${format.extension}")
+
+    fun pdfFile(id: String) = bookFile(id, BookFormat.PDF)
+
+    // Derive storage paths locally, including when recovering an interrupted promotion.
+    private fun storedFile(id: String) = bookFile(id, BookFormat.EPUB).takeIf { it.isFile } ?: pdfFile(id)
+
+    private fun validateBook(file: File) = if (file.extension == "epub") EpubBook.validate(file) else AndroidPdfValidator().validate(file)
 
     fun deletePartialFiles(id: String) {
-        val file = pdfFile(id)
-        PdfDownload.resumablePartialFile(file).delete()
-        PdfDownload.resumableMetaFile(file).delete()
+        for (format in BookFormat.entries) {
+            val file = bookFile(id, format)
+            PdfDownload.resumablePartialFile(file).delete()
+            PdfDownload.resumableMetaFile(file).delete()
+        }
     }
 
     suspend fun localPdf(id: String): File? = withContext(Dispatchers.IO) {
         // Fast path: avoid acquiring downloadMutation when an already-READY local PDF is intact on disk.
         val fastDownload = dao.download(id)
         if (fastDownload != null && fastDownload.state == DownloadEntity.READY) {
-            val file = pdfFile(id)
+            val file = storedFile(id)
             if (fastDownload.path == file.path && file.isFile && file.length() > 0L) {
                 return@withContext file
             }
@@ -408,23 +419,23 @@ class LibraryRepository(
 
     private suspend fun localPdfLocked(id: String): File? {
         val download = dao.download(id) ?: return null
-        val file = pdfFile(id)
+        val file = storedFile(id)
         return if (download.state == DownloadEntity.READY && download.path == file.path && file.isFile && file.length() > 0) file
-        else if (file.isFile && download.active && runCatching { AndroidPdfValidator().validate(file) }.isSuccess) {
+        else if (file.isFile && download.active && runCatching { validateBook(file) }.isSuccess) {
             // Recover the narrow crash window between atomic file promotion and the Room commit.
             dao.putDownload(DownloadEntity(id, DownloadEntity.READY, file.length(), file.length(), file.path))
             file
         } else { if (download.state == DownloadEntity.READY) dao.deleteDownload(id); null }
     }
 
-    suspend fun enqueue(book: BookEntity) = withContext(Dispatchers.IO) {
-        if (book.pdfUrl == null) return@withContext
+    suspend fun enqueue(book: BookEntity, format: BookFormat = book.defaultFormat) = withContext(Dispatchers.IO) {
+        if (format.url(book) == null) return@withContext
         downloadMutation.withLock {
             if (localPdfLocked(book.id) != null) return@withLock
             val existing = dao.download(book.id)
             if (existing?.active != true) dao.putDownload(DownloadEntity(book.id))
             val request = OneTimeWorkRequestBuilder<PdfDownloadWorker>()
-                .setInputData(workDataOf("bookId" to book.id))
+                .setInputData(workDataOf("bookId" to book.id, "format" to format.name))
                 // CONNECTED requires Android internet validation on modern WorkManager. A LAN-only
                 // Calibre server can be reachable without public internet; try the approved server directly.
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, java.util.concurrent.TimeUnit.SECONDS)
@@ -439,7 +450,7 @@ class LibraryRepository(
             downloadOwners.remove(id)
             deletePartialFiles(id)
             // Keep a successfully promoted file if cancellation raced completion.
-            val file = pdfFile(id)
+            val file = storedFile(id)
             if (file.isFile) dao.putDownload(DownloadEntity(id, DownloadEntity.READY, file.length(), file.length(), file.path))
             else dao.deleteDownload(id)
         }
@@ -450,9 +461,9 @@ class LibraryRepository(
         downloadMutation.withLock {
             deletePartialFiles(id)
             PdfExport.removeStagedShare(context, id)
-            val file = pdfFile(id)
+            val file = storedFile(id)
             onPdfRemoved?.invoke(id, file)
-            if (file.exists() && !file.delete()) throw IOException("Could not remove this local PDF.")
+            if (file.exists() && !file.delete()) throw IOException("Could not remove this local book.")
             dao.deleteDownload(id)
             dao.deletePageCache(id)
             dao.deleteCropCache(id)
@@ -466,7 +477,7 @@ class LibraryRepository(
             val digest = MessageDigest.getInstance("SHA-256")
             var copied = 0L
             val input = context.contentResolver.openInputStream(uri)
-                ?: throw IOException("Could not read the selected PDF.")
+                ?: throw IOException("Could not read the selected book.")
             input.use { stream ->
                 temp.outputStream().use { out ->
                     val buffer = ByteArray(128 * 1024)
@@ -483,24 +494,31 @@ class LibraryRepository(
                 }
             }
             if (copied < 16L) throw InvalidPdfException("The selected file is not a valid PDF.")
-            AndroidPdfValidator().validate(temp)
+            val isZip = temp.inputStream().use { it.read() == 0x50 && it.read() == 0x4b }
+            val format = if (isZip) BookFormat.EPUB else BookFormat.PDF
+            if (isZip) EpubBook.validate(temp) else AndroidPdfValidator().validate(temp)
             val contentHash = digest.digest().joinToString("") { "%02x".format(it) }
             val bookId = "local:${contentHash.take(24)}"
-            val destination = pdfFile(bookId)
+            val destination = bookFile(bookId, format)
             val existing = dao.book(bookId)
             downloadMutation.withLock {
                 if (destination.isFile && destination.length() == copied) {
                     temp.delete()
                 } else {
                     destination.delete()
-                    if (!temp.renameTo(destination)) throw IOException("Could not save the imported PDF.")
+                    if (!temp.renameTo(destination)) throw IOException("Could not save the imported book.")
                 }
                 dao.putDownload(DownloadEntity(bookId, DownloadEntity.READY, destination.length(), destination.length(), destination.path))
             }
-            val info = PdfDocumentTools.readInfo(destination, context)
-            val title = info.title ?: displayName
-            val authors = info.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
-            val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: renderLocalCover(bookId, destination)?.path
+            val epub = if (isZip) EpubBook.open(destination) else null
+            val info = if (isZip) null else PdfDocumentTools.readInfo(destination, context)
+            val title = epub?.title?.takeIf { it.isNotBlank() } ?: info?.title ?: displayName
+            val authors = epub?.authors ?: info?.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
+            val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: if (epub != null) {
+                epub.cover?.let { path -> runCatching {
+                    File(coverDirectory, "local-${stableHash(bookId).take(16)}.img").apply { writeBytes(epub.image(path)) }.path
+                }.getOrNull() }
+            } else renderLocalCover(bookId, destination)?.path
             val searchText = normalizeSearch("$title ${authors.joinToString(" ")} local")
             val now = System.currentTimeMillis()
             val entity = BookEntity(
@@ -515,13 +533,14 @@ class LibraryRepository(
                 coverUrl = null,
                 coverPath = coverPath,
                 pdfUrl = null,
-                pdfBytes = destination.length(),
+                pdfBytes = if (isZip) 0 else destination.length(),
+                epubBytes = if (isZip) destination.length() else 0,
                 revision = contentHash.take(12),
                 searchText = searchText,
                 seenAt = now,
                 available = true,
                 publishedAt = existing?.publishedAt?.takeIf { it > 0L } ?: now,
-                formats = listOf("PDF"),
+                formats = listOf(format.name),
             )
             dao.upsertBooks(listOf(entity))
             entity
@@ -579,8 +598,8 @@ class LibraryRepository(
         }.getOrNull()
         val raw = queried?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "Imported PDF"
-        return raw.removeSuffix(".pdf").removeSuffix(".PDF").replace('_', ' ').trim().ifBlank { "Imported PDF" }
+            ?: "Imported book"
+        return raw.replace(Regex("(?i)[.](pdf|epub)$"), "").replace('_', ' ').trim().ifBlank { "Imported book" }
     }
 
     private fun renderLocalCover(bookId: String, pdf: File): File? = runCatching {
@@ -620,7 +639,7 @@ class LibraryRepository(
     suspend fun commitPdf(id: String, owner: String, partial: File, destination: File) = downloadMutation.withLock {
         currentCoroutineContext().ensureActive()
         if (downloadOwners[id] != owner || dao.download(id)?.state != DownloadEntity.RUNNING) throw CancellationException("Download cancelled")
-        if (!partial.renameTo(destination)) throw IOException("Could not store the downloaded PDF.")
+        if (!partial.renameTo(destination)) throw IOException("Could not store the downloaded book.")
         PdfDownload.resumableMetaFile(destination).delete()
         dao.putDownload(DownloadEntity(id, DownloadEntity.READY, destination.length(), destination.length(), destination.path))
         downloadOwners.remove(id)
@@ -644,7 +663,7 @@ class LibraryRepository(
         if (downloadOwners[id] != owner) return@withLock
         downloadOwners.remove(id)
         if (dao.download(id)?.active == true) {
-            val file = pdfFile(id)
+            val file = storedFile(id)
             if (file.isFile) dao.putDownload(DownloadEntity(id, DownloadEntity.READY, file.length(), file.length(), file.path))
             else dao.deleteDownload(id)
         }
@@ -692,21 +711,21 @@ class LibraryRepository(
         for (snapshot in dao.downloads()) {
             downloadMutation.withLock {
                 val download = dao.download(snapshot.bookId) ?: return@withLock
-                val file = pdfFile(download.bookId)
+                val file = storedFile(download.bookId)
                 if (download.state == DownloadEntity.READY) {
                     if (!file.isFile) dao.deleteDownload(download.bookId)
-                    else if (file.length() != download.bytes || runCatching { PdfIntegrity.check(file) }.isFailure) {
+                    else if (file.length() != download.bytes || runCatching { if (file.extension == "epub") EpubBook.open(file) else PdfIntegrity.check(file) }.isFailure) {
                         file.delete()
-                        dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "The saved PDF is damaged. Download it again."))
+                        dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "The saved book is damaged. Download it again."))
                     }
                 } else if (download.active && download.bookId !in downloadOwners) {
                     val infos = work.getWorkInfosForUniqueWork(workName(download.bookId)).awaitResult()
                     if (infos.none { !it.state.isFinished }) {
                         deletePartialFiles(download.bookId)
                         if (file.isFile) {
-                            val valid = runCatching { AndroidPdfValidator().validate(file) }.isSuccess
+                            val valid = runCatching { validateBook(file) }.isSuccess
                             if (valid) dao.putDownload(download.copy(state = DownloadEntity.READY, bytes = file.length(), total = file.length(), path = file.path, error = null))
-                            else { file.delete(); dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "The PDF is damaged. Download it again.")) }
+                            else { file.delete(); dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "The book is damaged. Download it again.")) }
                         } else dao.putDownload(download.copy(state = DownloadEntity.FAILED, path = null, error = "Download interrupted. Tap to retry."))
                     }
                 }
@@ -724,12 +743,12 @@ class LibraryRepository(
         val old = dao.download(id) ?: return@withLock
         if (!old.active) {
             deletePartialFiles(id)
-            val file = pdfFile(id)
+            val file = storedFile(id)
             onPdfRemoved?.invoke(id, file)
             file.delete()
             dao.deletePageCache(id)
             dao.deleteCropCache(id)
-            dao.putDownload(old.copy(state = DownloadEntity.FAILED, path = null, error = "The saved PDF could not be opened. Download it again."))
+            dao.putDownload(old.copy(state = DownloadEntity.FAILED, path = null, error = "The saved book could not be opened. Download it again."))
         }
     }
 
@@ -740,6 +759,7 @@ class LibraryRepository(
             is AuthenticationException -> tr("Check your username and password.", "Comprueba tu nombre de usuario y contraseña.")
             is SecurityException -> tr("This PDF is password-protected.", "Este PDF está protegido con contraseña.")
             is InsufficientStorageException -> tr("Not enough storage for this PDF.", "No hay suficiente almacenamiento para este PDF.")
+            is InvalidEpub -> tr("Invalid, encrypted or unsupported EPUB.", "EPUB no válido, cifrado o incompatible.")
             is InvalidPdfException -> tr("The server returned an incomplete or invalid PDF. Try downloading it again.", "El servidor ha devuelto un PDF incompleto o no válido. Prueba a descargarlo de nuevo.")
             is javax.net.ssl.SSLException -> tr("The server's TLS certificate could not be verified.", "No se pudo verificar el certificado TLS del servidor.")
             is java.net.UnknownHostException -> tr("Server not found. Check the address and your network.", "No se ha encontrado el servidor. Comprueba la dirección y tu conexión.")

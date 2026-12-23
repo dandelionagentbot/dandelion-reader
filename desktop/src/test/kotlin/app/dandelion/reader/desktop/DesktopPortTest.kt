@@ -19,6 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
@@ -102,6 +105,15 @@ class DesktopPortTest {
             .filter { it.id.section == SidebarSection.NAVIGATION && it.id.mangaOnly }
             .map { it.id.defaultLabel }
         assertEquals(listOf("Library", "Updates", "Browse", "Downloaded"), defaultMangaNav)
+
+        val defaultBooksActions = defaultSidebarItems()
+            .filter { it.id.section == SidebarSection.ACTIONS && !it.id.mangaOnly }
+            .map { it.id }
+        val defaultMangaActions = defaultSidebarItems()
+            .filter { it.id.section == SidebarSection.ACTIONS && !it.id.booksOnly }
+            .map { it.id }
+        assertEquals(SidebarItemId.ACTION_FILTERS, defaultBooksActions[1])
+        assertEquals(SidebarItemId.ACTION_FILTERS, defaultMangaActions[1])
 
         val prefsFile = File(temp.root, "prefs.json")
         val prefs = DesktopPreferences(prefsFile)
@@ -790,6 +802,87 @@ class DesktopPortTest {
             val bmp2000 = engine.renderPageForDisplay(0, targetWidthPx = 2000, cropEnabled = false)
             assertTrue("Expected width ~2000, got ${bmp2000.width}", kotlin.math.abs(bmp2000.width - 2000) <= 1)
             assertTrue(engine.cachedBitmapBytes <= 80L * 1024L * 1024L)
+        }
+    }
+
+    @Test
+    fun nativePdfiumIsActiveOnLinuxX64AndSeparatesLcdCacheForDarkMode(): Unit = runBlocking {
+        val samplePdf = File(temp.root, "PdfiumCrisp.pdf")
+        createSamplePdf(samplePdf)
+        DesktopPdfEngine.open("pdfium-book", samplePdf, null).use { engine ->
+            val os = System.getProperty("os.name").orEmpty().lowercase()
+            val arch = System.getProperty("os.arch").orEmpty().lowercase()
+            if (os.contains("linux") && (arch == "amd64" || arch == "x86_64")) {
+                assertTrue("Expected native PDFium backend to load on Linux x64", engine.usingNativePdfium)
+            }
+            val lcdBmp = engine.renderPageForDisplay(0, targetWidthPx = 720, cropEnabled = false, lcdText = true)
+            assertTrue(engine.hasExactCachedBitmapForWidth(0, 720, false, lcdText = true))
+            assertFalse(engine.hasExactCachedBitmapForWidth(0, 720, false, lcdText = false))
+            val darkBmp = engine.renderPageForDisplay(0, targetWidthPx = 720, cropEnabled = false, lcdText = false)
+            assertEquals(lcdBmp.width, darkBmp.width)
+            assertEquals(lcdBmp.height, darkBmp.height)
+            assertTrue(engine.hasExactCachedBitmapForWidth(0, 720, false, lcdText = false))
+        }
+    }
+
+    @Test
+    fun desktopCalibreDownloadSupportsEpubAndPdfFormats(): Unit = runBlocking {
+        val epubBytes = java.io.ByteArrayOutputStream().also { baos ->
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                fun put(name: String, body: String) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(body.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+                put("mimetype", "application/epub+zip")
+                put("META-INF/container.xml", """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+                put("content.opf", """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Desktop EPUB</dc:title><dc:creator>Ada</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""")
+                put("c1.xhtml", """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Hello EPUB</h1><p>Foliate-style reading on desktop.</p></body></html>""")
+            }
+        }.toByteArray()
+
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/epub+zip").setBody(Buffer().write(epubBytes)))
+        server.start()
+        try {
+            val sandbox = temp.newFolder("epub-dl-sandbox")
+            val paths = DesktopPaths(File(sandbox, "AppData"), File(sandbox, "Documents/DandelionReader"))
+            paths.ensureDirectories()
+            val db = DesktopDatabase(paths.databaseFile)
+            val vault = DesktopSecretVault(paths.secretsDir)
+            val store = DesktopConnectionStore(vault)
+            val conn = Connection(server.url("/opds").toString(), "u", "p", allowHttp = true, name = "CWA")
+            store.save(conn, makeActive = true)
+            val prefs = DesktopPreferences(paths.preferencesFile)
+            val repo = DesktopLibraryRepository(paths, db, store, prefs, this, DesktopCovers(paths, db))
+            val book = BookEntity(
+                id = "cwa:epub-1",
+                libraryKey = conn.libraryKey,
+                remoteId = "1",
+                title = "Desktop EPUB",
+                authors = listOf("Ada"),
+                epubUrl = server.url("/opds/download/1/epub").toString(),
+                epubBytes = epubBytes.size.toLong(),
+                formats = listOf("EPUB"),
+            )
+            db.upsertBooks(listOf(book))
+            repo.enqueueDownload(book, BookFormat.EPUB)
+            var dl: DownloadEntity? = null
+            repeat(50) {
+                dl = db.getDownload(book.id)
+                if (dl?.state == DownloadEntity.READY || dl?.state == DownloadEntity.FAILED) return@repeat
+                kotlinx.coroutines.delay(50)
+            }
+            assertEquals("Expected READY download, got $dl", DownloadEntity.READY, dl?.state)
+            val savedFile = File(requireNotNull(dl?.path))
+            assertTrue(savedFile.isFile && savedFile.extension.equals("epub", ignoreCase = true))
+            app.dandelion.reader.epub.EpubBook.open(savedFile).use { opened ->
+                assertEquals("Desktop EPUB", opened.title)
+                assertTrue(opened.section(0).text.text.contains("Foliate-style reading"))
+            }
+            db.close()
+        } finally {
+            server.shutdown()
         }
     }
 

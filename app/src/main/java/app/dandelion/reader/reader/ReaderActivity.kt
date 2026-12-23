@@ -140,6 +140,11 @@ private class ViewReference { var view: PdfReaderView? = null; var barsVisible: 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewModel()) {
+    val epubDoc by vm.epubDocument.collectAsStateWithLifecycle()
+    if (epubDoc != null) {
+        AndroidEpubReaderScreen(activity = activity, vm = vm, doc = epubDoc!!)
+        return
+    }
     val document by vm.document.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val mode by vm.mode.collectAsStateWithLifecycle()

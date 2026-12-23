@@ -357,7 +357,7 @@ interface MangaDao {
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -540,6 +540,13 @@ abstract class LibraryDatabase : RoomDatabase() {
                     """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_bookmarks_bookId` ON `pdf_bookmarks` (`bookId`)")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE books ADD COLUMN epubUrl TEXT")
+                db.execSQL("ALTER TABLE books ADD COLUMN epubBytes INTEGER NOT NULL DEFAULT 0")
             }
         }
 

@@ -110,7 +110,7 @@ def build_linux(out_dir: Path, appimagetool: str | None, linux_jdk: Path | None)
         "Exec=AppRun %U\n"
         "Icon=dandelion-reader\n"
         "Categories=Office;Education;Viewer;\n"
-        "MimeType=application/pdf;\n"
+        "MimeType=application/pdf;application/epub+zip;\n"
         "Terminal=false\n"
     )
     (appdir / "dandelion-reader.desktop").write_text(desktop_entry)

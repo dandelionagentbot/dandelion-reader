@@ -295,7 +295,7 @@ fun DesktopSettingsView(
             if (!manga) {
                 DesktopSectionLabel(t("Library", "Biblioteca"))
                 DesktopActionRow(t("Manage Calibre servers", "Gestionar servidores Calibre"), Symbols.Server, activeCalibre?.displayName, onClick = onOpenServers)
-                DesktopActionRow(t("Open local PDF", "Abrir PDF local"), Symbols.File, onClick = onImportPdf)
+                DesktopActionRow(t("Open local book", "Abrir libro local"), Symbols.File, onClick = onImportPdf)
                 DesktopActionRow(t("Configure Shelfmark", "Configurar Shelfmark"), Symbols.Browse, shelfmarkConnection?.displayName, onClick = onOpenShelfmark)
                 DesktopSettingsSwitchRow(t("PDFs only", "Solo PDF"), t("Hide books without a PDF", "Oculta libros sin PDF"), preferences.bookHideNonPdf) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
             }

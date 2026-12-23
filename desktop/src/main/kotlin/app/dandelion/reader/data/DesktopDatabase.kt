@@ -13,7 +13,7 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 
 /**
- * SQLite database matching Android Room `LibraryDatabase` v6 schema, backed by `sqlite-jdbc`
+ * SQLite database matching Android Room `LibraryDatabase` v7 schema, backed by `sqlite-jdbc`
  * with WAL mode and reactive Flow invalidation.
  */
 class DesktopDatabase(private val dbFile: File) : AutoCloseable {
@@ -65,6 +65,11 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             )
             """.trimIndent(),
         )
+        val columns = st.executeQuery("PRAGMA table_info(books)").use { rows ->
+            buildSet { while (rows.next()) add(rows.getString("name")) }
+        }
+        if ("epubUrl" !in columns) st.execute("ALTER TABLE books ADD COLUMN epubUrl TEXT")
+        if ("epubBytes" !in columns) st.execute("ALTER TABLE books ADD COLUMN epubBytes INTEGER NOT NULL DEFAULT 0")
         st.execute("CREATE INDEX IF NOT EXISTS idx_books_libraryKey ON books(libraryKey)")
 
         st.execute(
@@ -293,6 +298,13 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
+    fun needsEpubSync(libraryKey: String): Boolean = dbRead {
+        conn.prepareStatement("SELECT 1 FROM books WHERE libraryKey=? AND available=1 AND epubUrl IS NULL AND formats LIKE '%EPUB%' LIMIT 1").use { ps ->
+            ps.setString(1, libraryKey)
+            ps.executeQuery().use { it.next() }
+        }
+    }
+
     fun getLibraryBook(bookId: String): LibraryBook? = dbRead {
         val sql = """
             SELECT b.*, p.page AS p_page, p.pageCount AS p_pageCount, p.offset AS p_offset,
@@ -330,14 +342,15 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                     INSERT INTO books (
                         id, libraryKey, remoteId, title, authors, description, tags, series,
                         coverUrl, coverPath, pdfUrl, pdfBytes, revision, searchText, seenAt,
-                        available, publishedAt, language, publisher, isbn, formats
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        available, publishedAt, language, publisher, isbn, formats, epubUrl, epubBytes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         libraryKey=excluded.libraryKey, remoteId=excluded.remoteId, title=excluded.title,
                         authors=excluded.authors, description=excluded.description, tags=excluded.tags,
                         series=excluded.series, coverUrl=excluded.coverUrl,
                         coverPath=COALESCE(excluded.coverPath, books.coverPath),
                         pdfUrl=excluded.pdfUrl, pdfBytes=excluded.pdfBytes, revision=excluded.revision,
+                        epubUrl=excluded.epubUrl, epubBytes=excluded.epubBytes,
                         searchText=excluded.searchText, seenAt=excluded.seenAt, available=excluded.available,
                         publishedAt=excluded.publishedAt, language=excluded.language,
                         publisher=excluded.publisher, isbn=excluded.isbn, formats=excluded.formats
@@ -365,6 +378,8 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         ps.setString(19, b.publisher)
                         ps.setString(20, b.isbn)
                         ps.setString(21, encodeList(b.formats))
+                        ps.setString(22, b.epubUrl)
+                        ps.setLong(23, b.epubBytes)
                         ps.addBatch()
                     }
                     ps.executeBatch()
@@ -1216,6 +1231,8 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         coverPath = rs.getString("coverPath"),
         pdfUrl = rs.getString("pdfUrl"),
         pdfBytes = rs.getLong("pdfBytes"),
+        epubUrl = rs.getString("epubUrl"),
+        epubBytes = rs.getLong("epubBytes"),
         revision = rs.getString("revision"),
         searchText = rs.getString("searchText"),
         seenAt = rs.getLong("seenAt"),

@@ -1,5 +1,6 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import java.io.File
+import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -16,6 +17,8 @@ kotlin {
 val syncSharedSources by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/java")) {
         include("app/dandelion/reader/network/**")
+        include("app/dandelion/reader/epub/**")
+        include("app/dandelion/reader/data/BookFormat.kt")
         include("app/dandelion/reader/ui/Symbols.kt")
         include("app/dandelion/reader/i18n/**")
     }
@@ -36,7 +39,75 @@ val windowsRuntimeOnly by configurations.creating {
     isCanBeResolved = true
 }
 
+val pdfiumVersion = "chromium-8230"
+val pdfiumCacheDir = file("${gradle.gradleUserHomeDir}/caches/dandelion-pdfium/$pdfiumVersion")
+
+fun ensurePdfiumArchive(fileName: String, url: String, expectedSha256: String): File {
+    pdfiumCacheDir.mkdirs()
+    val target = File(pdfiumCacheDir, fileName)
+    fun sha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { inp ->
+            val buf = ByteArray(32768)
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+    if (!target.isFile || sha256(target) != expectedSha256) {
+        val tmp = File(pdfiumCacheDir, "$fileName.part")
+        URI(url).toURL().openStream().use { inp ->
+            tmp.outputStream().use { out -> inp.copyTo(out) }
+        }
+        val actual = sha256(tmp)
+        check(actual == expectedSha256) {
+            "SHA-256 mismatch for $fileName: expected $expectedSha256, got $actual"
+        }
+        tmp.renameTo(target)
+    }
+    return target
+}
+
+val pdfiumLinuxNativesJar by tasks.registering(Jar::class) {
+    archiveFileName.set("pdfium-natives-linux-x64-$pdfiumVersion.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("pdfium-natives"))
+    from({
+        val tgz = ensurePdfiumArchive(
+            fileName = "pdfium-linux-x64.tgz",
+            url = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8230/pdfium-linux-x64.tgz",
+            expectedSha256 = "c6574db9540041abed514ec5ab51a764a281b9c36bee764b81397ac39ead63a8",
+        )
+        tarTree(resources.gzip(tgz)).matching { include("lib/libpdfium.so") }
+    }) {
+        eachFile { path = "native/linux-x64/libpdfium.so" }
+        includeEmptyDirs = false
+    }
+}
+
+val pdfiumWindowsNativesJar by tasks.registering(Jar::class) {
+    archiveFileName.set("pdfium-natives-windows-x64-$pdfiumVersion.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("pdfium-natives"))
+    from({
+        val tgz = ensurePdfiumArchive(
+            fileName = "pdfium-win-x64.tgz",
+            url = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8230/pdfium-win-x64.tgz",
+            expectedSha256 = "87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa",
+        )
+        tarTree(resources.gzip(tgz)).matching { include("bin/pdfium.dll") }
+    }) {
+        eachFile { path = "native/windows-x64/pdfium.dll" }
+        includeEmptyDirs = false
+    }
+}
+
 dependencies {
+    implementation("org.jsoup:jsoup:1.21.2")
+    windowsRuntimeOnly("org.jsoup:jsoup:1.21.2")
+    runtimeOnly(files(pdfiumLinuxNativesJar))
+    windowsRuntimeOnly(files(pdfiumWindowsNativesJar))
     implementation(compose.desktop.currentOs)
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     implementation("org.jetbrains.compose.foundation:foundation:1.10.0")
@@ -122,9 +193,11 @@ tasks.register<Sync>("stageWindowsLibs") {
             "androidx/compose/ui/window/Application_desktopKt.class",
             "org/jetbrains/skiko/SkiaLayer.class",
             "org/sqlite/JDBC.class",
+            "org/jsoup/Jsoup.class",
             "com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.class",
             "org/apache/pdfbox/jbig2/JBIG2ImageReader.class",
             "skiko-windows-x64.dll",
+            "native/windows-x64/pdfium.dll",
             "dandelion-reader.svg",
             "dandelion-reader.png",
         )
@@ -173,7 +246,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.2.1"
+            packageVersion = "3.3.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"
@@ -211,6 +284,7 @@ compose.desktop {
                 }
             }
 
+            fileAssociation(mimeType = "application/epub+zip", extension = "epub", description = "EPUB Book")
             fileAssociation(
                 mimeType = "application/pdf",
                 extension = "pdf",

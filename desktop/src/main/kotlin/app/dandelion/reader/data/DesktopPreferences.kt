@@ -33,8 +33,8 @@ enum class SidebarItemId(
 
     // Quick Actions (formerly Top Bar buttons, using exact Android wording)
     ACTION_SYNC("Refresh", SidebarSection.ACTIONS),
-    ACTION_IMPORT_PDF("Open local PDF", SidebarSection.ACTIONS, booksOnly = true),
     ACTION_FILTERS("Filter", SidebarSection.ACTIONS),
+    ACTION_IMPORT_PDF("Open local book", SidebarSection.ACTIONS, booksOnly = true),
     ACTION_INCOGNITO("Incognito", SidebarSection.ACTIONS, mangaOnly = true),
     ACTION_OPEN_DOWNLOADS("Downloads folder", SidebarSection.ACTIONS),
 
@@ -101,6 +101,11 @@ data class DesktopAppPreferences(
     val pdfTapZones: Boolean = true,
     val pdfDoublePageAutoWide: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
+    val epubFontFamily: String = "SERIF",
+    val epubFontSizeSp: Float = 18f,
+    val epubLineHeight: Float = 1.55f,
+    val epubMargins: Int = 1,
+    val epubJustify: Boolean = true,
     val syncKey: String = "",
     val lastSync: Long = 0L,
     val syncValidators: Map<String, SyncValidator> = emptyMap(),
@@ -255,6 +260,11 @@ class DesktopPreferences(private val file: File) {
                 pdfTapZones = j.optBoolean("pdfTapZones", true),
                 pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", false),
                 pdfDoublePageRtl = j.optBoolean("pdfDoublePageRtl", false),
+                epubFontFamily = j.optString("epubFontFamily", "SERIF").ifBlank { "SERIF" },
+                epubFontSizeSp = j.optDouble("epubFontSizeSp", 18.0).toFloat().coerceIn(13f, 32f),
+                epubLineHeight = j.optDouble("epubLineHeight", 1.55).toFloat().coerceIn(1.2f, 2.1f),
+                epubMargins = j.optInt("epubMargins", 1).coerceIn(0, 2),
+                epubJustify = j.optBoolean("epubJustify", true),
                 syncKey = j.optString("syncKey", ""),
                 lastSync = j.optLong("lastSync", 0L),
                 syncValidators = validators,
@@ -330,6 +340,11 @@ class DesktopPreferences(private val file: File) {
             .put("pdfDoublePageAutoWide", p.pdfDoublePageAutoWide)
             .put("pdfTapZones", p.pdfTapZones)
             .put("pdfDoublePageRtl", p.pdfDoublePageRtl)
+            .put("epubFontFamily", p.epubFontFamily)
+            .put("epubFontSizeSp", p.epubFontSizeSp.toDouble())
+            .put("epubLineHeight", p.epubLineHeight.toDouble())
+            .put("epubMargins", p.epubMargins)
+            .put("epubJustify", p.epubJustify)
             .put("syncKey", p.syncKey)
             .put("lastSync", p.lastSync)
             .put("syncValidators", validatorsObj)

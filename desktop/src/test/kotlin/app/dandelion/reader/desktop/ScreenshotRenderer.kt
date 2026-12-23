@@ -7,6 +7,7 @@ import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.ShelfmarkConnection
 import app.dandelion.reader.network.SuwayomiAuthMode
 import app.dandelion.reader.network.SuwayomiConnection
+import app.dandelion.reader.reader.DesktopEpubReader
 import app.dandelion.reader.reader.DesktopPdfReader
 import app.dandelion.reader.reader.ReaderLeftTab
 import app.dandelion.reader.ui.DesktopDestination
@@ -42,14 +43,16 @@ fun main(args: Array<String>) {
     try {
         val samplePdf = File(paths.booksDownloadDir, "Field Notes.pdf")
         generateShowcasePdf(samplePdf)
-        seedShowcaseData(container, samplePdf)
+        val sampleEpub = File(paths.booksDownloadDir, "Botanical Essays.epub")
+        generateShowcaseEpub(sampleEpub)
+        seedShowcaseData(container, samplePdf, sampleEpub)
 
-        // 1. Books Library with Expanded Configurable Left Column + Book Detail Inspector
+        // 1. Books Library with Expanded Configurable Left Column + Book Detail Inspector (dual PDF + EPUB selector!)
         renderPng(File(outDir, "01-books-library.png"), width = 1440, height = 900) {
             DandelionDesktopApp(
                 container = container,
                 initialDestination = DesktopDestination.BOOKS_LIBRARY,
-                initialSelectedBookId = "book:field-notes",
+                initialSelectedBookId = "book:quiet-atlas",
             )
         }
 
@@ -112,7 +115,50 @@ fun main(args: Array<String>) {
             )
         }
 
-        println("Rendered 6 desktop screenshots into ${outDir.absolutePath}")
+        // 7. Desktop PDF Reader — Crisp Native PDFium Original Theme (Single Page)
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.BOOK, pageTheme = PageTheme.ORIGINAL, readerMiniHud = false) }
+        renderPng(File(outDir, "07-pdf-reader-pdfium-original.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = fieldBook.book,
+                    pdfFile = samplePdf,
+                    initialProgress = ReadingProgress("book:field-notes", page = 0, pageCount = 6, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.TOC,
+                    initialLeftPanelOpen = false,
+                )
+            }
+        }
+
+        // 8. Desktop EPUB Reader — Foliate-style 2-Column Spread + Hierarchical TOC Sidebar
+        val epubBook = requireNotNull(container.db.getLibraryBook("book:botanical-essays"))
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.DOUBLE_PAGE, pageTheme = PageTheme.SEPIA, readerMiniHud = false) }
+        renderPng(File(outDir, "08-epub-reader-spread.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopEpubReader(
+                    book = epubBook.book,
+                    epubFile = sampleEpub,
+                    initialProgress = ReadingProgress("book:botanical-essays", page = 0, pageCount = 3, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.TOC,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+
+        println("Rendered 8 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
@@ -145,7 +191,7 @@ private fun renderPng(
     }
 }
 
-private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File) {
+private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sampleEpub: File) {
     val now = System.currentTimeMillis()
     val calConn = Connection("https://library.dandelion.home/opds", "reader", "demo", false, name = "Home Calibre")
     container.calibreStore.save(calConn, makeActive = true)
@@ -180,8 +226,24 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File) {
             description = "Hand-drawn coastal charts and island pathways from the northern archipelagos.",
             pdfUrl = "https://library.dandelion.home/opds/download/2/pdf",
             pdfBytes = 18_420_000L,
+            epubUrl = "https://library.dandelion.home/opds/download/2/epub",
+            epubBytes = 2_450_000L,
             seenAt = now - 20_000L,
-            formats = listOf("PDF"),
+            formats = listOf("PDF", "EPUB"),
+        ),
+        BookEntity(
+            id = "book:botanical-essays",
+            libraryKey = libKey,
+            remoteId = "7",
+            title = "Botanical Essays",
+            authors = listOf("Clara Lindqvist"),
+            series = "Botanical Monographs #2",
+            tags = listOf("Botany", "EPUB", "Essays"),
+            description = "Reflowable field essays on alpine meadows, seed flight, and seasonal light.",
+            epubUrl = "https://library.dandelion.home/opds/download/7/epub",
+            epubBytes = sampleEpub.length(),
+            seenAt = now - 15_000L,
+            formats = listOf("EPUB"),
         ),
         BookEntity(
             id = "book:wild-gardens",
@@ -237,6 +299,7 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File) {
     )
     container.db.upsertBooks(books)
     container.db.putDownload(DownloadEntity("book:field-notes", DownloadEntity.READY, samplePdf.length(), samplePdf.length(), samplePdf.absolutePath))
+    container.db.putDownload(DownloadEntity("book:botanical-essays", DownloadEntity.READY, sampleEpub.length(), sampleEpub.length(), sampleEpub.absolutePath))
     container.db.putDownload(DownloadEntity("book:wild-gardens", DownloadEntity.READY, 9_850_000L, 9_850_000L, File(container.paths.booksDownloadDir, "Wild Gardens.pdf").absolutePath))
     container.db.saveProgress(ReadingProgress("book:field-notes", page = 9, pageCount = 24, mode = ReadingMode.DOUBLE_PAGE, started = true, finished = false, lastRead = now - 120_000L))
     container.db.saveProgress(ReadingProgress("book:paper-ink", page = 48, pageCount = 180, mode = ReadingMode.CONTINUOUS, started = true, finished = false, lastRead = now - 3_600_000L))
@@ -411,5 +474,122 @@ private fun generateShowcasePdf(file: File) {
             outline.addLast(item)
         }
         doc.save(file)
+    }
+}
+
+private fun generateShowcaseEpub(file: File) {
+    file.parentFile?.mkdirs()
+    java.util.zip.ZipOutputStream(file.outputStream()).use { zos ->
+        fun add(name: String, content: String) {
+            zos.putNextEntry(java.util.zip.ZipEntry(name))
+            zos.write(content.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        add("mimetype", "application/epub+zip")
+        add(
+            "META-INF/container.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles>
+                <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+              </rootfiles>
+            </container>
+            """.trimIndent(),
+        )
+        add(
+            "OEBPS/content.opf",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>Botanical Essays</dc:title>
+                <dc:creator>Clara Lindqvist</dc:creator>
+                <dc:language>en</dc:language>
+              </metadata>
+              <manifest>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+                <item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+              </manifest>
+              <spine>
+                <itemref idref="ch1"/>
+                <itemref idref="ch2"/>
+                <itemref idref="ch3"/>
+              </spine>
+            </package>
+            """.trimIndent(),
+        )
+        add(
+            "OEBPS/nav.xhtml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+              <body>
+                <nav epub:type="toc">
+                  <ol>
+                    <li><a href="ch1.xhtml">Chapter 1 · Morning Air</a>
+                      <ol>
+                        <li><a href="ch1.xhtml#ridge">The Northern Ridge</a></li>
+                        <li><a href="ch1.xhtml#notes">Field Notes</a></li>
+                      </ol>
+                    </li>
+                    <li><a href="ch2.xhtml">Chapter 2 · Seed Flight</a></li>
+                    <li><a href="ch3.xhtml">Chapter 3 · Winter Index</a></li>
+                  </ol>
+                </nav>
+              </body>
+            </html>
+            """.trimIndent(),
+        )
+        add(
+            "OEBPS/ch1.xhtml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+              <body>
+                <h1>Chapter 1 · Morning Air</h1>
+                <p>Across the quiet northern valley, morning mist lifts slowly from the tall meadow grass. Every leaf holds a bead of cool dew that catches the first amber light breaking over the granite ridge.<a epub:type="noteref" href="ch3.xhtml#fn1"><sup>1</sup></a></p>
+                <p>For decades, amateur botanists carried slim pocket notebooks along these trails, recording bloom dates, soil moisture, and the shifting arrival of migratory pollinators. Their observations form an unbroken record of patience and attention.</p>
+                <blockquote id="ridge"><p>To read a meadow well is to slow down until the smallest movement becomes legible—the tilt of a dandelion stem, the drift of a single seed on a warm updraft.</p></blockquote>
+                <h2 id="notes">Field Observations</h2>
+                <p>When wind speed drops below four knots, seed dispersal remains localized within ten meters of the parent rosette. Once midday thermals rise across the sunlit slope, however, buoyant pappus filaments climb hundreds of meters into the valley air.</p>
+                <ul>
+                  <li><strong>Altitude band:</strong> 940m to 1,420m along south-facing limestone ledges.</li>
+                  <li><strong>Primary flowering:</strong> Late April through early June, with a quiet secondary bloom in September.</li>
+                  <li><strong>Companion flora:</strong> Wild thyme, alpine clover, and silver birch saplings.</li>
+                </ul>
+                <p>In the afternoon, light softens across the pasture and long shadows sketch geometric divisions across the gravel path. Pages turn without haste when typography, margin, and line measure work in harmony.</p>
+                <p>By dusk, the wind settles once more into the pines. The notebook closes, marking both the end of a walk and the promise of returning with fresh eyes at dawn.</p>
+                <p>Good book design disappears behind the reading experience. Generous margins frame the text block, headings keep company with the lines that follow them, and footnotes remain a tap away without pulling you out of the chapter.</p>
+              </body>
+            </html>
+            """.trimIndent(),
+        )
+        add(
+            "OEBPS/ch2.xhtml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml">
+              <body>
+                <h1>Chapter 2 · Seed Flight</h1>
+                <p>A dandelion seed travels lightly, suspended beneath a ring of delicate filaments that generate a stable vortex ring in midair.</p>
+              </body>
+            </html>
+            """.trimIndent(),
+        )
+        add(
+            "OEBPS/ch3.xhtml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+              <body>
+                <h1>Chapter 3 · Winter Index</h1>
+                <aside id="fn1" epub:type="footnote"><p>Recorded on May 14 along the northern watershed trail, elevation 1,180m.</p></aside>
+              </body>
+            </html>
+            """.trimIndent(),
+        )
     }
 }

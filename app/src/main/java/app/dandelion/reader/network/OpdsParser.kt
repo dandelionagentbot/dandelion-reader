@@ -48,7 +48,19 @@ class OpdsParser {
                     ?: meta.firstOrNull { it.attr("property") == "belongs-to-collection" }?.text?.trim()
                     ?: Regex("(?im)^\\s*SERIES:\\s*(.+)$").find(description)?.groupValues?.get(1).orEmpty()
                 val pdf = acquisitions.firstOrNull { it.type.substringBefore(';').trim().lowercase() in setOf("application/pdf", "application/x-pdf") }
-                    ?: acquisitions.firstOrNull { it.title.equals("PDF", true) && it.type.substringBefore(';').trim().lowercase() in listOf("application/octet-stream", "") }
+                    ?: acquisitions.firstOrNull {
+                        val mime = it.type.substringBefore(';').trim().lowercase()
+                        val path = it.href.substringBefore('?').lowercase()
+                        (it.title.equals("PDF", true) || path.endsWith("/pdf") || path.endsWith("/pdf/") || path.endsWith(".pdf")) &&
+                            mime in setOf("application/octet-stream", "binary/octet-stream", "")
+                    }
+                val epub = acquisitions.firstOrNull { it.type.substringBefore(';').trim().lowercase() in setOf("application/epub+zip", "application/epub") }
+                    ?: acquisitions.firstOrNull {
+                        val mime = it.type.substringBefore(';').trim().lowercase()
+                        val path = it.href.substringBefore('?').lowercase()
+                        (it.title.equals("EPUB", true) || path.endsWith("/epub") || path.endsWith("/epub/") || path.endsWith(".epub")) &&
+                            mime in setOf("application/octet-stream", "binary/octet-stream", "")
+                    }
                 val formats = acquisitions.mapNotNull(::formatLabel).distinct()
                 val language = entry.value("language")
                 val publisher = entry.value("publisher")
@@ -67,6 +79,7 @@ class OpdsParser {
                     id = stableHash("$libraryKey|$id"), libraryKey = libraryKey, remoteId = id,
                     title = title, authors = authors, description = description, tags = tags, series = series,
                     coverUrl = cover?.href, pdfUrl = pdf?.href, pdfBytes = pdf?.length ?: 0,
+                    epubUrl = epub?.href, epubBytes = epub?.length ?: 0,
                     revision = updated, seenAt = generation,
                     publishedAt = publishedAt, language = language, publisher = publisher, isbn = isbn, formats = formats,
                     searchText = normalizeSearch(listOf(title, authors.joinToString(" "), tags.joinToString(" "), series, publisher, isbn, language, description).joinToString(" ")),
@@ -164,7 +177,7 @@ class OpdsParser {
             val mime = link.type.substringBefore(';').trim().lowercase()
             return when {
                 mime in setOf("application/pdf", "application/x-pdf") -> "PDF"
-                mime == "application/epub+zip" -> "EPUB"
+                mime in setOf("application/epub+zip", "application/epub") -> "EPUB"
                 mime in setOf("application/x-mobipocket-ebook", "application/vnd.amazon.ebook") -> "MOBI"
                 mime == "application/vnd.amazon.mobi8-ebook" -> "AZW3"
                 mime in setOf("application/vnd.comicbook+zip", "application/x-cbz") -> "CBZ"

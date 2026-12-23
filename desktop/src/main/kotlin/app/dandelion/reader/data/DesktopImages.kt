@@ -351,7 +351,10 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
             }
             val pdf = db.getDownload(book.id)?.takeIf { it.state == DownloadEntity.READY }?.path ?: return@withContext null
             cached(firstPageKey(book), book.coverPath, { db.setBookCover(book.id, it) }) { tmp ->
-                Loader.loadPDF(File(pdf), DesktopPdfEngine.pdfStreamCache()).use { renderFirstPageCover(it, tmp) }
+                if (pdf.endsWith(".epub", true)) {
+                    val epub = app.dandelion.reader.epub.EpubBook.open(File(pdf))
+                    tmp.writeBytes(epub.image(requireNotNull(epub.cover)))
+                } else Loader.loadPDF(File(pdf), DesktopPdfEngine.pdfStreamCache()).use { renderFirstPageCover(it, tmp) }
             }
         }
     }

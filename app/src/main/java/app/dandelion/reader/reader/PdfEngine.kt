@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.graphics.pdf.LoadParams
 import android.graphics.pdf.PdfRenderer
+import android.graphics.pdf.RenderParams
 import android.graphics.pdf.models.selection.SelectionBoundary
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -21,7 +22,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.*
 
-data class RenderKey(val page: Int, val level: Int = 0, val x: Int = 0, val y: Int = 0)
+data class RenderKey(
+    val page: Int,
+    val level: Int = 0,
+    val x: Int = 0,
+    val y: Int = 0,
+    val exactWidth: Int = 0,
+)
 
 /**
  * High-throughput PDF rendering engine with:
@@ -246,8 +253,13 @@ class PdfEngine private constructor(
         if (bitmap(key) != null) return true
         if (key.level > 0 && key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE) {
             val cached = bestFullPageEntry(key.page)
-            if (cached != null && isAcceptableFullPageLevel(cached.first.level, key.level)) {
-                return true
+            if (cached != null) {
+                if (key.exactWidth > 0) {
+                    return cached.first.exactWidth > 0 && abs(cached.first.exactWidth - key.exactWidth) <= 2
+                }
+                if (isAcceptableFullPageLevel(cached.first.level, key.level)) {
+                    return true
+                }
             }
         }
         return false
@@ -469,7 +481,6 @@ class PdfEngine private constructor(
         )
         val effectiveW = if (doublePage && !continuous) (viewportWidthPx / 2f).coerceAtLeast(180f) else viewportWidthPx.toFloat()
         val effectiveH = viewportHeightPx.toFloat()
-        val quality = min(1f, sqrt(fullPageBudget / (viewportWidthPx.toFloat() * viewportHeightPx * 4f * 1.8f)))
         for (p in targets) {
             if (cropEnabled && !crops.containsKey(p)) {
                 keys += RenderKey(p)
@@ -483,12 +494,11 @@ class PdfEngine private constructor(
             } else {
                 min(effectiveW / croppedW, effectiveH / croppedH)
             }
-            val level = levelForScale(fittedScale * quality)
-            val renderScale = scaleForLevel(level)
-            val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
-            val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
-            if (canUseFullPage(fullW, fullH)) {
-                keys += RenderKey(p, level, FULL_PAGE_TILE, FULL_PAGE_TILE)
+            val exactW = (croppedW * fittedScale).roundToInt().coerceIn(64, MAX_SINGLE_PASS_WIDTH)
+            val exactH = (croppedH * (exactW / croppedW)).roundToInt().coerceAtLeast(1)
+            val level = levelForScale(exactW / croppedW)
+            if (canUseFullPage(exactW, exactH)) {
+                keys += RenderKey(p, level, FULL_PAGE_TILE, FULL_PAGE_TILE, exactWidth = exactW)
             } else {
                 keys += RenderKey(p)
             }
@@ -691,14 +701,18 @@ class PdfEngine private constructor(
         val size = pageList[key.page]
         val isPreview = key.level == 0
         val isFullPage = !isPreview && key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE
-        val scale = if (isPreview) previewScale(key.page) else scaleForLevel(key.level)
         val crop = if (isPreview) PageCrop() else cropFor(key.page)
-        val sourceW = size.width * crop.widthFraction
-        val sourceH = size.height * crop.heightFraction
+        val sourceW = (size.width * crop.widthFraction).coerceAtLeast(1f)
+        val sourceH = (size.height * crop.heightFraction).coerceAtLeast(1f)
         val originX = size.width * crop.left
         val originY = size.height * crop.top
-        val fullWidth = ceil(sourceW * scale).toInt().coerceAtLeast(1)
-        val fullHeight = ceil(sourceH * scale).toInt().coerceAtLeast(1)
+        val scale = when {
+            isPreview -> previewScale(key.page)
+            isFullPage && key.exactWidth > 0 -> key.exactWidth.toFloat() / sourceW
+            else -> scaleForLevel(key.level)
+        }
+        val fullWidth = if (isFullPage && key.exactWidth > 0) key.exactWidth else ceil(sourceW * scale).toInt().coerceAtLeast(1)
+        val fullHeight = if (isFullPage && key.exactWidth > 0) (sourceH * scale).roundToInt().coerceAtLeast(1) else ceil(sourceH * scale).toInt().coerceAtLeast(1)
         val x = if (isPreview || isFullPage) 0 else key.x * TILE
         val y = if (isPreview || isFullPage) 0 else key.y * TILE
         val width = if (isPreview || isFullPage) fullWidth else min(TILE, fullWidth - x)
@@ -712,7 +726,14 @@ class PdfEngine private constructor(
                 setScale(scale, scale)
                 postTranslate(-(originX * scale + x.toFloat()), -(originY * scale + y.toFloat()))
             }
-            openedPage.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            if (Build.VERSION.SDK_INT >= 35) {
+                val params = RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY)
+                    .setRenderFlags(RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS or RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS)
+                    .build()
+                openedPage.render(bitmap, null, matrix, params)
+            } else {
+                openedPage.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            }
         } catch (error: Throwable) { bitmap.recycle(); throw error }
         // Piggyback native link extraction on API 35+ while openedPage is already hot in PDFium.
         if (Build.VERSION.SDK_INT >= 35 && linksCache.get(key.page) == null) {

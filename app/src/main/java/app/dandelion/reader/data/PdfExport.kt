@@ -32,22 +32,21 @@ object PdfExport {
 
     fun fileProviderAuthority(context: Context): String = "${context.packageName}.fileprovider"
 
-    /** Produces a clean, cross-platform safe `.pdf` filename from a book title. */
-    fun sanitizePdfFileName(title: String): String {
+    /** Produces a clean, cross-platform safe filename for the given book format. */
+    fun sanitizeBookFileName(title: String, format: BookFormat = BookFormat.PDF): String {
         val cleaned = ILLEGAL_CHARS.replace(title, " ")
             .let { WHITESPACE.replace(it, " ") }
             .trimEnd { it == '.' || it.isWhitespace() }
             .trimStart()
-        val withoutExt = if (cleaned.endsWith(".pdf", ignoreCase = true)) {
-            cleaned.dropLast(4)
-        } else {
-            cleaned
-        }
+        val withoutExt = cleaned.replace(Regex("(?i)\\.(pdf|epub)$"), "")
         val trimmed = withoutExt.trim { it == '.' || it.isWhitespace() }
         val truncated = truncateSafe(trimmed, MAX_STEM_LENGTH).trim { it == '.' || it.isWhitespace() }
         val stem = truncated.ifBlank { "book" }
-        return "$stem.pdf"
+        return "$stem.${format.extension}"
     }
+
+    /** Produces a clean, cross-platform safe `.pdf` filename from a book title. */
+    fun sanitizePdfFileName(title: String): String = sanitizeBookFileName(title, BookFormat.PDF)
 
     private fun truncateSafe(value: String, maxChars: Int): String {
         if (value.length <= maxChars) return value
@@ -73,9 +72,10 @@ object PdfExport {
         val sharedRoot = File(context.cacheDir, SHARED_DIR).apply { mkdirs() }
         pruneStaleSharedEntries(sharedRoot, nowMs)
 
+        val format = BookFormat.fromPath(source.path)
         val bucket = File(sharedRoot, stableHash(bookId).take(12)).apply { mkdirs() }
         bucket.listFiles()?.forEach { it.delete() }
-        val target = File(bucket, sanitizePdfFileName(title))
+        val target = File(bucket, sanitizeBookFileName(title, format))
 
         // Hardlink when possible (0ms, zero extra disk space on the same partition); copy otherwise.
         val linked = runCatching {
@@ -111,9 +111,10 @@ object PdfExport {
     }
 
     fun shareIntent(context: Context, stagedFile: File, title: String): Intent {
+        val format = BookFormat.fromPath(stagedFile.path)
         val uri = FileProvider.getUriForFile(context, fileProviderAuthority(context), stagedFile)
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"
+            type = format.mime
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_TITLE, stagedFile.name)
@@ -128,19 +129,20 @@ object PdfExport {
     @RequiresApi(Build.VERSION_CODES.Q)
     fun exportToDownloads(context: Context, source: File, title: String): PdfExportResult {
         if (!source.isFile || source.length() <= 0L) {
-            throw IOException("The downloaded PDF could not be found.")
+            throw IOException("The downloaded book could not be found.")
         }
         val available = runCatching { Environment.getExternalStorageDirectory().usableSpace }.getOrDefault(Long.MAX_VALUE)
         if (available < source.length() + 4L * 1024 * 1024) {
             throw InsufficientStorageException()
         }
 
-        val fileName = sanitizePdfFileName(title)
+        val format = BookFormat.fromPath(source.path)
+        val fileName = sanitizeBookFileName(title, format)
         val resolver = context.contentResolver
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$EXPORT_SUBFOLDER"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-            put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+            put(MediaStore.Downloads.MIME_TYPE, format.mime)
             put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
