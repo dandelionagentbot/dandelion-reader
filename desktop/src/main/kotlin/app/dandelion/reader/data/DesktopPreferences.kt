@@ -61,6 +61,14 @@ enum class SidebarWidthPreset(val label: String, val widthDp: Int) {
     WIDE("Wide", 276),
 }
 
+enum class ReaderProgressBarPosition(val label: String) {
+    BOTTOM("Bottom"),
+    TOP("Top"),
+    LEFT("Left"),
+    RIGHT("Right"),
+    HIDDEN("Off"),
+}
+
 fun defaultSidebarItems(): List<SidebarItemConfig> =
     SidebarItemId.entries.map { SidebarItemConfig(it, it.defaultVisible) }
 
@@ -119,14 +127,73 @@ data class DesktopAppPreferences(
     val shelfmarkFormatFilter: String = "ALL",
     val shelfmarkReleaseSort: String = "PDF_FIRST",
     val shelfmarkRecentQueries: List<String> = emptyList(),
-    // Configurable Left Column settings
+    // Configurable Left Column & resizable panel widths (null = default size)
     val sidebarCollapsed: Boolean = false,
     val sidebarWidthPreset: SidebarWidthPreset = SidebarWidthPreset.STANDARD,
     val sidebarShowSectionLabels: Boolean = true,
     val sidebarShowBadges: Boolean = true,
     val sidebarItems: List<SidebarItemConfig> = defaultSidebarItems(),
+    val leftSidebarWidthDp: Int? = null,
+    val bookDetailWidthDp: Int? = null,
+    val shelfmarkPanelWidthDp: Int? = null,
+    val mangaDetailWidthDp: Int? = null,
+    val filterPanelWidthDp: Int? = null,
+    val readerPanelWidthDp: Int? = null,
     val readerLeftPanelOpen: Boolean = true,
-)
+    val readerProgressBarPosition: ReaderProgressBarPosition = ReaderProgressBarPosition.BOTTOM,
+) {
+    val effectiveLeftSidebarWidthDp: Int
+        get() = (leftSidebarWidthDp ?: sidebarWidthPreset.widthDp).coerceIn(MIN_LEFT_SIDEBAR_DP, MAX_LEFT_SIDEBAR_DP)
+
+    val effectiveBookDetailWidthDp: Int
+        get() = (bookDetailWidthDp ?: DEFAULT_BOOK_DETAIL_DP).coerceIn(MIN_RIGHT_PANEL_DP, MAX_RIGHT_PANEL_DP)
+
+    val effectiveShelfmarkPanelWidthDp: Int
+        get() = (shelfmarkPanelWidthDp ?: DEFAULT_SHELFMARK_PANEL_DP).coerceIn(MIN_RIGHT_PANEL_DP, MAX_RIGHT_PANEL_DP)
+
+    val effectiveMangaDetailWidthDp: Int
+        get() = (mangaDetailWidthDp ?: DEFAULT_MANGA_DETAIL_DP).coerceIn(MIN_RIGHT_PANEL_DP, MAX_RIGHT_PANEL_DP)
+
+    val effectiveFilterPanelWidthDp: Int
+        get() = (filterPanelWidthDp ?: DEFAULT_FILTER_PANEL_DP).coerceIn(MIN_RIGHT_PANEL_DP, MAX_RIGHT_PANEL_DP)
+
+    val effectiveReaderPanelWidthDp: Int
+        get() = (readerPanelWidthDp ?: DEFAULT_READER_PANEL_DP).coerceIn(MIN_READER_PANEL_DP, MAX_READER_PANEL_DP)
+
+    val hasCustomPanelSizes: Boolean
+        get() = leftSidebarWidthDp != null ||
+            sidebarWidthPreset != SidebarWidthPreset.STANDARD ||
+            bookDetailWidthDp != null ||
+            shelfmarkPanelWidthDp != null ||
+            mangaDetailWidthDp != null ||
+            filterPanelWidthDp != null ||
+            readerPanelWidthDp != null
+
+    fun withDefaultPanelSizes(): DesktopAppPreferences = copy(
+        sidebarWidthPreset = SidebarWidthPreset.STANDARD,
+        leftSidebarWidthDp = null,
+        bookDetailWidthDp = null,
+        shelfmarkPanelWidthDp = null,
+        mangaDetailWidthDp = null,
+        filterPanelWidthDp = null,
+        readerPanelWidthDp = null,
+    )
+
+    companion object {
+        const val MIN_LEFT_SIDEBAR_DP = 172
+        const val MAX_LEFT_SIDEBAR_DP = 440
+        const val MIN_RIGHT_PANEL_DP = 260
+        const val MAX_RIGHT_PANEL_DP = 680
+        const val MIN_READER_PANEL_DP = 220
+        const val MAX_READER_PANEL_DP = 520
+
+        const val DEFAULT_BOOK_DETAIL_DP = 336
+        const val DEFAULT_SHELFMARK_PANEL_DP = 380
+        const val DEFAULT_MANGA_DETAIL_DP = 380
+        const val DEFAULT_FILTER_PANEL_DP = 320
+        const val DEFAULT_READER_PANEL_DP = 292
+    }
+}
 
 class DesktopPreferences(private val file: File) {
     private val mutable = MutableStateFlow(load().also { AppI18n.currentLanguage = it.appLanguage })
@@ -219,7 +286,14 @@ class DesktopPreferences(private val file: File) {
                 sidebarShowSectionLabels = j.optBoolean("sidebarShowSectionLabels", true),
                 sidebarShowBadges = j.optBoolean("sidebarShowBadges", true),
                 sidebarItems = sidebarItems,
+                leftSidebarWidthDp = j.optNullableInt("leftSidebarWidthDp")?.coerceIn(DesktopAppPreferences.MIN_LEFT_SIDEBAR_DP, DesktopAppPreferences.MAX_LEFT_SIDEBAR_DP),
+                bookDetailWidthDp = j.optNullableInt("bookDetailWidthDp")?.coerceIn(DesktopAppPreferences.MIN_RIGHT_PANEL_DP, DesktopAppPreferences.MAX_RIGHT_PANEL_DP),
+                shelfmarkPanelWidthDp = j.optNullableInt("shelfmarkPanelWidthDp")?.coerceIn(DesktopAppPreferences.MIN_RIGHT_PANEL_DP, DesktopAppPreferences.MAX_RIGHT_PANEL_DP),
+                mangaDetailWidthDp = j.optNullableInt("mangaDetailWidthDp")?.coerceIn(DesktopAppPreferences.MIN_RIGHT_PANEL_DP, DesktopAppPreferences.MAX_RIGHT_PANEL_DP),
+                filterPanelWidthDp = j.optNullableInt("filterPanelWidthDp")?.coerceIn(DesktopAppPreferences.MIN_RIGHT_PANEL_DP, DesktopAppPreferences.MAX_RIGHT_PANEL_DP),
+                readerPanelWidthDp = j.optNullableInt("readerPanelWidthDp")?.coerceIn(DesktopAppPreferences.MIN_READER_PANEL_DP, DesktopAppPreferences.MAX_READER_PANEL_DP),
                 readerLeftPanelOpen = j.optBoolean("readerLeftPanelOpen", true),
+                readerProgressBarPosition = runCatching { ReaderProgressBarPosition.valueOf(j.optString("readerProgressBarPosition")) }.getOrDefault(ReaderProgressBarPosition.BOTTOM),
             )
         }.getOrDefault(DesktopAppPreferences())
     }
@@ -287,7 +361,14 @@ class DesktopPreferences(private val file: File) {
             .put("sidebarShowSectionLabels", p.sidebarShowSectionLabels)
             .put("sidebarShowBadges", p.sidebarShowBadges)
             .put("sidebarItems", sidebarArr)
+            .put("leftSidebarWidthDp", p.leftSidebarWidthDp ?: JSONObject.NULL)
+            .put("bookDetailWidthDp", p.bookDetailWidthDp ?: JSONObject.NULL)
+            .put("shelfmarkPanelWidthDp", p.shelfmarkPanelWidthDp ?: JSONObject.NULL)
+            .put("mangaDetailWidthDp", p.mangaDetailWidthDp ?: JSONObject.NULL)
+            .put("filterPanelWidthDp", p.filterPanelWidthDp ?: JSONObject.NULL)
+            .put("readerPanelWidthDp", p.readerPanelWidthDp ?: JSONObject.NULL)
             .put("readerLeftPanelOpen", p.readerLeftPanelOpen)
+            .put("readerProgressBarPosition", p.readerProgressBarPosition.name)
 
         val tmp = File(file.parentFile, "${file.name}.tmp")
         tmp.writeText(json.toString(2), Charsets.UTF_8)
@@ -296,4 +377,7 @@ class DesktopPreferences(private val file: File) {
             tmp.delete()
         }
     }
+
+    private fun JSONObject.optNullableInt(key: String): Int? =
+        if (has(key) && !isNull(key)) optInt(key) else null
 }

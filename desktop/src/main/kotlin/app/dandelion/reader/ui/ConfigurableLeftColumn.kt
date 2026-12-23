@@ -1,12 +1,16 @@
 package app.dandelion.reader.ui
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,13 +18,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.*
+import java.awt.Cursor
+import kotlin.math.roundToInt
 
 enum class DesktopDestination {
     BOOKS_LIBRARY,
@@ -128,7 +140,80 @@ fun <T> CleanSegmentedTray(
 }
 
 /**
+ * Interactive vertical border that lets users resize adjacent left or right panels by dragging
+ * with the mouse. Shows a horizontal resize cursor on hover and highlights cleanly while dragged.
+ *
+ * @param dragDirection +1f for a left-side panel (dragging right widens it), -1f for a right-side panel (dragging left widens it).
+ */
+@Composable
+fun ResizablePanelDivider(
+    currentWidthDp: Float,
+    minWidthDp: Float,
+    maxWidthDp: Float,
+    dragDirection: Float,
+    onWidthPreview: (Float) -> Unit,
+    onWidthCommit: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current.density
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+    val latestWidth by rememberUpdatedState(currentWidthDp)
+    val latestPreview by rememberUpdatedState(onWidthPreview)
+    val latestCommit by rememberUpdatedState(onWidthCommit)
+    val resizeCursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)) }
+
+    Box(
+        modifier = modifier
+            .width(7.dp)
+            .fillMaxHeight()
+            .hoverable(interactionSource)
+            .pointerHoverIcon(resizeCursor)
+            .pointerInput(minWidthDp, maxWidthDp, dragDirection, density) {
+                var liveWidth = latestWidth
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        liveWidth = latestWidth
+                    },
+                    onHorizontalDrag = { change, dragAmountPx ->
+                        change.consume()
+                        val deltaDp = (dragAmountPx / density) * dragDirection
+                        liveWidth = (liveWidth + deltaDp).coerceIn(minWidthDp, maxWidthDp)
+                        latestPreview(liveWidth)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        latestCommit(liveWidth.roundToInt().coerceIn(minWidthDp.roundToInt(), maxWidthDp.roundToInt()))
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        latestCommit(liveWidth.roundToInt().coerceIn(minWidthDp.roundToInt(), maxWidthDp.roundToInt()))
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (dragging || hovered) 2.dp else 1.dp)
+                .fillMaxHeight()
+                .background(
+                    when {
+                        dragging -> Ink.Accent
+                        hovered -> Ink.Accent.copy(alpha = 0.65f)
+                        else -> Ink.Line
+                    },
+                ),
+        )
+    }
+}
+
+/**
  * Sleek desktop-native rounded search bar (pill-rounded, compact 40dp height, clean BasicTextField).
+ * When [onSubmit] is provided, the search button is integrated directly inside the bar as a single
+ * unified pill, and pressing Enter or Tab submits the search immediately.
  */
 @Composable
 fun DesktopSearchBar(
@@ -136,14 +221,22 @@ fun DesktopSearchBar(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    onSubmit: (() -> Unit)? = null,
+    submitEnabled: Boolean = value.isNotBlank(),
+    submitBusy: Boolean = false,
+    submitLabel: String? = null,
+    submitIcon: ImageVector? = null,
+    submitHighlighted: Boolean = false,
+    onClear: (() -> Unit)? = null,
 ) {
+    val canSubmit = onSubmit != null && submitEnabled && !submitBusy
     Row(
         modifier = modifier
             .height(40.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(Ink.Surface)
             .border(0.75.dp, Ink.Line.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
-            .padding(horizontal = 14.dp),
+            .padding(start = 14.dp, end = if (onSubmit != null) 3.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Symbols.Search, null, tint = Ink.Muted, modifier = Modifier.size(16.dp))
@@ -154,7 +247,33 @@ fun DesktopSearchBar(
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(Ink.Accent),
-            modifier = Modifier.weight(1f),
+            keyboardOptions = KeyboardOptions(imeAction = if (onSubmit != null) ImeAction.Search else ImeAction.Done),
+            keyboardActions = KeyboardActions(
+                onSearch = {
+                    if (canSubmit) onSubmit?.invoke()
+                },
+                onDone = {
+                    if (canSubmit) onSubmit?.invoke()
+                },
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .onPreviewKeyEvent { ev ->
+                    if (onSubmit == null || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val isEnter = ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                    val isPlainTab = ev.key == Key.Tab && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isAltPressed
+                    when {
+                        isEnter -> {
+                            if (canSubmit) onSubmit()
+                            true
+                        }
+                        isPlainTab && value.isNotBlank() -> {
+                            if (canSubmit) onSubmit()
+                            true
+                        }
+                        else -> false
+                    }
+                },
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
@@ -171,9 +290,66 @@ fun DesktopSearchBar(
             },
         )
         if (value.isNotEmpty()) {
-            Spacer(Modifier.width(6.dp))
-            IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(22.dp)) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = {
+                    onValueChange("")
+                    onClear?.invoke()
+                },
+                modifier = Modifier.size(26.dp),
+            ) {
                 Icon(Symbols.Cancel, t("Clear", "Borrar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+            }
+        }
+        if (onSubmit != null) {
+            Spacer(Modifier.width(4.dp))
+            val activeBg = when {
+                submitBusy -> Ink.Accent.copy(alpha = 0.22f)
+                submitHighlighted -> Ink.Accent.copy(alpha = 0.2f)
+                canSubmit -> Ink.Accent
+                else -> Ink.Raised
+            }
+            val activeFg = when {
+                submitBusy -> Ink.Accent
+                submitHighlighted -> Ink.Accent
+                canSubmit -> Ink.OnAccent
+                else -> Ink.Muted.copy(alpha = 0.7f)
+            }
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(activeBg)
+                    .then(
+                        if (canSubmit) {
+                            Modifier
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = onSubmit)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (submitBusy) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = activeFg,
+                        modifier = Modifier.size(13.dp),
+                    )
+                } else if (submitIcon != null) {
+                    Icon(submitIcon, null, tint = activeFg, modifier = Modifier.size(14.dp))
+                }
+                Text(
+                    text = submitLabel ?: if (submitBusy) t("Searching…", "Buscando…") else t("Search", "Buscar"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = activeFg,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -228,14 +404,16 @@ fun ConfigurableLeftColumn(
     destination: DesktopDestination,
     badges: LeftColumnBadges,
     activeServerLabel: String,
+    widthDpOverride: Float? = null,
     onSwitchMode: (AppMode) -> Unit,
     onSelectDestination: (DesktopDestination) -> Unit,
     onTriggerAction: (SidebarItemId) -> Unit,
     onToggleCollapsed: () -> Unit,
     onOpenCustomizer: () -> Unit,
+    onResetPanelSizes: () -> Unit = {},
 ) {
     val compact = preferences.sidebarCollapsed
-    val columnWidth = if (compact) 68.dp else preferences.sidebarWidthPreset.widthDp.dp
+    val columnWidth = if (compact) 68.dp else (widthDpOverride ?: preferences.effectiveLeftSidebarWidthDp.toFloat()).dp
     val appMode = preferences.appMode
 
     val visibleItems = remember(preferences.sidebarItems, appMode) {
@@ -259,8 +437,7 @@ fun ConfigurableLeftColumn(
         color = Ink.Surface,
         modifier = Modifier
             .width(columnWidth)
-            .fillMaxHeight()
-            .animateContentSize(),
+            .fillMaxHeight(),
     ) {
         Column(
             modifier = Modifier
@@ -463,17 +640,70 @@ fun ConfigurableLeftColumn(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     LeftColumnButton(Symbols.Edit, t("Customize column", "Personalizar columna"), true, false, false, onClick = onOpenCustomizer)
+                    LeftColumnButton(
+                        icon = Symbols.Restart,
+                        label = t("Reset panel sizes", "Restablecer tamaños"),
+                        compact = true,
+                        selected = false,
+                        activeHighlight = preferences.hasCustomPanelSizes,
+                        onClick = onResetPanelSizes,
+                    )
                     LeftColumnButton(Symbols.Forward, t("Expand column", "Expandir columna"), true, false, false, onClick = onToggleCollapsed)
                 }
             } else {
-                LeftColumnButton(
-                    icon = Symbols.Edit,
-                    label = t("Customize column", "Personalizar columna"),
-                    compact = false,
-                    selected = false,
-                    activeHighlight = false,
-                    onClick = onOpenCustomizer,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        LeftColumnButton(
+                            icon = Symbols.Edit,
+                            label = t("Customize column", "Personalizar columna"),
+                            compact = false,
+                            selected = false,
+                            activeHighlight = false,
+                            onClick = onOpenCustomizer,
+                        )
+                    }
+                    val resetLabel = t("Reset panel sizes", "Restablecer tamaños de paneles")
+                    @OptIn(ExperimentalFoundationApi::class)
+                    TooltipArea(
+                        tooltip = {
+                            Surface(
+                                color = Ink.Raised,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(0.5.dp, Ink.Line),
+                                shadowElevation = 4.dp,
+                            ) {
+                                Text(
+                                    text = resetLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Ink.Text,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            }
+                        },
+                        delayMillis = 350,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (preferences.hasCustomPanelSizes) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = onResetPanelSizes),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Symbols.Restart,
+                                contentDescription = resetLabel,
+                                tint = if (preferences.hasCustomPanelSizes) Ink.Accent else Ink.Muted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -618,7 +848,7 @@ fun LeftColumnCustomizerDialog(
                             onUpdatePreferences { it.copy(sidebarCollapsed = true) }
                         } else {
                             val preset = SidebarWidthPreset.entries.first { it.name == choice }
-                            onUpdatePreferences { it.copy(sidebarCollapsed = false, sidebarWidthPreset = preset) }
+                            onUpdatePreferences { it.copy(sidebarCollapsed = false, sidebarWidthPreset = preset, leftSidebarWidthDp = null) }
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -731,9 +961,8 @@ fun LeftColumnCustomizerDialog(
                     TextButton(
                         onClick = {
                             onUpdatePreferences {
-                                it.copy(
+                                it.withDefaultPanelSizes().copy(
                                     sidebarCollapsed = false,
-                                    sidebarWidthPreset = SidebarWidthPreset.STANDARD,
                                     sidebarShowSectionLabels = true,
                                     sidebarShowBadges = true,
                                     sidebarItems = defaultSidebarItems(),

@@ -3,10 +3,13 @@ package app.dandelion.reader.ui
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -17,9 +20,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -28,6 +34,7 @@ import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.network.*
 import java.io.File
+import kotlin.math.roundToInt
 
 data class DesktopBookFilter(
     val query: String = "",
@@ -269,10 +276,21 @@ fun DesktopBooksWorkspace(
             }
         }
 
-        // Right-hand Inspector: Filter & View Panel OR Book Detail Panel
+        // Right-hand Inspector: Filter & View Panel OR Book Detail Panel (resizable)
         if (showFilterInspector) {
-            VerticalDivider(color = Ink.Line)
+            var filterWidthDp by remember(preferences.filterPanelWidthDp) {
+                mutableStateOf(preferences.effectiveFilterPanelWidthDp.toFloat())
+            }
+            ResizablePanelDivider(
+                currentWidthDp = filterWidthDp,
+                minWidthDp = DesktopAppPreferences.MIN_RIGHT_PANEL_DP.toFloat(),
+                maxWidthDp = DesktopAppPreferences.MAX_RIGHT_PANEL_DP.toFloat(),
+                dragDirection = -1f,
+                onWidthPreview = { filterWidthDp = it },
+                onWidthCommit = { committed -> onUpdatePreferences { it.copy(filterPanelWidthDp = committed) } },
+            )
             BooksFilterInspectorPanel(
+                widthDp = filterWidthDp,
                 allBooks = allBooks,
                 filter = filter,
                 preferences = preferences,
@@ -281,8 +299,19 @@ fun DesktopBooksWorkspace(
                 onClose = onCloseFilterInspector,
             )
         } else if (selectedBook != null) {
-            VerticalDivider(color = Ink.Line)
+            var detailWidthDp by remember(preferences.bookDetailWidthDp) {
+                mutableStateOf(preferences.effectiveBookDetailWidthDp.toFloat())
+            }
+            ResizablePanelDivider(
+                currentWidthDp = detailWidthDp,
+                minWidthDp = DesktopAppPreferences.MIN_RIGHT_PANEL_DP.toFloat(),
+                maxWidthDp = DesktopAppPreferences.MAX_RIGHT_PANEL_DP.toFloat(),
+                dragDirection = -1f,
+                onWidthPreview = { detailWidthDp = it },
+                onWidthCommit = { committed -> onUpdatePreferences { it.copy(bookDetailWidthDp = committed) } },
+            )
             BookDetailInspectorPanel(
+                widthDp = detailWidthDp,
                 item = selectedBook,
                 onOpen = { onOpenBook(selectedBook) },
                 onDownload = { onDownloadBook(selectedBook.book) },
@@ -432,6 +461,7 @@ private fun DesktopBookListRow(
 
 @Composable
 private fun BookDetailInspectorPanel(
+    widthDp: Float,
     item: LibraryBook,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
@@ -447,7 +477,7 @@ private fun BookDetailInspectorPanel(
     val downloading = dl?.active == true
     var editingMeta by remember(book.id) { mutableStateOf(false) }
 
-    Surface(color = Ink.Surface, modifier = Modifier.width(336.dp).fillMaxHeight()) {
+    Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -605,6 +635,7 @@ private fun BookDetailInspectorPanel(
 
 @Composable
 private fun BooksFilterInspectorPanel(
+    widthDp: Float,
     allBooks: List<LibraryBook>,
     filter: DesktopBookFilter,
     preferences: DesktopAppPreferences,
@@ -616,7 +647,7 @@ private fun BooksFilterInspectorPanel(
     val series = remember(allBooks) { allBooks.map { it.book.series }.filter(String::isNotBlank).distinct().sorted().take(12) }
     val tags = remember(allBooks) { allBooks.flatMap { it.book.tags }.distinct().sorted().take(16) }
 
-    Surface(color = Ink.Surface, modifier = Modifier.width(320.dp).fillMaxHeight()) {
+    Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
         val lang = LocalAppLanguage.current
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -726,52 +757,227 @@ private fun BooksFilterInspectorPanel(
     }
 }
 
+enum class DesktopShelfmarkReleaseSort(val label: String) {
+    PDF_FIRST("PDF first"),
+    SEEDERS("Most seeders"),
+    SIZE_ASC("Smallest"),
+    SIZE_DESC("Largest"),
+}
+
+@Composable
+@ReadOnlyComposable
+fun DesktopShelfmarkReleaseSort.localizedLabel(): String =
+    SharedLabels.shelfmarkReleaseSort(name, LocalAppLanguage.current)
+
+data class DesktopShelfmarkSearchUi(
+    val query: String = "",
+    val sort: String = "relevance",
+    val books: List<ShelfmarkBook> = emptyList(),
+    val page: Int = 1,
+    val hasMore: Boolean = false,
+    val totalFound: Int = 0,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+    val hasSearched: Boolean = false,
+)
+
+data class DesktopShelfmarkRecoveryContext(
+    val failedSource: String?,
+    val failedIndexer: String?,
+    val failedMessage: String?,
+    val failedDownloadId: String,
+)
+
+data class DesktopShelfmarkReleasesUi(
+    val book: ShelfmarkBook,
+    val selectedSource: String? = null,
+    val releases: List<ShelfmarkRelease> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    val expandedSearch: Boolean = false,
+    val formatFilter: String = ALL_FILTER,
+    val indexerFilter: String = ALL_FILTER,
+    val releaseSort: DesktopShelfmarkReleaseSort = DesktopShelfmarkReleaseSort.PDF_FIRST,
+    val queueingReleaseId: String? = null,
+    val recovery: DesktopShelfmarkRecoveryContext? = null,
+) {
+    val availableFormats: List<String>
+        get() {
+            val counts = releases
+                .map { it.displayFormat.ifBlank { "OTHER" } }
+                .groupingBy { it }
+                .eachCount()
+            return counts.keys.sortedWith(
+                compareBy<String>(
+                    {
+                        when (it) {
+                            "PDF" -> 0
+                            "EPUB" -> 1
+                            "AZW3" -> 2
+                            "MOBI" -> 3
+                            else -> 4
+                        }
+                    },
+                    { -(counts[it] ?: 0) },
+                    { it },
+                ),
+            )
+        }
+
+    val availableIndexers: List<String>
+        get() = releases
+            .filter { release ->
+                formatFilter == ALL_FILTER ||
+                    release.displayFormat.ifBlank { "OTHER" }.equals(formatFilter, ignoreCase = true)
+            }
+            .mapNotNull { it.indexer?.takeIf { idx -> idx.isNotBlank() } }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .map { it.key }
+
+    val filteredReleases: List<ShelfmarkRelease>
+        get() {
+            val base = releases.filter { release ->
+                val fmtOk = formatFilter == ALL_FILTER ||
+                    release.displayFormat.ifBlank { "OTHER" }.equals(formatFilter, ignoreCase = true)
+                val idxOk = indexerFilter == ALL_FILTER ||
+                    release.indexer.equals(indexerFilter, ignoreCase = true)
+                fmtOk && idxOk
+            }
+            return when (releaseSort) {
+                DesktopShelfmarkReleaseSort.PDF_FIRST -> base.sortedWith(
+                    compareBy<ShelfmarkRelease> { if (it.isPdf) 0 else 1 }
+                        .thenByDescending { it.seeders ?: -1 },
+                )
+                DesktopShelfmarkReleaseSort.SEEDERS -> base.sortedWith(
+                    compareByDescending<ShelfmarkRelease> { it.seeders ?: -1 }
+                        .thenBy { if (it.isPdf) 0 else 1 },
+                )
+                DesktopShelfmarkReleaseSort.SIZE_ASC -> base.sortedWith(
+                    compareBy<ShelfmarkRelease> { it.sizeBytes ?: Long.MAX_VALUE }
+                        .thenBy { if (it.isPdf) 0 else 1 },
+                )
+                DesktopShelfmarkReleaseSort.SIZE_DESC -> base.sortedWith(
+                    compareByDescending<ShelfmarkRelease> { it.sizeBytes ?: -1L }
+                        .thenBy { if (it.isPdf) 0 else 1 },
+                )
+            }
+        }
+
+    companion object {
+        const val ALL_FILTER = "__ALL__"
+    }
+}
+
 @Composable
 fun DesktopShelfmarkWorkspace(
     connected: Boolean,
     libraryBooks: List<LibraryBook>,
+    librarySyncing: Boolean,
+    config: ShelfmarkConfig?,
     status: ShelfmarkStatusSnapshot,
+    statusError: String?,
     sources: List<ShelfmarkReleaseSource>,
-    searchResults: List<ShelfmarkBook>,
-    selectedBook: ShelfmarkBook?,
-    releases: List<ShelfmarkRelease>,
-    searching: Boolean,
-    loadingReleases: Boolean,
+    searchUi: DesktopShelfmarkSearchUi,
+    releasesUi: DesktopShelfmarkReleasesUi?,
+    activityPanelOpen: Boolean,
+    recentQueries: List<String>,
     query: String,
-    formatFilter: String,
+    preferences: DesktopAppPreferences,
+    onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onSelectSort: (String) -> Unit,
+    onLoadMore: () -> Unit,
+    onRemoveRecentQuery: (String) -> Unit,
+    onClearRecentQueries: () -> Unit,
     onSelectBook: (ShelfmarkBook) -> Unit,
+    onCloseReleases: () -> Unit,
+    onSelectReleaseSource: (String) -> Unit,
+    onReloadReleases: () -> Unit,
+    onExpandReleaseSearch: () -> Unit,
     onFormatFilterChange: (String) -> Unit,
+    onIndexerFilterChange: (String) -> Unit,
+    onReleaseSortChange: (DesktopShelfmarkReleaseSort) -> Unit,
     onQueueRelease: (ShelfmarkBook, ShelfmarkRelease) -> Unit,
+    onOpenActivityPanel: () -> Unit,
+    onCloseActivityPanel: () -> Unit,
+    onRefreshStatus: () -> Unit,
     onCancelDownload: (String) -> Unit,
     onRetryDownload: (String) -> Unit,
+    onDismissActivity: (String) -> Unit,
+    onClearFinishedActivity: () -> Unit,
+    onTryAnotherRelease: (ShelfmarkDownloadItem) -> Unit,
+    onRefreshLibrary: () -> Unit,
     onOpenInLibrary: (LibraryBook) -> Unit,
     onOpenServers: () -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
+    val sortOptions = config?.sortOptions ?: ShelfmarkConfig.defaultSortOptions
+
     Row(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
         Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 22.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(t("Browse", "Explorar"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DesktopSearchBar(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        placeholder = t("Search books to download…", "Buscar libros para descargar…"),
-                        modifier = Modifier.width(300.dp),
-                    )
-                    Button(
-                        onClick = { onSearch(query) },
-                        enabled = connected && query.isNotBlank() && !searching,
-                        shape = RoundedCornerShape(20.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                    ) {
-                        Text(if (searching) t("Searching…", "Buscando…") else t("Search", "Buscar"))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(t("Browse", "Explorar"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+                    if (connected) {
+                        IconButton(onClick = onOpenActivityPanel, modifier = Modifier.size(34.dp)) {
+                            Box {
+                                Icon(
+                                    Symbols.Download,
+                                    t("Shelfmark activity", "Actividad de Shelfmark"),
+                                    tint = when {
+                                        status.errorCount > 0 -> Ink.Error
+                                        status.activeCount > 0 -> Ink.Warm
+                                        activityPanelOpen -> Ink.Accent
+                                        else -> Ink.Muted
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                val dotColor = when {
+                                    status.errorCount > 0 -> Ink.Error
+                                    status.activeCount > 0 -> Ink.Warm
+                                    status.completed.isNotEmpty() -> Ink.Accent
+                                    else -> null
+                                }
+                                if (dotColor != null) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 3.dp, y = (-2).dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+                DesktopSearchBar(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = t("Search books via Shelfmark…", "Buscar libros en Shelfmark…"),
+                    onSubmit = { onSearch(query) },
+                    submitEnabled = connected && query.isNotBlank(),
+                    submitBusy = searchUi.loading,
+                    onClear = onClearSearch,
+                    modifier = Modifier.width(380.dp),
+                )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             if (!connected) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -780,88 +986,291 @@ fun DesktopShelfmarkWorkspace(
                         Text(t("Connect Shelfmark", "Conectar Shelfmark"), style = MaterialTheme.typography.headlineMedium)
                         Text(
                             t(
-                                "Search metadata providers, pick PDF/EPUB releases, and track ingest into Calibre-Web.",
-                                "Busca en proveedores de metadatos, elige versiones en PDF o EPUB y sigue su importación en Calibre-Web.",
+                                "Search metadata providers, pick PDF/EPUB releases across Prowlarr, LibGen, Soulseek, or IRC, and track ingest into Calibre-Web.",
+                                "Busca en proveedores de metadatos, elige versiones en PDF o EPUB en Prowlarr, LibGen, Soulseek o IRC y sigue su importación en Calibre-Web.",
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink.Muted,
+                            textAlign = TextAlign.Center,
                         )
-                        Button(onClick = onOpenServers) { Text(t("Configure Shelfmark Server", "Configurar servidor Shelfmark")) }
+                        Button(
+                            onClick = onOpenServers,
+                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                        ) {
+                            Text(t("Configure Shelfmark Server", "Configurar servidor Shelfmark"))
+                        }
                     }
                 }
             } else {
-                // Active downloads banner
-                val activeDownloads = status.active
-                if (activeDownloads.isNotEmpty()) {
-                    Surface(
-                        color = Ink.Surface,
-                        border = BorderStroke(1.dp, Ink.Accent.copy(alpha = 0.45f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                // Activity status strips matching Android
+                val showCompletedSummary = !searchUi.hasSearched && status.errorCount == 0 && status.activeCount == 0 && status.completed.isNotEmpty()
+                if (status.errorCount > 0 || status.activeCount > 0 || showCompletedSummary || statusError != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(t("ACTIVE DOWNLOADS (${activeDownloads.size})", "DESCARGAS ACTIVAS (${activeDownloads.size})"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
-                            activeDownloads.forEach { item ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(item.title, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                        if (status.errorCount > 0) {
+                            val primary = status.errors.first()
+                            Surface(
+                                color = Ink.Surface,
+                                border = BorderStroke(0.5.dp, Ink.Error.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(onClick = onOpenActivityPanel).padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(Modifier.width(3.dp).height(36.dp).clip(RoundedCornerShape(2.dp)).background(Ink.Error))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            if (status.errorCount == 1) t("Download failed · ${primary.title}", "Error de descarga · ${primary.title}")
+                                            else t("${status.errorCount} downloads failed · ${primary.title}", "${status.errorCount} descargas fallidas · ${primary.title}"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Ink.Error,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            primary.statusMessage ?: t("Download failed. Try another source or provider.", "Error de descarga. Prueba con otra fuente o proveedor."),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Ink.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    TextButton(onClick = { onCancelDownload(item.id) }) { Text(t("Cancel", "Cancelar")) }
+                                    TextButton(onClick = { onTryAnotherRelease(primary) }) {
+                                        Text(t("Try another release", "Probar otra versión"), color = Ink.Accent)
+                                    }
                                 }
+                            }
+                        }
+                        if (status.activeCount > 0) {
+                            val current = status.active.first()
+                            Surface(
+                                color = Ink.Surface,
+                                border = BorderStroke(0.5.dp, Ink.Warm.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenActivityPanel),
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            if (status.activeCount == 1) "${current.bucket.localizedLabel()} · ${current.title}"
+                                            else t("${status.activeCount} downloading · ${current.title}", "${status.activeCount} descargando · ${current.title}"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Ink.Text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        current.progress?.let { p ->
+                                            Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(t("Activity", "Actividad"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                                    }
+                                    val prog = current.progress
+                                    if (prog != null && prog > 0f) {
+                                        LinearProgressIndicator(
+                                            progress = { prog },
+                                            modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(1.dp)),
+                                            color = Ink.Warm,
+                                            trackColor = Ink.Line.copy(alpha = 0.5f),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(1.dp)),
+                                            color = Ink.Warm,
+                                            trackColor = Ink.Line.copy(alpha = 0.5f),
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (showCompletedSummary) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable(onClick = onOpenActivityPanel).padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Symbols.Check, null, Modifier.size(14.dp), tint = Ink.Accent)
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    if (status.completed.size == 1) t("1 book downloaded", "1 libro descargado")
+                                    else t("${status.completed.size} books downloaded", "${status.completed.size} libros descargados"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ink.Muted,
+                                )
+                            }
+                        }
+                        if (statusError != null) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Symbols.CloudOff, null, Modifier.size(14.dp), tint = Ink.Muted)
+                                Spacer(Modifier.width(8.dp))
+                                Text(statusError, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                TextButton(onClick = onRefreshStatus) { Text(t("Retry", "Reintentar")) }
                             }
                         }
                     }
                 }
 
-                if (searchResults.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            if (searching) {
-                                t("Searching metadata providers…", "Buscando en proveedores de metadatos…")
-                            } else {
-                                t("Search for a title or author above to browse releases.", "Busca un título o autor arriba para explorar las versiones disponibles.")
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Ink.Muted,
-                        )
+                // Sort options + result count once searched
+                if (searchUi.hasSearched) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(sortOptions, key = { it.value }) { option ->
+                                DesktopShelfmarkPillChip(
+                                    label = SharedLabels.shelfmarkSortOption(option.value, option.label, lang),
+                                    selected = searchUi.sort == option.value,
+                                    onSheet = false,
+                                    onClick = { onSelectSort(option.value) },
+                                )
+                            }
+                        }
+                        if (!searchUi.loading && searchUi.totalFound > 0) {
+                            Text(
+                                t("${searchUi.totalFound} found", "${searchUi.totalFound} encontrados"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                            )
+                        }
                     }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(searchResults, key = { it.stableKey }) { book ->
-                            val match = remember(book, libraryBooks) { findMatchingLibraryBook(book.title, book.authors, libraryBooks) }
-                            val isSel = selectedBook?.stableKey == book.stableKey
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSel) Ink.Raised else Ink.Surface)
-                                    .border(1.dp, if (isSel) Ink.Accent else Ink.Line, RoundedCornerShape(10.dp))
-                                    .clickable { onSelectBook(book) }
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                DesktopCoverArtwork(book, Modifier.size(48.dp, 68.dp).clip(RoundedCornerShape(4.dp)))
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
-                                        if (match != null) {
-                                            Surface(color = Ink.Accent.copy(alpha = 0.2f), shape = RoundedCornerShape(6.dp)) {
-                                                Text(t("In library", "En la biblioteca"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+
+                when {
+                    !searchUi.hasSearched -> {
+                        if (recentQueries.isNotEmpty()) {
+                            Column(Modifier.fillMaxWidth().widthIn(max = 560.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        t("Recent searches", "Búsquedas recientes"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Ink.Muted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = onClearRecentQueries) {
+                                        Text(t("Clear", "Borrar"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                    }
+                                }
+                                recentQueries.forEachIndexed { idx, q ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onSearch(q) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Symbols.Search, null, Modifier.size(15.dp), tint = Ink.Muted)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(q, style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        IconButton(onClick = { onRemoveRecentQuery(q) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Symbols.Close, t("Remove recent search", "Quitar búsqueda reciente"), Modifier.size(14.dp), tint = Ink.Muted)
+                                        }
+                                    }
+                                    if (idx < recentQueries.lastIndex) {
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.widthIn(max = 460.dp),
+                                ) {
+                                    Text(t("Search for a book", "Busca un libro"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                    Text(
+                                        t(
+                                            "Find titles by name, author, or ISBN and pick native PDF or EPUB releases from your configured Shelfmark providers.",
+                                            "Encuentra títulos por nombre, autor o ISBN y elige versiones en PDF o EPUB de tus proveedores configurados en Shelfmark.",
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Ink.Muted,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    searchUi.loading && searchUi.books.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CircularProgressIndicator(Modifier.size(28.dp), color = Ink.Accent, strokeWidth = 2.4.dp)
+                                Text(t("Searching Shelfmark…", "Buscando en Shelfmark…"), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                            }
+                        }
+                    }
+
+                    searchUi.error != null && searchUi.books.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(t("Search failed", "Error en la búsqueda"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Text(searchUi.error, style = MaterialTheme.typography.bodyMedium, color = Ink.Error, textAlign = TextAlign.Center)
+                                OutlinedButton(onClick = { onSearch(searchUi.query.ifBlank { query }) }) {
+                                    Text(t("Try again", "Reintentar"), color = Ink.Accent)
+                                }
+                            }
+                        }
+                    }
+
+                    searchUi.books.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(t("No books found", "No se han encontrado libros"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Text(t("Try a different title, author, or ISBN.", "Prueba con otro título, autor o ISBN."), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 152.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                            contentPadding = PaddingValues(bottom = 28.dp),
+                        ) {
+                            items(searchUi.books, key = { it.stableKey }) { book ->
+                                val match = remember(book, libraryBooks) { findMatchingLibraryBook(book.title, book.authors, libraryBooks) }
+                                val downloadItem = remember(status.items, book.title, book.provider, book.providerId) {
+                                    status.items.firstOrNull { item ->
+                                        (!item.providerId.isNullOrBlank() && item.providerId == book.providerId &&
+                                            (item.provider.isNullOrBlank() || item.provider.equals(book.provider, ignoreCase = true))) ||
+                                            item.title.equals(book.title, ignoreCase = true)
+                                    }
+                                }
+                                val selected = releasesUi?.book?.stableKey == book.stableKey
+                                DesktopShelfmarkBookTile(
+                                    book = book,
+                                    inLibrary = match != null,
+                                    downloadItem = downloadItem,
+                                    selected = selected,
+                                    onClick = { onSelectBook(book) },
+                                )
+                            }
+                            if (searchUi.hasMore) {
+                                item(key = "load_more", span = { GridItemSpan(maxLineSpan) }) {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        if (searchUi.loadingMore) {
+                                            CircularProgressIndicator(Modifier.size(22.dp), color = Ink.Accent, strokeWidth = 2.dp)
+                                        } else {
+                                            OutlinedButton(onClick = onLoadMore) {
+                                                Text(t("Load more results", "Cargar más resultados"), color = Ink.Accent)
                                             }
                                         }
                                     }
-                                    Text(book.authors.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                                    val pubYear = book.publishYear
-                                    if (pubYear != null) {
-                                        Text(pubYear.toString(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                    }
-                                }
-                                if (match != null) {
-                                    OutlinedButton(onClick = { onOpenInLibrary(match) }) { Text(t("Open in Library", "Abrir en la biblioteca")) }
-                                } else {
-                                    Text(t("Inspect releases →", "Ver versiones →"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                                 }
                             }
                         }
@@ -870,61 +1279,544 @@ fun DesktopShelfmarkWorkspace(
             }
         }
 
-        // Right-hand Releases Inspector
-        if (selectedBook != null) {
-            val lang = LocalAppLanguage.current
-            VerticalDivider(color = Ink.Line)
-            Surface(color = Ink.Surface, modifier = Modifier.width(360.dp).fillMaxHeight()) {
-                Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(t("RELEASES", "VERSIONES"), style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.1.sp), color = Ink.Muted)
-                    Text(selectedBook.title, style = MaterialTheme.typography.titleLarge, color = Ink.Text)
-                    CleanSegmentedTray(
-                        options = listOf("ALL", "PDF", "EPUB"),
-                        selected = formatFilter,
-                        labelOf = { if (it == "ALL") tr("All", "Todos", lang) else it },
-                        onSelect = onFormatFilterChange,
-                        modifier = Modifier.fillMaxWidth(),
+        // Right-hand Resizable Inspector: Releases OR Activity
+        if (releasesUi != null || activityPanelOpen) {
+            var panelWidthDp by remember(preferences.shelfmarkPanelWidthDp) {
+                mutableStateOf(preferences.effectiveShelfmarkPanelWidthDp.toFloat())
+            }
+            ResizablePanelDivider(
+                currentWidthDp = panelWidthDp,
+                minWidthDp = DesktopAppPreferences.MIN_RIGHT_PANEL_DP.toFloat(),
+                maxWidthDp = DesktopAppPreferences.MAX_RIGHT_PANEL_DP.toFloat(),
+                dragDirection = -1f,
+                onWidthPreview = { panelWidthDp = it },
+                onWidthCommit = { committed -> onUpdatePreferences { it.copy(shelfmarkPanelWidthDp = committed) } },
+            )
+            if (activityPanelOpen) {
+                ShelfmarkActivityInspectorPanel(
+                    widthDp = panelWidthDp,
+                    status = status,
+                    statusError = statusError,
+                    libraryBooks = libraryBooks,
+                    librarySyncing = librarySyncing,
+                    onRefreshStatus = onRefreshStatus,
+                    onClearFinished = onClearFinishedActivity,
+                    onTryAnother = onTryAnotherRelease,
+                    onRetry = onRetryDownload,
+                    onCancel = onCancelDownload,
+                    onDismiss = onDismissActivity,
+                    onOpenInLibrary = onOpenInLibrary,
+                    onRefreshLibrary = onRefreshLibrary,
+                    onClose = onCloseActivityPanel,
+                )
+            } else if (releasesUi != null) {
+                ShelfmarkReleasesInspectorPanel(
+                    widthDp = panelWidthDp,
+                    ui = releasesUi,
+                    sources = sources,
+                    status = status,
+                    libraryBooks = libraryBooks,
+                    onSelectSource = onSelectReleaseSource,
+                    onReload = onReloadReleases,
+                    onExpandSearch = onExpandReleaseSearch,
+                    onSelectFormat = onFormatFilterChange,
+                    onSelectIndexer = onIndexerFilterChange,
+                    onSelectSort = onReleaseSortChange,
+                    onQueueRelease = { rel -> onQueueRelease(releasesUi.book, rel) },
+                    onRetryDownload = onRetryDownload,
+                    onOpenInLibrary = onOpenInLibrary,
+                    onOpenActivity = onOpenActivityPanel,
+                    onClose = onCloseReleases,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopShelfmarkBookTile(
+    book: ShelfmarkBook,
+    inLibrary: Boolean,
+    downloadItem: ShelfmarkDownloadItem?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Ink.Surface else Color.Transparent)
+            .border(1.dp, if (selected) Ink.Accent.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(10.dp))
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(if (selected) 8.dp else 4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(6.dp))
+                .border(1.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
+        ) {
+            DesktopCoverArtwork(book, Modifier.fillMaxSize())
+            if (inLibrary) {
+                Surface(
+                    color = Ink.Background.copy(alpha = 0.9f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                ) {
+                    Text(
+                        t("In library", "En la biblioteca"),
+                        color = Ink.Accent,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
-                    HorizontalDivider(color = Ink.Line)
-                    val filtered = remember(releases, formatFilter) {
-                        if (formatFilter == "ALL") releases
-                        else releases.filter { it.format.equals(formatFilter, ignoreCase = true) }
+                }
+            }
+            if (downloadItem != null) {
+                val badgeColor = when {
+                    downloadItem.bucket == ShelfmarkQueueBucket.ERROR -> Ink.Error
+                    downloadItem.bucket.isActive -> Ink.Warm
+                    downloadItem.bucket == ShelfmarkQueueBucket.COMPLETE -> Ink.Accent
+                    else -> Ink.Muted
+                }
+                val icon = when {
+                    downloadItem.bucket == ShelfmarkQueueBucket.ERROR -> Symbols.Close
+                    downloadItem.bucket == ShelfmarkQueueBucket.COMPLETE -> Symbols.Check
+                    else -> Symbols.Download
+                }
+                Surface(
+                    Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp),
+                    color = Ink.Background.copy(alpha = 0.9f),
+                    shape = CircleShape,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, downloadItem.bucket.localizedLabel(), Modifier.size(13.dp), tint = badgeColor)
                     }
-                    if (loadingReleases) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Ink.Accent)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            book.title,
+            style = MaterialTheme.typography.titleMedium,
+            color = Ink.Text,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (book.authorText.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                book.authorText,
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val metaLine = listOfNotNull(
+            book.publishYear?.toString(),
+            book.ratingLabel?.substringBefore(" ")?.let { "★ $it" },
+        ).joinToString(" · ")
+        if (metaLine.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                metaLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = Ink.Accent.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShelfmarkReleasesInspectorPanel(
+    widthDp: Float,
+    ui: DesktopShelfmarkReleasesUi,
+    sources: List<ShelfmarkReleaseSource>,
+    status: ShelfmarkStatusSnapshot,
+    libraryBooks: List<LibraryBook>,
+    onSelectSource: (String) -> Unit,
+    onReload: () -> Unit,
+    onExpandSearch: () -> Unit,
+    onSelectFormat: (String) -> Unit,
+    onSelectIndexer: (String) -> Unit,
+    onSelectSort: (DesktopShelfmarkReleaseSort) -> Unit,
+    onQueueRelease: (ShelfmarkRelease) -> Unit,
+    onRetryDownload: (String) -> Unit,
+    onOpenInLibrary: (LibraryBook) -> Unit,
+    onOpenActivity: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var showSynopsis by remember(ui.book.stableKey) { mutableStateOf(false) }
+    val matchedLibraryBook = remember(libraryBooks, ui.book.title, ui.book.authors) {
+        findMatchingLibraryBook(ui.book.title, ui.book.authors, libraryBooks)
+    }
+    val activeSourceDisplay = sources.firstOrNull { it.name == ui.selectedSource }?.displayName
+        ?: ui.selectedSource.orEmpty()
+    val filtered = remember(ui.releases, ui.formatFilter, ui.indexerFilter, ui.releaseSort) { ui.filteredReleases }
+    val formats = remember(ui.releases) { ui.availableFormats }
+    val indexers = remember(ui.releases, ui.formatFilter) { ui.availableIndexers }
+
+    Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.Top,
+        ) {
+            item(key = "top_bar") {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        t("RELEASES", "VERSIONES"),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                        color = Ink.Muted,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (status.activeCount > 0 || status.errorCount > 0) {
+                            TextButton(
+                                onClick = onOpenActivity,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    if (status.errorCount > 0) t("${status.errorCount} failed", "${status.errorCount} con error")
+                                    else t("${status.activeCount} active", "${status.activeCount} activas"),
+                                    color = if (status.errorCount > 0) Ink.Error else Ink.Warm,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
                         }
-                    } else if (filtered.isEmpty()) {
-                        Text(t("No matching releases found.", "No se han encontrado versiones coincidentes."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                    } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(filtered) { rel ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(Ink.Background)
-                                        .border(1.dp, Ink.Line, RoundedCornerShape(9.dp))
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        IconButton(onClick = onReload, enabled = !ui.loading, modifier = Modifier.size(28.dp)) {
+                            Icon(Symbols.Refresh, t("Refresh releases", "Actualizar versiones"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                            Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            item(key = "book_header") {
+                Column(Modifier.padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+                        DesktopCoverArtwork(ui.book, Modifier.size(72.dp, 106.dp).clip(RoundedCornerShape(6.dp)))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                ui.book.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Ink.Text,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (ui.book.authorText.isNotBlank()) {
+                                Text(
+                                    ui.book.authorText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ink.Muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            ui.book.seriesLabel?.let { series ->
+                                Text(series, style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                            }
+                            val chips = listOfNotNull(
+                                ui.book.publishYear?.toString(),
+                                ui.book.ratingLabel?.let { "★ $it" },
+                                ui.book.providerDisplayName.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            if (chips.isNotBlank()) {
+                                Text(chips, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                            }
+                            if (matchedLibraryBook != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Surface(
+                                    onClick = { onOpenInLibrary(matchedLibraryBook) },
+                                    color = Ink.Accent.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(0.5.dp, Ink.Accent.copy(alpha = 0.45f)),
                                 ) {
-                                    Text(rel.title, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        listOfNotNull(
-                                            rel.format?.uppercase(),
-                                            rel.size,
-                                            rel.source,
-                                        ).joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Ink.Muted,
-                                    )
-                                    Button(
-                                        onClick = { onQueueRelease(selectedBook, rel) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                                        modifier = Modifier.fillMaxWidth(),
+                                    Row(
+                                        Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        Text(t("Send to Shelfmark", "Enviar a Shelfmark"))
+                                        Icon(Symbols.Check, null, Modifier.size(12.dp), tint = Ink.Accent)
+                                        Text(t("In library · Open", "En la biblioteca · Abrir"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!ui.book.description.isNullOrBlank()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showSynopsis = !showSynopsis }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(t("Synopsis", "Sinopsis"), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                Icon(
+                                    if (showSynopsis) Symbols.Up else Symbols.Down,
+                                    null,
+                                    Modifier.size(15.dp),
+                                    tint = Ink.Muted,
+                                )
+                            }
+                            if (showSynopsis) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(ui.book.description.take(2_400), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                            }
+                        }
+                    }
+                }
+            }
+
+            ui.recovery?.let { rec ->
+                item(key = "recovery_banner") {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.Top) {
+                        Box(Modifier.padding(top = 2.dp).width(2.5.dp).height(44.dp).clip(RoundedCornerShape(2.dp)).background(Ink.Error))
+                        Spacer(Modifier.width(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val where = listOfNotNull(
+                                rec.failedSource?.takeIf { it.isNotBlank() },
+                                rec.failedIndexer?.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            Text(
+                                if (where.isNotBlank()) t("Previous attempt failed on $where", "El intento anterior falló en $where")
+                                else t("Previous download failed", "La descarga anterior falló"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Ink.Error,
+                            )
+                            if (!rec.failedMessage.isNullOrBlank()) {
+                                Text(rec.failedMessage, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                            }
+                            Text(
+                                t("Pick another provider below or switch to a different source.", "Elige otro proveedor abajo o cambia de fuente."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Release Sources selector (Prowlarr, LibGen, Direct Download, Soulseek, IRC, etc.)
+            item(key = "source_switcher") {
+                Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        t("RELEASE SOURCES", "FUENTES DE VERSIONES"),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                        color = Ink.Muted,
+                    )
+                    if (sources.isEmpty()) {
+                        Text(
+                            t("No ebook release sources are enabled in Shelfmark.", "No hay fuentes de libros electrónicos activadas en Shelfmark."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Error,
+                        )
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            items(sources, key = { it.name }) { source ->
+                                DesktopShelfmarkPillChip(
+                                    label = source.displayName,
+                                    selected = ui.selectedSource == source.name,
+                                    onSheet = true,
+                                    onClick = { onSelectSource(source.name) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sort, Dynamic Format & Provider/Indexer filter chips
+            if (!ui.loading && ui.releases.isNotEmpty()) {
+                item(key = "filters") {
+                    Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(DesktopShelfmarkReleaseSort.entries, key = { "sort_${it.name}" }) { sortOption ->
+                                DesktopShelfmarkFilterTag(
+                                    label = sortOption.localizedLabel(),
+                                    selected = ui.releaseSort == sortOption,
+                                    highlight = sortOption == DesktopShelfmarkReleaseSort.PDF_FIRST,
+                                    onClick = { onSelectSort(sortOption) },
+                                )
+                            }
+                        }
+                        if (formats.size > 1) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item(key = "fmt_all") {
+                                    DesktopShelfmarkFilterTag(
+                                        label = t("All (${ui.releases.size})", "Todos (${ui.releases.size})"),
+                                        selected = ui.formatFilter == DesktopShelfmarkReleasesUi.ALL_FILTER,
+                                        highlight = false,
+                                        onClick = { onSelectFormat(DesktopShelfmarkReleasesUi.ALL_FILTER) },
+                                    )
+                                }
+                                items(formats, key = { "fmt_$it" }) { fmt ->
+                                    val count = ui.releases.count { it.displayFormat.ifBlank { "OTHER" } == fmt }
+                                    DesktopShelfmarkFilterTag(
+                                        label = "$fmt ($count)",
+                                        selected = ui.formatFilter == fmt,
+                                        highlight = fmt == "PDF",
+                                        onClick = { onSelectFormat(fmt) },
+                                    )
+                                }
+                            }
+                        }
+                        if (indexers.size > 1) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item(key = "idx_all") {
+                                    DesktopShelfmarkFilterTag(
+                                        label = t("All providers", "Todos los proveedores"),
+                                        selected = ui.indexerFilter == DesktopShelfmarkReleasesUi.ALL_FILTER,
+                                        highlight = false,
+                                        onClick = { onSelectIndexer(DesktopShelfmarkReleasesUi.ALL_FILTER) },
+                                    )
+                                }
+                                items(indexers.take(15), key = { "idx_$it" }) { idx ->
+                                    DesktopShelfmarkFilterTag(
+                                        label = idx,
+                                        selected = ui.indexerFilter == idx,
+                                        highlight = false,
+                                        onClick = { onSelectIndexer(idx) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            when {
+                ui.loading -> {
+                    item(key = "releases_loading") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(24.dp), color = Ink.Accent, strokeWidth = 2.2.dp)
+                            Text(
+                                if (activeSourceDisplay.isNotBlank()) t("Searching $activeSourceDisplay…", "Buscando en $activeSourceDisplay…")
+                                else t("Searching releases…", "Buscando versiones…"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Ink.Text,
+                            )
+                            Text(
+                                t("Indexer and peer searches can take a few seconds.", "Las búsquedas en indexadores y pares pueden tardar unos segundos."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+
+                ui.error != null -> {
+                    item(key = "releases_error") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                t("Couldn't load releases from $activeSourceDisplay", "No se pudieron cargar versiones de $activeSourceDisplay"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Ink.Error,
+                            )
+                            Text(ui.error, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                            OutlinedButton(onClick = onReload) {
+                                Icon(Symbols.Refresh, null, Modifier.size(15.dp), tint = Ink.Accent)
+                                Spacer(Modifier.width(6.dp))
+                                Text(t("Retry", "Reintentar"), color = Ink.Text)
+                            }
+                        }
+                    }
+                }
+
+                filtered.isEmpty() -> {
+                    item(key = "releases_empty") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 30.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (ui.releases.isEmpty()) t("No releases on $activeSourceDisplay", "No hay versiones en $activeSourceDisplay")
+                                else t("No releases match this filter", "Ninguna versión coincide con este filtro"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Ink.Text,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                when {
+                                    ui.releases.isNotEmpty() -> t("Clear the active filters to see all releases.", "Quita los filtros activos para ver todas las versiones.")
+                                    !ui.expandedSearch && sources.size > 1 -> t("Broaden the query or pick another source above.", "Amplía la búsqueda o elige otra fuente arriba.")
+                                    !ui.expandedSearch -> t("Broaden the query to look for alternate editions.", "Amplía la búsqueda para encontrar ediciones alternativas.")
+                                    sources.size > 1 -> t("Try selecting another source above.", "Prueba a seleccionar otra fuente arriba.")
+                                    else -> t("No matching releases were returned.", "No se han encontrado versiones coincidentes.")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (ui.releases.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSelectFormat(DesktopShelfmarkReleasesUi.ALL_FILTER)
+                                        onSelectIndexer(DesktopShelfmarkReleasesUi.ALL_FILTER)
+                                    },
+                                ) {
+                                    Text(t("Clear filters", "Quitar filtros"), color = Ink.Accent)
+                                }
+                            } else if (!ui.expandedSearch) {
+                                OutlinedButton(onClick = onExpandSearch) {
+                                    Icon(Symbols.Search, null, Modifier.size(15.dp), tint = Ink.Accent)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(t("Expand search", "Ampliar búsqueda"), color = Ink.Accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    item(key = "releases_top_divider") {
+                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                    }
+                    itemsIndexed(filtered, key = { _, rel -> "${rel.source}:${rel.sourceId}" }) { idx, release ->
+                        val live = status.byId[release.sourceId]
+                        val isQueueing = ui.queueingReleaseId == release.sourceId
+                        DesktopShelfmarkReleaseRow(
+                            release = release,
+                            liveStatus = live,
+                            queueing = isQueueing,
+                            busyAny = ui.queueingReleaseId != null,
+                            showDivider = idx < filtered.lastIndex,
+                            onDownload = { onQueueRelease(release) },
+                            onRetry = {
+                                if (live != null && live.retryAvailable) onRetryDownload(live.id)
+                                else onQueueRelease(release)
+                            },
+                        )
+                    }
+                    if (!ui.expandedSearch) {
+                        item(key = "expand_footer") {
+                            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                                TextButton(onClick = onExpandSearch) {
+                                    Text(
+                                        t("Not the right match? Expand search", "¿No es el resultado adecuado? Ampliar búsqueda"),
+                                        color = Ink.Muted,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
                                 }
                             }
                         }
@@ -932,6 +1824,484 @@ fun DesktopShelfmarkWorkspace(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DesktopShelfmarkReleaseRow(
+    release: ShelfmarkRelease,
+    liveStatus: ShelfmarkDownloadItem?,
+    queueing: Boolean,
+    busyAny: Boolean,
+    showDivider: Boolean,
+    onDownload: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val isFailed = liveStatus?.bucket == ShelfmarkQueueBucket.ERROR
+    val isComplete = liveStatus?.bucket == ShelfmarkQueueBucket.COMPLETE
+    val isActive = liveStatus?.bucket?.isActive == true
+    val canTapRow = !busyAny && !queueing && !isActive && !isComplete
+    val lang = LocalAppLanguage.current
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .let { mod ->
+                    if (canTapRow) mod.pointerHoverIcon(PointerIcon.Hand).clickable(onClick = if (isFailed) onRetry else onDownload) else mod
+                }
+                .padding(vertical = 10.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isFailed) {
+                Box(Modifier.width(2.5.dp).height(40.dp).clip(RoundedCornerShape(2.dp)).background(Ink.Error))
+                Spacer(Modifier.width(8.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (release.displayFormat.isNotBlank()) {
+                        Text(
+                            if (release.isPdf) t("PDF · Native", "PDF · Nativo") else release.displayFormat,
+                            color = if (release.isPdf) Ink.Accent else Ink.Warm,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (!release.indexer.isNullOrBlank()) {
+                        if (release.displayFormat.isNotBlank()) {
+                            Text("·", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(
+                            release.indexer,
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (release.freeleech) {
+                        Text("· FL", color = Ink.Accent.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                Text(
+                    release.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                val statsParts = buildList {
+                    release.size?.takeIf { it.isNotBlank() }?.let(::add)
+                    if (release.seeders != null) {
+                        add(tr("${release.seeders} seeders", "${release.seeders} semillas", lang))
+                    } else if (!release.availability.isNullOrBlank()) {
+                        add(release.availability)
+                    } else if (release.hasFreeSlot == true) {
+                        add(tr("Free slot", "Hueco libre", lang))
+                    } else if (release.queueLength != null && release.queueLength > 0) {
+                        add(tr("Queue ${release.queueLength}", "Cola ${release.queueLength}", lang))
+                    }
+                    release.fileCount?.takeIf { it > 1 }?.let { add(tr("$it files", "$it archivos", lang)) }
+                    release.language?.takeIf { it.isNotBlank() }?.let { add(it.uppercase()) }
+                }
+                if (statsParts.isNotEmpty()) {
+                    Text(
+                        statsParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (isFailed) {
+                    Text(
+                        liveStatus?.statusMessage ?: t("Failed — try another provider or switch sources.", "Error: prueba con otro proveedor o cambia de fuente."),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ink.Error,
+                    )
+                } else if (isActive && !liveStatus?.statusMessage.isNullOrBlank()) {
+                    Text(
+                        liveStatus?.statusMessage.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ink.Warm,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            when {
+                queueing -> Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Accent, strokeWidth = 2.dp)
+                }
+                isActive -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.widthIn(min = 34.dp)) {
+                    val p = liveStatus?.progress
+                    if (p != null && p > 0f) {
+                        CircularProgressIndicator(
+                            progress = { p },
+                            modifier = Modifier.size(18.dp),
+                            color = Ink.Warm,
+                            trackColor = Ink.Line,
+                            strokeWidth = 1.8.dp,
+                        )
+                        Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                    } else {
+                        CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Warm, strokeWidth = 1.8.dp)
+                    }
+                }
+                isComplete -> Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    Icon(Symbols.Check, t("Downloaded", "Descargado"), Modifier.size(18.dp), tint = Ink.Accent)
+                }
+                isFailed -> IconButton(onClick = onRetry, enabled = !busyAny, modifier = Modifier.size(34.dp)) {
+                    Icon(Symbols.Refresh, t("Retry failed release", "Reintentar versión fallida"), Modifier.size(17.dp), tint = Ink.Error)
+                }
+                else -> IconButton(onClick = onDownload, enabled = !busyAny, modifier = Modifier.size(34.dp)) {
+                    Icon(Symbols.Download, t("Download release", "Descargar versión"), Modifier.size(17.dp), tint = Ink.Accent)
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = Ink.Line.copy(alpha = 0.4f))
+        }
+    }
+}
+
+@Composable
+private fun ShelfmarkActivityInspectorPanel(
+    widthDp: Float,
+    status: ShelfmarkStatusSnapshot,
+    statusError: String?,
+    libraryBooks: List<LibraryBook>,
+    librarySyncing: Boolean,
+    onRefreshStatus: () -> Unit,
+    onClearFinished: () -> Unit,
+    onTryAnother: (ShelfmarkDownloadItem) -> Unit,
+    onRetry: (String) -> Unit,
+    onCancel: (String) -> Unit,
+    onDismiss: (String) -> Unit,
+    onOpenInLibrary: (LibraryBook) -> Unit,
+    onRefreshLibrary: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(20.dp),
+        ) {
+            item(key = "hdr") {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        t("Shelfmark activity", "Actividad de Shelfmark"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Ink.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (status.items.any { it.bucket.isTerminal }) {
+                        TextButton(onClick = onClearFinished, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            Text(t("Clear finished", "Borrar completadas"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                        }
+                    }
+                    IconButton(onClick = onRefreshStatus, modifier = Modifier.size(28.dp)) {
+                        Icon(Symbols.Refresh, t("Refresh status", "Actualizar estado"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                        Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (statusError != null) {
+                item(key = "err") {
+                    Text(statusError, style = MaterialTheme.typography.bodySmall, color = Ink.Error, modifier = Modifier.padding(bottom = 10.dp))
+                }
+            }
+
+            if (status.isEmpty) {
+                item(key = "empty") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(t("No active downloads", "Sin descargas activas"), style = MaterialTheme.typography.titleMedium, color = Ink.Text)
+                        Text(
+                            t("Books you queue from Browse will appear here with live progress.", "Los libros que pongas en cola desde Explorar aparecerán aquí con su progreso en directo."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Muted,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            } else {
+                if (status.errors.isNotEmpty()) {
+                    item(key = "sec_err") {
+                        Text(
+                            t("NEEDS ATTENTION · ${status.errors.size}", "REQUIERE ATENCIÓN · ${status.errors.size}"),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                            color = Ink.Error,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(status.errors, key = { _, it -> "err_${it.id}" }) { idx, item ->
+                        DesktopShelfmarkActivityRow(
+                            item = item,
+                            showDivider = idx < status.errors.lastIndex,
+                            onTryAnother = { onTryAnother(item) },
+                            onRetry = { onRetry(item.id) },
+                            onCancel = { onCancel(item.id) },
+                            onDismiss = { onDismiss(item.id) },
+                        )
+                    }
+                }
+                if (status.active.isNotEmpty()) {
+                    item(key = "sec_act") {
+                        Text(
+                            t("IN PROGRESS · ${status.active.size}", "EN CURSO · ${status.active.size}"),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                            color = Ink.Warm,
+                            modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(status.active, key = { _, it -> "act_${it.id}" }) { idx, item ->
+                        DesktopShelfmarkActivityRow(
+                            item = item,
+                            showDivider = idx < status.active.lastIndex,
+                            onTryAnother = { onTryAnother(item) },
+                            onRetry = { onRetry(item.id) },
+                            onCancel = { onCancel(item.id) },
+                            onDismiss = { onDismiss(item.id) },
+                        )
+                    }
+                }
+                if (status.completed.isNotEmpty()) {
+                    item(key = "sec_cmp") {
+                        Text(
+                            t("COMPLETED · ${status.completed.size}", "COMPLETADAS · ${status.completed.size}"),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                            color = Ink.Accent,
+                            modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(status.completed, key = { _, it -> "cmp_${it.id}" }) { idx, item ->
+                        val match = remember(libraryBooks, item.title, item.author) {
+                            val authors = item.author.split(",", "&").map(String::trim).filter(String::isNotBlank)
+                            findMatchingLibraryBook(item.title, authors, libraryBooks)
+                        }
+                        DesktopShelfmarkActivityRow(
+                            item = item,
+                            showDivider = idx < status.completed.lastIndex,
+                            matchedLibraryBook = match,
+                            librarySyncing = librarySyncing,
+                            onOpenInLibrary = match?.let { b -> { onOpenInLibrary(b) } },
+                            onRefreshLibrary = onRefreshLibrary,
+                            onTryAnother = { onTryAnother(item) },
+                            onRetry = { onRetry(item.id) },
+                            onCancel = { onCancel(item.id) },
+                            onDismiss = { onDismiss(item.id) },
+                        )
+                    }
+                }
+                if (status.cancelled.isNotEmpty()) {
+                    item(key = "sec_cnc") {
+                        Text(
+                            t("CANCELLED · ${status.cancelled.size}", "CANCELADAS · ${status.cancelled.size}"),
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                            color = Ink.Muted,
+                            modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(status.cancelled, key = { _, it -> "cnc_${it.id}" }) { idx, item ->
+                        DesktopShelfmarkActivityRow(
+                            item = item,
+                            showDivider = idx < status.cancelled.lastIndex,
+                            onTryAnother = { onTryAnother(item) },
+                            onRetry = { onRetry(item.id) },
+                            onCancel = { onCancel(item.id) },
+                            onDismiss = { onDismiss(item.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopShelfmarkActivityRow(
+    item: ShelfmarkDownloadItem,
+    showDivider: Boolean,
+    matchedLibraryBook: LibraryBook? = null,
+    librarySyncing: Boolean = false,
+    onOpenInLibrary: (() -> Unit)? = null,
+    onRefreshLibrary: () -> Unit = {},
+    onTryAnother: () -> Unit,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isError = item.bucket == ShelfmarkQueueBucket.ERROR
+    val isActive = item.bucket.isActive
+    val isComplete = item.bucket == ShelfmarkQueueBucket.COMPLETE
+
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(item.title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val meta = listOfNotNull(
+            item.author.takeIf { it.isNotBlank() },
+            item.sourceLabel.takeIf { it.isNotBlank() },
+            item.format?.uppercase(),
+            item.size,
+        ).joinToString(" · ")
+        if (meta.isNotBlank()) {
+            Text(meta, style = MaterialTheme.typography.labelSmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (isActive) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.localizedLabel(),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Warm,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                item.progress?.let { p ->
+                    Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                }
+            }
+            val prog = item.progress
+            if (prog != null && prog > 0f) {
+                LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth().height(2.dp), color = Ink.Warm, trackColor = Ink.Line)
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = Ink.Warm, trackColor = Ink.Line)
+            }
+        }
+        if (isError) {
+            Text(item.statusMessage ?: t("Download failed.", "Error de descarga."), style = MaterialTheme.typography.labelSmall, color = Ink.Error)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                isError -> {
+                    TextButton(onClick = onTryAnother, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(t("Try another release", "Probar otra versión"), style = MaterialTheme.typography.labelSmall, color = Ink.Error)
+                    }
+                    if (item.retryAvailable) {
+                        TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(t("Retry", "Reintentar"), style = MaterialTheme.typography.labelSmall, color = Ink.Text)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(t("Dismiss", "Descartar"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                    }
+                }
+                isActive -> {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(t("Cancel", "Cancelar"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                    }
+                }
+                isComplete -> {
+                    if (onOpenInLibrary != null) {
+                        TextButton(onClick = onOpenInLibrary, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(t("Open in Library", "Abrir en Biblioteca"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        }
+                    } else {
+                        TextButton(onClick = onRefreshLibrary, enabled = !librarySyncing, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(if (librarySyncing) t("Syncing…", "Sincronizando…") else t("Sync library", "Sincronizar biblioteca"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(t("Dismiss", "Descartar"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                    }
+                }
+                else -> {
+                    TextButton(onClick = onTryAnother, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(t("Try another release", "Probar otra versión"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(t("Dismiss", "Descartar"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                    }
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = Ink.Line.copy(alpha = 0.4f))
+        }
+    }
+}
+
+@Composable
+private fun DesktopShelfmarkPillChip(
+    label: String,
+    selected: Boolean,
+    onSheet: Boolean,
+    onClick: () -> Unit,
+) {
+    val container = when {
+        selected -> Ink.Accent.copy(alpha = 0.18f)
+        onSheet -> Ink.Raised.copy(alpha = 0.55f)
+        else -> Ink.Surface
+    }
+    val border = if (selected) Ink.Accent.copy(alpha = 0.5f) else Ink.Line.copy(alpha = 0.6f)
+    Surface(
+        onClick = onClick,
+        color = container,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, border),
+        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+    ) {
+        Text(
+            label,
+            color = if (selected) Ink.Accent else Ink.Text,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun DesktopShelfmarkFilterTag(
+    label: String,
+    selected: Boolean,
+    highlight: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) Ink.Accent.copy(alpha = 0.18f) else Ink.Raised.copy(alpha = 0.35f)
+    val border = when {
+        selected -> Ink.Accent.copy(alpha = 0.5f)
+        highlight -> Ink.Accent.copy(alpha = 0.4f)
+        else -> Ink.Line.copy(alpha = 0.55f)
+    }
+    val fg = if (selected || highlight) Ink.Accent else Ink.Muted
+    Surface(
+        onClick = onClick,
+        color = bg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(0.5.dp, border),
+        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+    ) {
+        Text(
+            label,
+            color = fg,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
     }
 }
 

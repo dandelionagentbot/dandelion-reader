@@ -42,6 +42,7 @@ object Symbols {
     val Down by lazy { outline("Next", "M6 9 L12 15 L18 9") }
     val Copy by lazy { outline("Copy", "M9 9 H19 Q20 9 20 10 V20 Q20 21 19 21 H9 Q8 21 8 20 V10 Q8 9 9 9 Z M15 9 V5 Q15 4 14 4 H5 Q4 4 4 5 V15 Q4 16 5 16 H8") }
     val Add by lazy { outline("Add", "M12 5 V19 M5 12 H19") }
+    val Minus by lazy { outline("Zoom out", "M5 12 H19") }
     val File by lazy { outline("Local PDF", "M7 3 H14 L19 8 V19 Q19 21 17 21 H7 Q5 21 5 19 V5 Q5 3 7 3 Z M14 3 V8 H19") }
     val History by lazy { outline("Reading history", "M12 7 V12 L15 14 M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12") }
     val Contrast by lazy { outline("Page theme", "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M12 3 V21 M12 7 L16 11 M12 12 L17 17") }

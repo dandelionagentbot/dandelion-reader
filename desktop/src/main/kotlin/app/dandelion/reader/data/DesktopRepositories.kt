@@ -335,46 +335,101 @@ class DesktopShelfmarkRepository(
     private val scope: CoroutineScope,
     private val onDownloadCompleted: () -> Unit,
 ) {
+    private val _config = MutableStateFlow<ShelfmarkConfig?>(null)
+    val config: StateFlow<ShelfmarkConfig?> = _config.asStateFlow()
     private val _status = MutableStateFlow(ShelfmarkStatusSnapshot())
     val status: StateFlow<ShelfmarkStatusSnapshot> = _status.asStateFlow()
+    private val _statusError = MutableStateFlow<String?>(null)
+    val statusError: StateFlow<String?> = _statusError.asStateFlow()
     private val _sources = MutableStateFlow<List<ShelfmarkReleaseSource>>(emptyList())
     val sources: StateFlow<List<ShelfmarkReleaseSource>> = _sources.asStateFlow()
     private var pollJob: Job? = null
     private val completedIds = HashSet<String>()
+    private val recentBooksBySourceId = ConcurrentHashMap<String, ShelfmarkBook>()
+    private val recentBooksByTitle = ConcurrentHashMap<String, ShelfmarkBook>()
 
     private fun clientOrNull(): ShelfmarkClient? = store.connection.value?.let(::ShelfmarkClient)
+
+    fun clearSession() {
+        pollJob?.cancel()
+        _config.value = null
+        _sources.value = emptyList()
+        _status.value = ShelfmarkStatusSnapshot()
+        _statusError.value = null
+        completedIds.clear()
+        recentBooksBySourceId.clear()
+        recentBooksByTitle.clear()
+    }
 
     suspend fun testConnection(connection: ShelfmarkConnection): Result<Pair<ShelfmarkConfig, List<ShelfmarkReleaseSource>>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val result = ShelfmarkClient(connection).testConnection()
-                _sources.value = result.second
+                _config.value = result.first
+                _sources.value = result.second.filter { it.enabled && it.supportsEbooks }
                 result
             }
         }
 
-    suspend fun loadSources(): Result<List<ShelfmarkReleaseSource>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val client = clientOrNull() ?: return@runCatching emptyList()
-            val list = client.getReleaseSources()
-            _sources.value = list
-            list
-        }
-    }
-
-    suspend fun search(query: String, page: Int = 1): Result<ShelfmarkSearchPage> =
+    suspend fun loadConfigAndSources(): Result<Pair<ShelfmarkConfig?, List<ShelfmarkReleaseSource>>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val client = clientOrNull() ?: error("Connect Shelfmark first.")
-                client.searchBooks(query, page = page)
+                val client = clientOrNull() ?: return@runCatching (null to emptyList())
+                val cfg = runCatching { client.getConfig(useProbe = true) }.getOrNull()
+                if (cfg != null) _config.value = cfg
+                val rawSources = client.getReleaseSources(useProbe = true)
+                val enabledEbooks = rawSources.filter { it.enabled && it.supportsEbooks }
+                _sources.value = enabledEbooks
+                (cfg ?: _config.value) to enabledEbooks
             }
         }
 
-    suspend fun fetchReleases(book: ShelfmarkBook, source: String): Result<ShelfmarkReleasesResult> =
+    suspend fun loadSources(): Result<List<ShelfmarkReleaseSource>> =
+        loadConfigAndSources().map { it.second }
+
+    suspend fun search(
+        query: String,
+        page: Int = 1,
+        sort: String = "relevance",
+    ): Result<ShelfmarkSearchPage> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val client = clientOrNull() ?: error("Connect Shelfmark first.")
-                client.getReleases(book, source = source)
+                if (_config.value == null || _sources.value.isEmpty()) {
+                    runCatching { loadConfigAndSources() }
+                }
+                val cfg = _config.value
+                val defaultSrc = _sources.value.firstOrNull { it.name == cfg?.defaultReleaseSource }
+                    ?: _sources.value.firstOrNull()
+                val directMode = cfg?.searchMode.equals("direct", ignoreCase = true) ||
+                    defaultSrc?.browseResultsAreReleases == true
+                client.searchBooks(
+                    query = query,
+                    page = page,
+                    limit = 24,
+                    sort = sort,
+                    directMode = directMode,
+                    source = defaultSrc?.name,
+                )
+            }
+        }
+
+    suspend fun fetchReleases(
+        book: ShelfmarkBook,
+        source: String?,
+        expandSearch: Boolean = false,
+    ): Result<ShelfmarkReleasesResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val client = clientOrNull() ?: error("Connect Shelfmark first.")
+                val langs = _config.value?.defaultLanguages.orEmpty()
+                val res = client.getReleases(
+                    book = book,
+                    source = source,
+                    expandSearch = expandSearch,
+                    languages = langs,
+                )
+                res.copy(releases = res.releases.distinctBy { "${it.source}:${it.sourceId}" })
             }
         }
 
@@ -382,11 +437,29 @@ class DesktopShelfmarkRepository(
         withContext(Dispatchers.IO) {
             runCatching {
                 val client = clientOrNull() ?: error("Connect Shelfmark first.")
+                recentBooksBySourceId[release.sourceId] = book
+                recentBooksByTitle[normalizeSearch(book.title)] = book
                 client.queueDownload(book, release)
                 refreshStatus()
                 ensurePolling()
             }
         }
+
+    fun resolveBookForDownload(item: ShelfmarkDownloadItem): ShelfmarkBook? {
+        recentBooksBySourceId[item.id]?.let { return it }
+        recentBooksByTitle[normalizeSearch(item.title)]?.let { return it }
+        if (!item.provider.isNullOrBlank() && !item.providerId.isNullOrBlank()) {
+            return ShelfmarkBook(
+                provider = item.provider,
+                providerDisplayName = item.provider.replaceFirstChar { it.uppercase() },
+                providerId = item.providerId,
+                title = item.title,
+                authors = if (item.author.isNotBlank()) listOf(item.author) else emptyList(),
+                coverUrl = item.previewUrl,
+            )
+        }
+        return null
+    }
 
     suspend fun refreshStatus(): Result<ShelfmarkStatusSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
@@ -398,7 +471,12 @@ class DesktopShelfmarkRepository(
                 onDownloadCompleted()
             }
             _status.value = snap
+            _statusError.value = null
             snap
+        }.onFailure { err ->
+            if (err !is CancellationException) {
+                _statusError.value = userMessage(err)
+            }
         }
     }
 
@@ -424,6 +502,19 @@ class DesktopShelfmarkRepository(
         runCatching {
             val client = clientOrNull() ?: error("Connect Shelfmark first.")
             client.dismissActivity(id)
+            _status.update { current -> ShelfmarkStatusSnapshot(current.items.filterNot { it.id == id }) }
+            refreshStatus()
+            Unit
+        }
+    }
+
+    suspend fun dismissTerminalItems(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val client = clientOrNull() ?: return@runCatching
+            val terminal = _status.value.items.filter { it.bucket.isTerminal }
+            for (item in terminal) {
+                runCatching { client.dismissActivity(item.id) }
+            }
             refreshStatus()
             Unit
         }
@@ -438,6 +529,19 @@ class DesktopShelfmarkRepository(
                 if (!hasActive) break
                 delay(3_000L)
             }
+        }
+    }
+
+    companion object {
+        fun userMessage(error: Throwable): String = when (error) {
+            is AuthenticationException -> app.dandelion.reader.i18n.tr(
+                "Shelfmark rejected the API key. Check your SHELFMARK_API_KEY.",
+                "Shelfmark ha rechazado la clave API. Comprueba tu SHELFMARK_API_KEY.",
+            )
+            else -> error.message?.takeIf { it.isNotBlank() } ?: app.dandelion.reader.i18n.tr(
+                "Shelfmark request failed.",
+                "Error en la solicitud a Shelfmark.",
+            )
         }
     }
 }
@@ -800,9 +904,94 @@ class DesktopMangaRepository(
     suspend fun triggerLibraryUpdate(serverId: String, categoryId: Int?) =
         activeClient(serverId).triggerLibraryUpdate(categoryId?.let(::listOf))
 
+    suspend fun ensureRemoteSeriesSaved(remote: RemoteMangaSeries): Result<MangaSeriesEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = connections.connection.value ?: error("Connect Suwayomi first.")
+            val sid = mangaSeriesId(conn.id, remote.remoteId)
+            val existing = db.getMangaSeries(sid)
+            val entity = existing?.copy(
+                title = remote.title.ifBlank { existing.title },
+                author = remote.author.ifBlank { existing.author },
+                artist = remote.artist.ifBlank { existing.artist },
+                description = remote.description.ifBlank { existing.description },
+                status = if (remote.status != "UNKNOWN") remote.status else existing.status,
+                sourceId = remote.sourceId.ifBlank { existing.sourceId },
+                sourceName = remote.sourceName.ifBlank { existing.sourceName },
+                thumbnailUrl = remote.thumbnailUrl ?: existing.thumbnailUrl,
+                inLibrary = remote.inLibrary || existing.inLibrary,
+            ) ?: MangaSeriesEntity(
+                id = sid,
+                serverId = conn.id,
+                remoteId = remote.remoteId,
+                title = remote.title,
+                author = remote.author,
+                artist = remote.artist,
+                description = remote.description,
+                status = remote.status,
+                genresJson = encodeGenresJson(remote.genres),
+                sourceId = remote.sourceId,
+                sourceName = remote.sourceName,
+                thumbnailUrl = remote.thumbnailUrl,
+                inLibrary = remote.inLibrary,
+                unreadCount = remote.unreadCount,
+                totalChapters = remote.totalChapters,
+                searchText = buildMangaSearchText(remote.title, remote.author, remote.artist, remote.genres, remote.sourceName),
+            )
+            db.upsertMangaSeries(listOf(entity))
+            entity
+        }
+    }
+
+    suspend fun syncSeriesDetailAndChapters(
+        series: MangaSeriesEntity,
+        fetchOnline: Boolean = true,
+    ): Result<Pair<MangaSeriesEntity, List<MangaChapterEntity>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val client = activeClient(series.serverId)
+            val (detail, remoteChapters) = client.fetchMangaAndChapters(
+                mangaId = series.remoteId,
+                refreshOnline = fetchOnline,
+            )
+            val existing = db.getMangaSeries(series.id) ?: series
+            val updated = existing.copy(
+                title = detail.title.ifBlank { existing.title },
+                author = detail.author.ifBlank { existing.author },
+                artist = detail.artist.ifBlank { existing.artist },
+                description = detail.description.ifBlank { existing.description },
+                status = if (detail.status != "UNKNOWN") detail.status else existing.status,
+                genresJson = if (detail.genres.isNotEmpty()) encodeGenresJson(detail.genres) else existing.genresJson,
+                sourceId = detail.sourceId.ifBlank { existing.sourceId },
+                sourceName = detail.sourceName.ifBlank { existing.sourceName },
+                thumbnailUrl = detail.thumbnailUrl ?: existing.thumbnailUrl,
+                inLibrary = detail.inLibrary,
+                unreadCount = detail.unreadCount,
+                downloadedCount = maxOf(detail.downloadCount, existing.downloadedCount),
+                totalChapters = maxOf(detail.totalChapters, remoteChapters.size),
+                searchText = buildMangaSearchText(
+                    detail.title.ifBlank { existing.title },
+                    detail.author.ifBlank { existing.author },
+                    detail.artist.ifBlank { existing.artist },
+                    detail.genres,
+                    detail.sourceName.ifBlank { existing.sourceName },
+                ),
+            )
+            db.upsertMangaSeries(listOf(updated))
+            if (detail.categoryIds.isNotEmpty()) {
+                db.replaceSeriesCategories(updated.id, detail.categoryIds)
+            }
+            db.upsertMangaChapters(remoteChapters.map { it.toDesktopChapter(series.serverId, series.id) })
+            updated to db.queryMangaChapters(series.id)
+        }
+    }
+
     suspend fun toggleSeriesInLibrary(remoteId: Int, inLibrary: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            (clientOrNull() ?: error("Connect Suwayomi first.")).updateMangaInLibrary(remoteId, inLibrary)
+            val client = clientOrNull() ?: error("Connect Suwayomi first.")
+            client.updateMangaInLibrary(remoteId, inLibrary)
+            val sid = mangaSeriesId(client.connection.id, remoteId)
+            db.getMangaSeries(sid)?.let { existing ->
+                db.upsertMangaSeries(listOf(existing.copy(inLibrary = inLibrary)))
+            }
             syncLibrary()
             Unit
         }

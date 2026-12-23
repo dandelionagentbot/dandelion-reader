@@ -333,6 +333,8 @@ fun DesktopSettingsView(
             val lang = LocalAppLanguage.current
             val sidebarSummary = if (preferences.sidebarCollapsed) {
                 t("Icon Rail (68dp)", "Barra de iconos (68dp)")
+            } else if (preferences.leftSidebarWidthDp != null) {
+                t("Custom (${preferences.effectiveLeftSidebarWidthDp}dp)", "Personalizado (${preferences.effectiveLeftSidebarWidthDp}dp)")
             } else {
                 "${SharedLabels.desktopSidebarWidth(preferences.sidebarWidthPreset.name, lang)} (${preferences.sidebarWidthPreset.widthDp}dp)"
             }
@@ -354,6 +356,13 @@ fun DesktopSettingsView(
                 labelOf = { it.nativeLabel },
                 onSelect = { selectedLang -> onUpdatePreferences { it.copy(appLanguage = selectedLang) } },
                 modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(t("Reading progress bar position", "Posición de la barra de progreso"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            app.dandelion.reader.reader.ReaderProgressBarPositionPicker(
+                selected = preferences.readerProgressBarPosition,
+                onSelect = { pos -> onUpdatePreferences { it.copy(readerProgressBarPosition = pos) } },
             )
             Spacer(Modifier.height(12.dp))
             DesktopSettingsSwitchRow(

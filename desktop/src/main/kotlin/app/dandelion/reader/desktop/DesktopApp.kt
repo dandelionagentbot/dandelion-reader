@@ -14,6 +14,8 @@ import app.dandelion.reader.reader.*
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 
 class DesktopAppContainer(
@@ -86,7 +88,9 @@ fun DandelionDesktopApp(
     val calibreServers by container.calibreStore.servers.collectAsState()
     val activeCalibre by container.calibreStore.connection.collectAsState()
     val shelfmarkConn by container.shelfmarkStore.connection.collectAsState()
+    val shelfmarkConfig by container.shelfmarkRepo.config.collectAsState()
     val shelfmarkStatus by container.shelfmarkRepo.status.collectAsState()
+    val shelfmarkStatusError by container.shelfmarkRepo.statusError.collectAsState()
     val shelfmarkSources by container.shelfmarkRepo.sources.collectAsState()
 
     val suwayomiServers by container.suwayomiStore.servers.collectAsState()
@@ -116,13 +120,14 @@ fun DandelionDesktopApp(
     var bookFilter by remember { mutableStateOf(DesktopBookFilter()) }
     var selectedBookId by remember { mutableStateOf<String?>(initialSelectedBookId) }
 
-    // Shelfmark state
+    // Shelfmark state (Android parity: config, enabled ebook sources, sort, pagination, releases cache, activity)
     var shelfmarkQuery by remember { mutableStateOf("") }
-    var shelfmarkResults by remember { mutableStateOf<List<ShelfmarkBook>>(emptyList()) }
-    var shelfmarkSelected by remember { mutableStateOf<ShelfmarkBook?>(null) }
-    var shelfmarkReleases by remember { mutableStateOf<List<ShelfmarkRelease>>(emptyList()) }
-    var shelfmarkSearching by remember { mutableStateOf(false) }
-    var shelfmarkLoadingRel by remember { mutableStateOf(false) }
+    var shelfmarkSearchUi by remember { mutableStateOf(DesktopShelfmarkSearchUi()) }
+    var shelfmarkReleasesUi by remember { mutableStateOf<DesktopShelfmarkReleasesUi?>(null) }
+    var shelfmarkActivityOpen by remember { mutableStateOf(false) }
+    val shelfmarkReleaseCache = remember { HashMap<Triple<String, String, Boolean>, List<ShelfmarkRelease>>() }
+    var shelfmarkSearchJob by remember { mutableStateOf<Job?>(null) }
+    var shelfmarkReleasesJob by remember { mutableStateOf<Job?>(null) }
 
     // Manga state
     var mangaFilter by remember(activeSuwayomi?.id) {
@@ -139,14 +144,244 @@ fun DandelionDesktopApp(
     val effectiveShelf = effectiveMangaShelf(serverCategories, mangaLibrary, mangaFilter.categoryId, prefs.mangaShowAllShelf)
     val effectiveFilter = mangaFilter.copy(categoryId = effectiveShelf)
     var selectedSeriesId by remember { mutableStateOf<String?>(initialSelectedSeriesId) }
+    val selectedSeries by remember(selectedSeriesId) {
+        if (selectedSeriesId == null) flowOf(null)
+        else container.db.observeMangaSeries(selectedSeriesId!!)
+    }.collectAsState(initial = null)
     val selectedSeriesChapters by remember(selectedSeriesId) {
         if (selectedSeriesId == null) flowOf(emptyList())
         else container.db.observeMangaChapters(selectedSeriesId!!)
     }.collectAsState(initial = emptyList())
-    var mangaSources by remember { mutableStateOf<List<RemoteMangaSource>>(emptyList()) }
-    var mangaExtensions by remember { mutableStateOf<List<RemoteMangaExtension>>(emptyList()) }
-    var browseResults by remember { mutableStateOf<List<RemoteMangaSeries>>(emptyList()) }
-    var browseBusy by remember { mutableStateOf(false) }
+    var mangaSources by remember(activeSuwayomi?.id) { mutableStateOf<List<RemoteMangaSource>>(emptyList()) }
+    var mangaExtensions by remember(activeSuwayomi?.id) { mutableStateOf<List<RemoteMangaExtension>>(emptyList()) }
+    var mangaGlobalSearchQuery by remember(activeSuwayomi?.id) { mutableStateOf("") }
+    var mangaGlobalSearchActive by remember(activeSuwayomi?.id) { mutableStateOf(false) }
+    var mangaGlobalSearchResults by remember(activeSuwayomi?.id) { mutableStateOf<List<DesktopGlobalSearchSourceResult>>(emptyList()) }
+    var mangaGlobalSearchJob by remember { mutableStateOf<Job?>(null) }
+    var mangaSourceBrowse by remember(activeSuwayomi?.id) { mutableStateOf<DesktopSourceBrowseState?>(null) }
+    var mangaSourceBrowseJob by remember { mutableStateOf<Job?>(null) }
+
+    fun recordShelfmarkRecentQuery(q: String) {
+        val next = (listOf(q) + prefs.shelfmarkRecentQueries.filterNot { it.equals(q, ignoreCase = true) }).take(6)
+        container.preferences.update { it.copy(shelfmarkRecentQueries = next) }
+    }
+
+    fun runShelfmarkSearch(rawQuery: String, sort: String = shelfmarkSearchUi.sort, page: Int = 1, append: Boolean = false) {
+        val trimmed = rawQuery.trim()
+        if (!append && shelfmarkQuery != trimmed) shelfmarkQuery = trimmed
+        if (trimmed.isBlank()) {
+            shelfmarkSearchJob?.cancel()
+            shelfmarkSearchUi = DesktopShelfmarkSearchUi(sort = sort)
+            return
+        }
+        if (!append) recordShelfmarkRecentQuery(trimmed)
+        shelfmarkSearchJob?.cancel()
+        shelfmarkSearchJob = scope.launch {
+            shelfmarkSearchUi = shelfmarkSearchUi.copy(
+                query = trimmed,
+                sort = sort,
+                loading = !append,
+                loadingMore = append,
+                error = null,
+                hasSearched = true,
+            )
+            container.shelfmarkRepo.search(trimmed, page = page, sort = sort)
+                .onSuccess { res ->
+                    val merged = if (append) {
+                        val existing = shelfmarkSearchUi.books.mapTo(HashSet()) { it.stableKey }
+                        shelfmarkSearchUi.books + res.books.distinctBy { it.stableKey }.filterNot { it.stableKey in existing }
+                    } else {
+                        res.books.distinctBy { it.stableKey }
+                    }
+                    shelfmarkSearchUi = shelfmarkSearchUi.copy(
+                        books = merged,
+                        page = res.page,
+                        hasMore = res.hasMore,
+                        totalFound = res.totalFound,
+                        loading = false,
+                        loadingMore = false,
+                        error = null,
+                    )
+                }
+                .onFailure { err ->
+                    if (err !is CancellationException) {
+                        shelfmarkSearchUi = shelfmarkSearchUi.copy(
+                            loading = false,
+                            loadingMore = false,
+                            error = DesktopShelfmarkRepository.userMessage(err),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun loadShelfmarkReleases(book: ShelfmarkBook, source: String?, expand: Boolean, forceReload: Boolean) {
+        shelfmarkReleasesJob?.cancel()
+        val cacheKey = Triple(book.stableKey, source.orEmpty(), expand)
+        if (!forceReload) {
+            shelfmarkReleaseCache[cacheKey]?.let { cached ->
+                val cur = shelfmarkReleasesUi
+                if (cur?.book?.stableKey == book.stableKey) {
+                    val fmt = if (cur.formatFilter != DesktopShelfmarkReleasesUi.ALL_FILTER &&
+                        cached.none { it.displayFormat.ifBlank { "OTHER" }.equals(cur.formatFilter, ignoreCase = true) }
+                    ) DesktopShelfmarkReleasesUi.ALL_FILTER else cur.formatFilter
+                    shelfmarkReleasesUi = cur.copy(releases = cached, loading = false, error = null, formatFilter = fmt)
+                }
+                return
+            }
+        }
+        shelfmarkReleasesJob = scope.launch {
+            shelfmarkReleasesUi = shelfmarkReleasesUi?.takeIf { it.book.stableKey == book.stableKey }
+                ?.copy(loading = true, error = null) ?: shelfmarkReleasesUi
+            container.shelfmarkRepo.fetchReleases(book, source = source, expandSearch = expand)
+                .onSuccess { res ->
+                    val deduped = res.releases
+                    shelfmarkReleaseCache[cacheKey] = deduped
+                    val cur = shelfmarkReleasesUi
+                    if (cur?.book?.stableKey == book.stableKey) {
+                        val fmt = if (cur.formatFilter != DesktopShelfmarkReleasesUi.ALL_FILTER &&
+                            deduped.none { it.displayFormat.ifBlank { "OTHER" }.equals(cur.formatFilter, ignoreCase = true) }
+                        ) DesktopShelfmarkReleasesUi.ALL_FILTER else cur.formatFilter
+                        shelfmarkReleasesUi = cur.copy(releases = deduped, loading = false, error = null, formatFilter = fmt)
+                    }
+                }
+                .onFailure { err ->
+                    if (err !is CancellationException) {
+                        val cur = shelfmarkReleasesUi
+                        if (cur?.book?.stableKey == book.stableKey) {
+                            shelfmarkReleasesUi = cur.copy(loading = false, error = DesktopShelfmarkRepository.userMessage(err))
+                        }
+                    }
+                }
+        }
+    }
+
+    fun openShelfmarkBook(
+        book: ShelfmarkBook,
+        preferredSource: String? = null,
+        recovery: DesktopShelfmarkRecoveryContext? = null,
+    ) {
+        shelfmarkActivityOpen = false
+        shelfmarkReleasesJob?.cancel()
+        val savedFmt = if (prefs.shelfmarkFormatFilter == "ALL") DesktopShelfmarkReleasesUi.ALL_FILTER else prefs.shelfmarkFormatFilter
+        val savedSort = runCatching { DesktopShelfmarkReleaseSort.valueOf(prefs.shelfmarkReleaseSort) }
+            .getOrDefault(DesktopShelfmarkReleaseSort.PDF_FIRST)
+        val currentSources = container.shelfmarkRepo.sources.value
+        val currentConfig = container.shelfmarkRepo.config.value
+        val initialSource = preferredSource?.takeIf { p -> currentSources.any { it.name == p } }
+            ?: currentConfig?.defaultReleaseSource?.takeIf { d -> currentSources.any { it.name == d } }
+            ?: currentSources.firstOrNull()?.name
+        shelfmarkReleasesUi = DesktopShelfmarkReleasesUi(
+            book = book,
+            selectedSource = initialSource,
+            loading = true,
+            formatFilter = savedFmt,
+            releaseSort = savedSort,
+            recovery = recovery,
+        )
+        scope.launch {
+            var targetSource = initialSource
+            if (container.shelfmarkRepo.sources.value.isEmpty()) {
+                container.shelfmarkRepo.loadConfigAndSources()
+                if (shelfmarkReleasesUi?.book?.stableKey != book.stableKey) return@launch
+                val loadedSources = container.shelfmarkRepo.sources.value
+                val loadedConfig = container.shelfmarkRepo.config.value
+                targetSource = preferredSource?.takeIf { p -> loadedSources.any { it.name == p } }
+                    ?: loadedConfig?.defaultReleaseSource?.takeIf { d -> loadedSources.any { it.name == d } }
+                    ?: loadedSources.firstOrNull()?.name
+                shelfmarkReleasesUi = shelfmarkReleasesUi?.copy(selectedSource = targetSource)
+            }
+            loadShelfmarkReleases(book, targetSource, expand = false, forceReload = false)
+        }
+    }
+
+    fun tryAnotherShelfmarkRelease(item: ShelfmarkDownloadItem) {
+        val recovery = DesktopShelfmarkRecoveryContext(
+            failedSource = item.sourceDisplayName ?: item.source,
+            failedIndexer = item.indexer,
+            failedMessage = item.statusMessage,
+            failedDownloadId = item.id,
+        )
+        val resolved = container.shelfmarkRepo.resolveBookForDownload(item)
+        if (resolved != null) {
+            openShelfmarkBook(resolved, preferredSource = item.source, recovery = recovery)
+            return
+        }
+        scope.launch {
+            container.shelfmarkRepo.search(item.title, page = 1, sort = "relevance").onSuccess { page ->
+                val match = page.books.firstOrNull { it.title.equals(item.title, ignoreCase = true) } ?: page.books.firstOrNull()
+                if (match != null) openShelfmarkBook(match, preferredSource = item.source, recovery = recovery)
+                else {
+                    shelfmarkActivityOpen = false
+                    runShelfmarkSearch(item.title)
+                }
+            }
+        }
+    }
+
+    fun fetchMangaSourcePage(source: RemoteMangaSource, mode: SourceFetchType, page: Int, query: String, append: Boolean) {
+        mangaSourceBrowseJob?.cancel()
+        mangaSourceBrowseJob = scope.launch {
+            container.mangaRepo.browseSource(source.id, mode, if (mode == SourceFetchType.SEARCH) query else "", page)
+                .onSuccess { res ->
+                    val cur = mangaSourceBrowse
+                    if (cur?.source?.id == source.id) {
+                        val merged = if (append) (cur.items + res.mangas).distinctBy { it.remoteId } else res.mangas.distinctBy { it.remoteId }
+                        mangaSourceBrowse = cur.copy(page = page, hasNextPage = res.hasNextPage, loading = false, error = null, items = merged)
+                    }
+                }
+                .onFailure { err ->
+                    if (err !is CancellationException) {
+                        val cur = mangaSourceBrowse
+                        if (cur?.source?.id == source.id) {
+                            mangaSourceBrowse = cur.copy(loading = false, error = err.message ?: tr("Unable to load source.", "No se pudo cargar la fuente."))
+                        }
+                    }
+                }
+        }
+    }
+
+    fun runMangaGlobalSearch(rawQuery: String) {
+        val trimmed = rawQuery.trim()
+        mangaGlobalSearchQuery = trimmed
+        if (trimmed.isBlank()) {
+            mangaGlobalSearchJob?.cancel()
+            mangaGlobalSearchActive = false
+            mangaGlobalSearchResults = emptyList()
+            return
+        }
+        mangaSourceBrowseJob?.cancel()
+        mangaSourceBrowse = null
+        mangaGlobalSearchActive = true
+        mangaGlobalSearchJob?.cancel()
+        mangaGlobalSearchJob = scope.launch {
+            if (mangaSources.isEmpty()) {
+                container.mangaRepo.fetchSources().onSuccess { fetched ->
+                    mangaSources = fetched.sortedBy { it.displayName.lowercase() }
+                }
+            }
+            val pinned = container.preferences.current.mangaPinnedSources
+            val targetSources = mangaSources.filter { it.id in pinned } + mangaSources.filter { it.id !in pinned }
+            mangaGlobalSearchResults = targetSources.map { DesktopGlobalSearchSourceResult(source = it, loading = true) }
+            val semaphore = Semaphore(4)
+            coroutineScope {
+                for (source in targetSources) {
+                    launch {
+                        val res = semaphore.withPermit {
+                            container.mangaRepo.browseSource(source.id, SourceFetchType.SEARCH, query = trimmed, page = 1)
+                        }
+                        mangaGlobalSearchResults = mangaGlobalSearchResults.map { item ->
+                            if (item.source.id != source.id) item
+                            else res.fold(
+                                onSuccess = { page -> item.copy(loading = false, items = page.mangas.distinctBy { it.remoteId }, error = null) },
+                                onFailure = { err -> item.copy(loading = false, error = err.message ?: tr("Search failed", "Error en la búsqueda")) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Handle CLI PDF files passed on launch ("Open with Dandelion Reader")
     LaunchedEffect(initialPdfFiles) {
@@ -158,10 +393,34 @@ fun DandelionDesktopApp(
         }
     }
 
+    LaunchedEffect(destination, shelfmarkConn) {
+        if (shelfmarkConn == null) {
+            container.shelfmarkRepo.clearSession()
+            shelfmarkReleaseCache.clear()
+            shelfmarkSearchUi = DesktopShelfmarkSearchUi()
+            shelfmarkReleasesUi = null
+            shelfmarkActivityOpen = false
+        } else if (destination == DesktopDestination.BOOKS_BROWSE) {
+            if (shelfmarkConfig == null || shelfmarkSources.isEmpty()) {
+                container.shelfmarkRepo.loadConfigAndSources()
+            }
+            val snap = container.shelfmarkRepo.refreshStatus().getOrNull()
+            if (snap != null && snap.active.isNotEmpty()) {
+                container.shelfmarkRepo.ensurePolling()
+            }
+        }
+    }
+
     LaunchedEffect(destination, activeSuwayomi) {
         if (activeSuwayomi != null && destination == DesktopDestination.MANGA_BROWSE) {
-            if (mangaSources.isEmpty()) container.mangaRepo.fetchSources().onSuccess { mangaSources = it }
-            if (mangaExtensions.isEmpty()) container.mangaRepo.fetchExtensions().onSuccess { mangaExtensions = it }
+            if (mangaSources.isEmpty()) {
+                container.mangaRepo.fetchSources().onSuccess { fetched ->
+                    mangaSources = fetched.sortedBy { it.displayName.lowercase() }
+                }
+            }
+            if (mangaExtensions.isEmpty()) {
+                container.mangaRepo.fetchExtensions().onSuccess { mangaExtensions = it }
+            }
         }
     }
 
@@ -240,12 +499,16 @@ fun DandelionDesktopApp(
                     }
                 },
         ) {
-            // Configurable Left Column (all top & bottom navigation/action buttons live here!)
+            // Configurable Left Column (resizable by dragging its right border, persisted across restarts)
+            var leftSidebarWidthDp by remember(prefs.leftSidebarWidthDp, prefs.sidebarWidthPreset) {
+                mutableStateOf(prefs.effectiveLeftSidebarWidthDp.toFloat())
+            }
             ConfigurableLeftColumn(
                 preferences = prefs,
                 destination = destination,
                 badges = badges,
                 activeServerLabel = activeServerLabel,
+                widthDpOverride = leftSidebarWidthDp,
                 onSwitchMode = { mode ->
                     container.preferences.update { it.copy(appMode = mode) }
                     showFilterInspector = false
@@ -280,9 +543,24 @@ fun DandelionDesktopApp(
                     container.preferences.update { it.copy(sidebarCollapsed = !it.sidebarCollapsed) }
                 },
                 onOpenCustomizer = { showLeftCustomizer = true },
+                onResetPanelSizes = {
+                    container.preferences.update { it.withDefaultPanelSizes() }
+                    leftSidebarWidthDp = DesktopAppPreferences().effectiveLeftSidebarWidthDp.toFloat()
+                },
             )
 
-            VerticalDivider(color = Ink.Line)
+            if (prefs.sidebarCollapsed) {
+                VerticalDivider(color = Ink.Line)
+            } else {
+                ResizablePanelDivider(
+                    currentWidthDp = leftSidebarWidthDp,
+                    minWidthDp = DesktopAppPreferences.MIN_LEFT_SIDEBAR_DP.toFloat(),
+                    maxWidthDp = DesktopAppPreferences.MAX_LEFT_SIDEBAR_DP.toFloat(),
+                    dragDirection = 1f,
+                    onWidthPreview = { leftSidebarWidthDp = it },
+                    onWidthCommit = { committed -> container.preferences.update { it.copy(leftSidebarWidthDp = committed) } },
+                )
+            }
 
             // Main Content Area
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -329,36 +607,111 @@ fun DandelionDesktopApp(
                     DesktopDestination.BOOKS_BROWSE -> DesktopShelfmarkWorkspace(
                         connected = shelfmarkConn != null,
                         libraryBooks = books,
+                        librarySyncing = booksSyncing,
+                        config = shelfmarkConfig,
                         status = shelfmarkStatus,
+                        statusError = shelfmarkStatusError,
                         sources = shelfmarkSources,
-                        searchResults = shelfmarkResults,
-                        selectedBook = shelfmarkSelected,
-                        releases = shelfmarkReleases,
-                        searching = shelfmarkSearching,
-                        loadingReleases = shelfmarkLoadingRel,
+                        searchUi = shelfmarkSearchUi,
+                        releasesUi = shelfmarkReleasesUi,
+                        activityPanelOpen = shelfmarkActivityOpen,
+                        recentQueries = prefs.shelfmarkRecentQueries,
                         query = shelfmarkQuery,
-                        formatFilter = prefs.shelfmarkFormatFilter,
+                        preferences = prefs,
+                        onUpdatePreferences = container.preferences::update,
                         onQueryChange = { shelfmarkQuery = it },
-                        onSearch = { q ->
-                            scope.launch {
-                                shelfmarkSearching = true
-                                container.shelfmarkRepo.search(q).onSuccess { shelfmarkResults = it.books }
-                                shelfmarkSearching = false
+                        onSearch = { q -> runShelfmarkSearch(q) },
+                        onClearSearch = {
+                            shelfmarkSearchJob?.cancel()
+                            shelfmarkSearchUi = DesktopShelfmarkSearchUi(sort = shelfmarkSearchUi.sort)
+                        },
+                        onSelectSort = { nextSort ->
+                            if (shelfmarkSearchUi.sort != nextSort) {
+                                shelfmarkSearchUi = shelfmarkSearchUi.copy(sort = nextSort)
+                                val activeQ = shelfmarkSearchUi.query.ifBlank { shelfmarkQuery.trim() }
+                                if (activeQ.isNotBlank()) runShelfmarkSearch(activeQ, sort = nextSort, page = 1, append = false)
                             }
                         },
-                        onSelectBook = { b ->
-                            shelfmarkSelected = b
-                            scope.launch {
-                                shelfmarkLoadingRel = true
-                                val src = shelfmarkSources.firstOrNull()?.name ?: "direct_download"
-                                container.shelfmarkRepo.fetchReleases(b, src).onSuccess { shelfmarkReleases = it.releases }
-                                shelfmarkLoadingRel = false
+                        onLoadMore = {
+                            val cur = shelfmarkSearchUi
+                            if (!cur.loading && !cur.loadingMore && cur.hasMore && cur.query.isNotBlank()) {
+                                runShelfmarkSearch(cur.query, sort = cur.sort, page = cur.page + 1, append = true)
                             }
                         },
-                        onFormatFilterChange = { fmt -> container.preferences.update { it.copy(shelfmarkFormatFilter = fmt) } },
-                        onQueueRelease = { b, rel -> scope.launch { container.shelfmarkRepo.queueRelease(b, rel) } },
+                        onRemoveRecentQuery = { q ->
+                            container.preferences.update {
+                                it.copy(shelfmarkRecentQueries = it.shelfmarkRecentQueries.filterNot { item -> item.equals(q, ignoreCase = true) })
+                            }
+                        },
+                        onClearRecentQueries = {
+                            container.preferences.update { it.copy(shelfmarkRecentQueries = emptyList()) }
+                        },
+                        onSelectBook = { b -> openShelfmarkBook(b) },
+                        onCloseReleases = {
+                            shelfmarkReleasesJob?.cancel()
+                            shelfmarkReleasesUi = null
+                        },
+                        onSelectReleaseSource = { srcName ->
+                            val cur = shelfmarkReleasesUi ?: return@DesktopShelfmarkWorkspace
+                            if (cur.selectedSource == srcName && !cur.loading && cur.error == null) return@DesktopShelfmarkWorkspace
+                            shelfmarkReleasesUi = cur.copy(
+                                selectedSource = srcName,
+                                expandedSearch = false,
+                                formatFilter = DesktopShelfmarkReleasesUi.ALL_FILTER,
+                                indexerFilter = DesktopShelfmarkReleasesUi.ALL_FILTER,
+                                error = null,
+                            )
+                            loadShelfmarkReleases(cur.book, srcName, expand = false, forceReload = false)
+                        },
+                        onReloadReleases = {
+                            val cur = shelfmarkReleasesUi ?: return@DesktopShelfmarkWorkspace
+                            loadShelfmarkReleases(cur.book, cur.selectedSource, expand = cur.expandedSearch, forceReload = true)
+                        },
+                        onExpandReleaseSearch = {
+                            val cur = shelfmarkReleasesUi ?: return@DesktopShelfmarkWorkspace
+                            shelfmarkReleasesUi = cur.copy(expandedSearch = true, error = null)
+                            loadShelfmarkReleases(cur.book, cur.selectedSource, expand = true, forceReload = true)
+                        },
+                        onFormatFilterChange = { fmt ->
+                            val cur = shelfmarkReleasesUi ?: return@DesktopShelfmarkWorkspace
+                            val nextFmt = if (cur.formatFilter == fmt) DesktopShelfmarkReleasesUi.ALL_FILTER else fmt
+                            val updated = cur.copy(formatFilter = nextFmt)
+                            val validIdx = updated.indexerFilter == DesktopShelfmarkReleasesUi.ALL_FILTER ||
+                                updated.availableIndexers.any { it.equals(updated.indexerFilter, ignoreCase = true) }
+                            shelfmarkReleasesUi = if (validIdx) updated else updated.copy(indexerFilter = DesktopShelfmarkReleasesUi.ALL_FILTER)
+                            val stored = if (nextFmt == DesktopShelfmarkReleasesUi.ALL_FILTER) "ALL" else nextFmt
+                            container.preferences.update { it.copy(shelfmarkFormatFilter = stored) }
+                        },
+                        onIndexerFilterChange = { idx ->
+                            val cur = shelfmarkReleasesUi ?: return@DesktopShelfmarkWorkspace
+                            val nextIdx = if (cur.indexerFilter == idx) DesktopShelfmarkReleasesUi.ALL_FILTER else idx
+                            shelfmarkReleasesUi = cur.copy(indexerFilter = nextIdx)
+                        },
+                        onReleaseSortChange = { sort ->
+                            shelfmarkReleasesUi = shelfmarkReleasesUi?.copy(releaseSort = sort)
+                            container.preferences.update { it.copy(shelfmarkReleaseSort = sort.name) }
+                        },
+                        onQueueRelease = { b, rel ->
+                            val cur = shelfmarkReleasesUi
+                            if (cur != null && cur.queueingReleaseId != null) return@DesktopShelfmarkWorkspace
+                            scope.launch {
+                                shelfmarkReleasesUi = shelfmarkReleasesUi?.copy(queueingReleaseId = rel.sourceId)
+                                container.shelfmarkRepo.queueRelease(b, rel)
+                                shelfmarkReleasesUi = shelfmarkReleasesUi?.copy(queueingReleaseId = null)
+                            }
+                        },
+                        onOpenActivityPanel = {
+                            shelfmarkActivityOpen = true
+                            scope.launch { container.shelfmarkRepo.refreshStatus() }
+                        },
+                        onCloseActivityPanel = { shelfmarkActivityOpen = false },
+                        onRefreshStatus = { scope.launch { container.shelfmarkRepo.refreshStatus() } },
                         onCancelDownload = { id -> scope.launch { container.shelfmarkRepo.cancelDownload(id) } },
                         onRetryDownload = { id -> scope.launch { container.shelfmarkRepo.retryDownload(id) } },
+                        onDismissActivity = { id -> scope.launch { container.shelfmarkRepo.dismissActivity(id) } },
+                        onClearFinishedActivity = { scope.launch { container.shelfmarkRepo.dismissTerminalItems() } },
+                        onTryAnotherRelease = { item -> tryAnotherShelfmarkRelease(item) },
+                        onRefreshLibrary = { scope.launch { container.libraryRepo.refresh(forceFull = true) } },
                         onOpenInLibrary = { match ->
                             selectedBookId = match.book.id
                             destination = DesktopDestination.BOOKS_LIBRARY
@@ -381,11 +734,14 @@ fun DandelionDesktopApp(
                         syncing = mangaSyncing,
                         syncError = mangaSyncError,
                         selectedSeriesId = selectedSeriesId,
+                        selectedSeries = selectedSeries,
                         selectedChapters = selectedSeriesChapters.filter { it.seriesId == selectedSeriesId },
                         sources = mangaSources,
                         extensions = mangaExtensions,
-                        browseResults = browseResults,
-                        browseBusy = browseBusy,
+                        globalSearchQuery = mangaGlobalSearchQuery,
+                        globalSearchActive = mangaGlobalSearchActive,
+                        globalSearchResults = mangaGlobalSearchResults,
+                        sourceBrowse = mangaSourceBrowse,
                         showFilterInspector = showFilterInspector,
                         downloadsDirLabel = container.paths.mangaDownloadDir.absolutePath,
                         onFilterChange = { mangaFilter = it },
@@ -393,8 +749,10 @@ fun DandelionDesktopApp(
                         onSelectSeries = { sid ->
                             selectedSeriesId = sid
                             if (sid != null) {
-                                mangaLibrary.firstOrNull { it.series.id == sid }?.series?.let { s ->
-                                    scope.launch { container.mangaRepo.syncSeriesChapters(s) }
+                                val entity = mangaLibrary.firstOrNull { it.series.id == sid }?.series
+                                    ?: container.db.getMangaSeries(sid)
+                                if (entity != null) {
+                                    scope.launch { container.mangaRepo.syncSeriesChapters(entity) }
                                 }
                             }
                         },
@@ -404,19 +762,63 @@ fun DandelionDesktopApp(
                         onMarkChapterRead = { ch, r -> scope.launch { container.mangaRepo.updateChapterState(ch, isRead = r) } },
                         onToggleChapterBookmark = { ch -> scope.launch { container.mangaRepo.updateChapterState(ch, isBookmarked = !ch.isBookmarked) } },
                         onSetSeriesReaderMode = container.db::setMangaReaderModeOverride,
-                        onRefreshSeriesChapters = { s -> scope.launch { container.mangaRepo.syncSeriesChapters(s, fetchOnline = true) } },
-                        onBrowseSource = { srcId, type, q ->
+                        onRefreshSeriesChapters = { s -> scope.launch { container.mangaRepo.syncSeriesDetailAndChapters(s, fetchOnline = true) } },
+                        onToggleSeriesInLibrary = { s ->
                             scope.launch {
-                                browseBusy = true
-                                container.mangaRepo.browseSource(srcId, type, q).onSuccess { browseResults = it.mangas }
-                                browseBusy = false
+                                container.mangaRepo.toggleSeriesInLibrary(s.remoteId, !s.inLibrary)
                             }
                         },
-                        onAddRemoteToLibrary = { m -> scope.launch { container.mangaRepo.toggleSeriesInLibrary(m.remoteId, !m.inLibrary) } },
+                        onRunGlobalSearch = { q -> runMangaGlobalSearch(q) },
+                        onClearGlobalSearch = {
+                            mangaGlobalSearchJob?.cancel()
+                            mangaGlobalSearchQuery = ""
+                            mangaGlobalSearchActive = false
+                            mangaGlobalSearchResults = emptyList()
+                        },
+                        onOpenSource = { src, initialQuery ->
+                            val q = initialQuery?.trim().orEmpty()
+                            val mode = if (q.isNotBlank()) SourceFetchType.SEARCH else SourceFetchType.POPULAR
+                            mangaSourceBrowse = DesktopSourceBrowseState(source = src, mode = mode, query = q, loading = true)
+                            fetchMangaSourcePage(src, mode, page = 1, query = q, append = false)
+                        },
+                        onCloseSource = {
+                            mangaSourceBrowseJob?.cancel()
+                            mangaSourceBrowse = null
+                        },
+                        onSwitchSourceMode = { mode, q ->
+                            val cur = mangaSourceBrowse ?: return@DesktopMangaWorkspace
+                            mangaSourceBrowse = cur.copy(mode = mode, query = q, page = 1, items = emptyList(), loading = true, error = null)
+                            fetchMangaSourcePage(cur.source, mode, page = 1, query = q, append = false)
+                        },
+                        onLoadMoreSourcePage = {
+                            val cur = mangaSourceBrowse ?: return@DesktopMangaWorkspace
+                            if (!cur.loading && cur.hasNextPage) {
+                                val nextPage = cur.page + 1
+                                mangaSourceBrowse = cur.copy(loading = true, error = null)
+                                fetchMangaSourcePage(cur.source, cur.mode, page = nextPage, query = cur.query, append = true)
+                            }
+                        },
+                        onTogglePinSource = { srcId ->
+                            container.preferences.update { p ->
+                                val next = if (srcId in p.mangaPinnedSources) p.mangaPinnedSources - srcId else p.mangaPinnedSources + srcId
+                                p.copy(mangaPinnedSources = next)
+                            }
+                        },
+                        onOpenRemoteSeries = { remote ->
+                            scope.launch {
+                                container.mangaRepo.ensureRemoteSeriesSaved(remote).onSuccess { saved ->
+                                    selectedSeriesId = saved.id
+                                    container.mangaRepo.syncSeriesDetailAndChapters(saved, fetchOnline = true)
+                                }
+                            }
+                        },
                         onExtensionAction = { pkg, inst, upd, uninst ->
                             scope.launch {
                                 container.mangaRepo.updateExtension(pkg, inst, upd, uninst)
                                 container.mangaRepo.fetchExtensions(true).onSuccess { mangaExtensions = it }
+                                container.mangaRepo.fetchSources().onSuccess { fetched ->
+                                    mangaSources = fetched.sortedBy { it.displayName.lowercase() }
+                                }
                             }
                         },
                         onOpenServers = { serversTab = "Suwayomi-Server"; destination = DesktopDestination.SERVERS },

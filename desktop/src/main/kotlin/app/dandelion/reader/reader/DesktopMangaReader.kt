@@ -30,6 +30,7 @@ import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.LocalAppPalette
+import app.dandelion.reader.ui.ResizablePanelDivider
 import app.dandelion.reader.ui.Symbols
 import app.dandelion.reader.ui.mangaBackgroundColor
 import kotlinx.coroutines.CancellationException
@@ -168,7 +169,7 @@ internal class DesktopMangaBitmapCache(
     }
 
     companion object {
-        internal const val MAX_MANGA_DECODE_WIDTH = 1920
+        internal const val MAX_MANGA_DECODE_WIDTH = 2560
     }
 }
 
@@ -210,6 +211,7 @@ fun DesktopMangaReader(
     var sidePadding by remember { mutableStateOf(preferences.mangaWebtoonSidePadding) }
     var dimming by remember { mutableStateOf(preferences.mangaDimming) }
     var miniHud by remember { mutableStateOf(preferences.readerMiniHud) }
+    var progressBarPosition by remember { mutableStateOf(preferences.readerProgressBarPosition) }
     var zoom by remember { mutableStateOf(1f) }
     var currentPage by remember(activeChapter.id) { mutableStateOf(activeChapter.lastPageRead.coerceAtLeast(0)) }
 
@@ -447,14 +449,17 @@ fun DesktopMangaReader(
                 Spacer(Modifier.weight(1f))
                 Text("${(zoom * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted, modifier = Modifier.clickable { zoom = 1f })
                 ReaderRailIconButton(Symbols.Add, t("Zoom in", "Acercar"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) })
-                ReaderRailIconButton(Symbols.Down, t("Zoom out", "Alejar"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
+                ReaderRailIconButton(Symbols.Minus, t("Zoom out", "Alejar"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
             }
         }
         VerticalDivider(color = Ink.Line)
 
-        // Docked Left Panel
+        // Docked Left Panel (resizable)
         if (leftPanelOpen) {
-            Surface(color = Ink.Background, modifier = Modifier.width(284.dp).fillMaxHeight()) {
+            var leftPanelWidthDp by remember(preferences.readerPanelWidthDp) {
+                mutableStateOf(preferences.effectiveReaderPanelWidthDp.toFloat())
+            }
+            Surface(color = Ink.Background, modifier = Modifier.width(leftPanelWidthDp.dp).fillMaxHeight()) {
                 Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -500,82 +505,94 @@ fun DesktopMangaReader(
                         }
 
                         MangaLeftTab.DISPLAY -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                                Text(t("READER MODE", "MODO DE LECTURA"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                MangaReaderMode.entries.forEach { m ->
-                                    val active = m == mode
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (active) Ink.Raised else Ink.Surface)
-                                            .border(1.dp, if (active) Ink.Accent else Ink.Line, RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                mode = m
-                                                onUpdatePreferences { it.copy(mangaReaderMode = m) }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(m.localizedLabel(), style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
-                                        if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                Text(t("BACKGROUND", "FONDO"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                MangaBackground.entries.forEach { b ->
-                                    val active = b == background
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (active) Ink.Raised else Ink.Surface)
-                                            .clickable {
-                                                background = b
-                                                onUpdatePreferences { it.copy(mangaReaderBackground = b) }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(b.localizedLabel(), style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
-                                        if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
-                                    }
-                                }
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(t("Reading mode", "Modo de lectura"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                MangaReaderModeSegmentedGrid(
+                                    selected = mode,
+                                    onSelect = { m ->
+                                        mode = m
+                                        onUpdatePreferences { it.copy(mangaReaderMode = m) }
+                                    },
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                Text(t("Background", "Fondo"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                MangaBackgroundSegmentedGrid(
+                                    selected = background,
+                                    onSelect = { b ->
+                                        background = b
+                                        onUpdatePreferences { it.copy(mangaReaderBackground = b) }
+                                    },
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                Text(t("Progress bar position", "Posición de la barra de progreso"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                ReaderProgressBarPositionPicker(
+                                    selected = progressBarPosition,
+                                    onSelect = { pos ->
+                                        progressBarPosition = pos
+                                        onUpdatePreferences { it.copy(readerProgressBarPosition = pos) }
+                                    },
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
                                 if (mode == MangaReaderMode.WEBTOON) {
-                                    Column {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text(t("Webtoon side padding", "Margen lateral de webtoon"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                             Text("${sidePadding}dp", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                         }
-                                        Slider(
+                                        ReaderSlimSlider(
                                             value = sidePadding.toFloat(),
+                                            valueRange = 0f..360f,
                                             onValueChange = {
                                                 sidePadding = it.roundToInt()
                                                 onUpdatePreferences { p -> p.copy(mangaWebtoonSidePadding = sidePadding) }
                                             },
-                                            valueRange = 0f..360f,
                                         )
                                     }
                                 }
-                                Column {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                         Text("${(dimming * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                     }
-                                    Slider(
+                                    ReaderSlimSlider(
                                         value = dimming,
+                                        valueRange = 0f..0.65f,
                                         onValueChange = {
                                             dimming = it
                                             onUpdatePreferences { p -> p.copy(mangaDimming = dimming) }
                                         },
-                                        valueRange = 0f..0.65f,
                                     )
                                 }
+                                ReaderFlatSwitchRow(
+                                    title = t("Always-on Mini-HUD", "Mini-HUD siempre visible"),
+                                    checked = miniHud,
+                                    onCheckedChange = {
+                                        miniHud = it
+                                        onUpdatePreferences { p -> p.copy(readerMiniHud = it) }
+                                    },
+                                )
                             }
                         }
                     }
                 }
             }
-            VerticalDivider(color = Ink.Line)
+            ResizablePanelDivider(
+                currentWidthDp = leftPanelWidthDp,
+                minWidthDp = DesktopAppPreferences.MIN_READER_PANEL_DP.toFloat(),
+                maxWidthDp = DesktopAppPreferences.MAX_READER_PANEL_DP.toFloat(),
+                dragDirection = 1f,
+                onWidthPreview = { leftPanelWidthDp = it },
+                onWidthCommit = { committed -> onUpdatePreferences { it.copy(readerPanelWidthDp = committed) } },
+            )
         }
 
         // Main Manga Canvas
@@ -585,12 +602,11 @@ fun DesktopMangaReader(
                 .fillMaxHeight()
                 .background(bg)
                 .onPointerEvent(PointerEventType.Scroll) { ev ->
-                    val deltaY = ev.changes.firstOrNull()?.scrollDelta?.y ?: return@onPointerEvent
+                    val change = ev.changes.firstOrNull() ?: return@onPointerEvent
+                    val deltaY = change.scrollDelta.y
                     if (ev.keyboardModifiers.isCtrlPressed) {
                         zoom = (zoom - deltaY * 0.12f).coerceIn(0.5f, 2.5f)
-                    } else if (mode != MangaReaderMode.WEBTOON && !hasLongStrip && zoom <= 1f) {
-                        if (deltaY > 0.2f) stepPage(1)
-                        else if (deltaY < -0.2f) stepPage(-1)
+                        change.consume()
                     }
                 },
         ) {
@@ -622,11 +638,13 @@ fun DesktopMangaReader(
                     }
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val width = (maxWidth - sidePadding.dp.coerceAtMost(maxWidth * 0.4f) * 2) * zoom
+                        val webTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 0.dp
+                        val webBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 84.dp else 24.dp
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.align(Alignment.Center).fillMaxHeight().horizontalScroll(rememberScrollState()).width(width),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            contentPadding = PaddingValues(bottom = 84.dp),
+                            contentPadding = PaddingValues(top = webTopPad, bottom = webBotPad),
                         ) {
                             items(flatSlices, key = { (p, s) -> "${p.index}:${s.sliceIndex}" }) { (page, slice) ->
                                 MangaPageImage(
@@ -655,8 +673,12 @@ fun DesktopMangaReader(
                 else -> {
                     val spread = spreads.getOrNull(currentSlot) ?: DoublePageSpread(listOf(currentPage))
                     val ordered = if (spread.pageIndices.size == 2 && isRtl) spread.pageIndices.asReversed() else spread.pageIndices
+                    val mangaTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 16.dp
+                    val mangaBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 78.dp else 16.dp
+                    val mangaStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 64.dp else 24.dp
+                    val mangaEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 64.dp else 24.dp
                     BoxWithConstraints(
-                        modifier = Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 78.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = mangaStartPad, end = mangaEndPad, top = mangaTopPad, bottom = mangaBotPad),
                         contentAlignment = Alignment.Center,
                     ) {
                         val availW = maxWidth
@@ -702,40 +724,37 @@ fun DesktopMangaReader(
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimming)))
             }
 
-            // Bottom chapter/page scrubber
-            if (pages.isNotEmpty()) {
-                Surface(
-                    color = Ink.Surface.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Ink.Line),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                        .widthIn(max = 760.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (prevChapter != null) {
-                            TextButton(onClick = { activeChapter = prevChapter }) { Text(t("Prev Ch.", "Cap. ant.")) }
-                        }
-                        Text("${currentPage + 1} / ${pages.size}", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
-                        Slider(
-                            value = if (pages.size <= 1) 0f else currentPage.toFloat() / (pages.size - 1),
-                            onValueChange = { f -> goTo((f * (pages.size - 1)).roundToInt()) },
-                            modifier = Modifier.weight(1f),
-                            colors = SliderDefaults.colors(thumbColor = Ink.Accent, activeTrackColor = Ink.Accent),
-                        )
-                        Text(mode.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                        if (nextChapter != null) {
-                            TextButton(onClick = { activeChapter = nextChapter }) { Text(t("Next Ch.", "Cap. sig.")) }
+            // Sleek customizable chapter/page progress bar (no page arrows, fixed width independent of chapter title)
+            DesktopReaderProgressBar(
+                position = progressBarPosition,
+                currentPage = currentPage,
+                pageCount = pages.size,
+                title = activeChapter.name,
+                rtl = isRtl && mode != MangaReaderMode.WEBTOON,
+                onScrubToPage = { target -> goTo(target) },
+                secondaryAction = if (prevChapter != null || nextChapter != null) {
+                    {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (prevChapter != null) {
+                                Text(
+                                    t("Prev Ch.", "Cap. ant."),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Ink.Accent,
+                                    modifier = Modifier.clickable { activeChapter = prevChapter },
+                                )
+                            }
+                            if (nextChapter != null) {
+                                Text(
+                                    t("Next Ch.", "Cap. sig."),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Ink.Accent,
+                                    modifier = Modifier.clickable { activeChapter = nextChapter },
+                                )
+                            }
                         }
                     }
-                }
-            }
+                } else null,
+            )
 
             if (miniHud && pages.isNotEmpty()) {
                 val timeStr = remember(currentPage) { LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")) }
