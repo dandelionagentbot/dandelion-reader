@@ -1,6 +1,7 @@
 package app.dandelion.reader.reader
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.dandelion.reader.data.DesktopDatabase
 import app.dandelion.reader.data.PdfCropCacheEntity
@@ -9,6 +10,7 @@ import app.dandelion.reader.data.normalizeSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.pdfbox.Loader
+import org.apache.pdfbox.io.MemoryUsageSetting
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI
@@ -19,12 +21,24 @@ import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPa
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import org.apache.pdfbox.rendering.ImageType
 import org.apache.pdfbox.rendering.PDFRenderer
+import org.apache.pdfbox.rendering.RenderDestination
 import org.apache.pdfbox.text.PDFTextStripper
 import org.apache.pdfbox.text.TextPosition
+import org.jetbrains.skia.Bitmap as SkiaBitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorInfo
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
+import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.awt.image.DataBufferInt
+import java.awt.image.SinglePixelPackedSampleModel
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
+import javax.imageio.ImageIO
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -46,9 +60,7 @@ class DesktopPdfEngine private constructor(
 ) : AutoCloseable {
 
     private val renderLock = Any()
-    private val renderer = PDFRenderer(document).apply {
-        isSubsamplingAllowed = true
-    }
+    private val renderer = createFastRenderer(document)
     private val crops = ConcurrentHashMap<Int, PageCrop>(initialCrops)
     private val wordsCache = ConcurrentHashMap<Int, List<PdfWord>>()
     private val linksCache = ConcurrentHashMap<Int, List<PdfLink>>()
@@ -84,22 +96,62 @@ class DesktopPdfEngine private constructor(
         val bucket = quantizeDpi(targetDpi)
         synchronized(cacheLock) {
             return bitmapCache[CacheKey(page, bucket, cropEnabled)]?.first
-                ?: bitmapCache.entries.firstOrNull { it.key.page == page && it.key.cropped == cropEnabled }?.value?.first
+                ?: bitmapCache.entries
+                    .filter { it.key.page == page && it.key.cropped == cropEnabled }
+                    .maxByOrNull { it.key.dpiBucket }
+                    ?.value?.first
         }
+    }
+
+    fun hasExactCachedBitmap(page: Int, targetDpi: Int, cropEnabled: Boolean): Boolean {
+        val bucket = quantizeDpi(targetDpi)
+        synchronized(cacheLock) {
+            return bitmapCache.containsKey(CacheKey(page, bucket, cropEnabled))
+        }
+    }
+
+    private fun computeRenderScale(pageIndex: Int, dpiBucket: Int): Float {
+        val base = pages.getOrElse(pageIndex) { PageSize(612f, 792f) }
+        val maxPt = max(base.width, base.height).coerceAtLeast(1f)
+        val rawScale = dpiBucket / 72f
+        // Cap pixel dimensions so giant-MediaBox scanned PDFs (e.g. 2400x3500 pt) render
+        // cleanly without allocating 100+ MB single-page bitmaps.
+        val maxLongEdgePx = when {
+            dpiBucket <= 72 -> 900f
+            dpiBucket <= 96 -> 1250f
+            dpiBucket <= 144 -> 1850f
+            dpiBucket <= 192 -> 2400f
+            dpiBucket <= 256 -> 3000f
+            else -> 3600f
+        }
+        return min(rawScale, maxLongEdgePx / maxPt).coerceAtLeast(0.15f)
     }
 
     suspend fun renderPage(page: Int, targetDpi: Int = 144, cropEnabled: Boolean = false): ImageBitmap =
         withContext(Dispatchers.IO) {
+            val safePage = page.coerceIn(0, pageCount - 1)
             val bucket = quantizeDpi(targetDpi)
-            val key = CacheKey(page, bucket, cropEnabled)
+            val key = CacheKey(safePage, bucket, cropEnabled)
             synchronized(cacheLock) {
                 bitmapCache[key]?.let { return@withContext it.first }
             }
-            val raw: BufferedImage = synchronized(renderLock) {
-                renderer.renderImageWithDPI(page.coerceIn(0, pageCount - 1), bucket.toFloat(), ImageType.RGB)
+            val scale = computeRenderScale(safePage, bucket)
+            val raw: BufferedImage = try {
+                synchronized(renderLock) {
+                    renderer.renderImage(safePage, scale, ImageType.RGB)
+                }
+            } catch (_: OutOfMemoryError) {
+                synchronized(cacheLock) {
+                    bitmapCache.clear()
+                    currentCacheBytes = 0L
+                }
+                val fallbackScale = computeRenderScale(safePage, 72)
+                synchronized(renderLock) {
+                    renderer.renderImage(safePage, fallbackScale, ImageType.RGB)
+                }
             }
             val finalImage = if (cropEnabled) {
-                val crop = crops.computeIfAbsent(page) { detectWhiteMarginCrop(raw) }
+                val crop = crops.computeIfAbsent(safePage) { detectWhiteMarginCrop(raw) }
                 persistCrops()
                 if (crop.isCropped) {
                     val x = (crop.left * raw.width).roundToInt().coerceIn(0, raw.width - 1)
@@ -110,7 +162,7 @@ class DesktopPdfEngine private constructor(
                 } else raw
             } else raw
 
-            val composeBitmap = finalImage.toComposeImageBitmap()
+            val composeBitmap = bufferedImageToComposeBitmapFast(finalImage)
             val bytes = finalImage.width.toLong() * finalImage.height.toLong() * 4L
             synchronized(cacheLock) {
                 bitmapCache.put(key, composeBitmap to bytes)?.let { old -> currentCacheBytes -= old.second }
@@ -136,7 +188,7 @@ class DesktopPdfEngine private constructor(
         if (depth > 8 || out.size > 1500) return
         var item = node.firstChild
         while (item != null && out.size <= 1500) {
-            val title = item.title?.trim().orEmpty()
+            val title = repairPdfMojibake(item.title?.trim().orEmpty())
             val page = resolveDestinationPage(item.destination ?: (item.action as? PDActionGoTo)?.destination)
             if (title.isNotBlank() && page != null) {
                 out += TocEntry(title, page, depth)
@@ -325,6 +377,14 @@ class DesktopPdfEngine private constructor(
             return r < threshold || g < threshold || b < threshold
         }
 
+        val dataBuf = img.raster.dataBuffer as? DataBufferInt
+        val sampleModel = img.raster.sampleModel as? SinglePixelPackedSampleModel
+        val pixels = dataBuf?.data
+        val stride = sampleModel?.scanlineStride ?: w
+        val baseOffset = if (dataBuf != null && sampleModel != null) {
+            dataBuf.offset - img.raster.sampleModelTranslateY * stride - img.raster.sampleModelTranslateX
+        } else 0
+
         var minX = w
         var maxX = 0
         var minY = h
@@ -332,9 +392,11 @@ class DesktopPdfEngine private constructor(
         var found = false
         var y = 0
         while (y < h) {
+            val rowOff = baseOffset + y * stride
             var x = 0
             while (x < w) {
-                if (isInk(img.getRGB(x, y))) {
+                val rgb = if (pixels != null) pixels[rowOff + x] else img.getRGB(x, y)
+                if (isInk(rgb)) {
                     found = true
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
@@ -370,6 +432,7 @@ class DesktopPdfEngine private constructor(
     }
 
     private fun quantizeDpi(dpi: Int): Int = when {
+        dpi <= 72 -> 72
         dpi <= 96 -> 96
         dpi <= 144 -> 144
         dpi <= 192 -> 192
@@ -388,9 +451,120 @@ class DesktopPdfEngine private constructor(
     }
 
     companion object {
+        init {
+            // Avoid slow per-image temporary disk cache files when decoding scanned JPEG/JBIG2/JP2 PDFs.
+            ImageIO.setUseCache(false)
+        }
+
+        internal fun createFastRenderer(document: PDDocument): PDFRenderer =
+            PDFRenderer(document).apply {
+                isSubsamplingAllowed = true
+                defaultDestination = RenderDestination.VIEW
+                renderingHints = RenderingHints(
+                    mapOf(
+                        RenderingHints.KEY_INTERPOLATION to RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+                        RenderingHints.KEY_RENDERING to RenderingHints.VALUE_RENDER_SPEED,
+                        RenderingHints.KEY_COLOR_RENDERING to RenderingHints.VALUE_COLOR_RENDER_SPEED,
+                        RenderingHints.KEY_ALPHA_INTERPOLATION to RenderingHints.VALUE_ALPHA_INTERPOLATION_SPEED,
+                        RenderingHints.KEY_ANTIALIASING to RenderingHints.VALUE_ANTIALIAS_ON,
+                        RenderingHints.KEY_TEXT_ANTIALIASING to RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
+                        RenderingHints.KEY_FRACTIONALMETRICS to RenderingHints.VALUE_FRACTIONALMETRICS_OFF,
+                    ),
+                )
+            }
+
+        /**
+         * Fast direct pixel transfer from AWT `TYPE_INT_RGB` / `TYPE_INT_ARGB` `BufferedImage`
+         * into a Skia `ImageBitmap`, bypassing slow PNG re-encoding.
+         */
+        private fun bufferedImageToComposeBitmapFast(img: BufferedImage): ImageBitmap {
+            val type = img.type
+            if (type == BufferedImage.TYPE_INT_RGB || type == BufferedImage.TYPE_INT_ARGB) {
+                val dataBuf = img.raster.dataBuffer as? DataBufferInt
+                val sampleModel = img.raster.sampleModel as? SinglePixelPackedSampleModel
+                if (dataBuf != null && sampleModel != null) {
+                    val w = img.width
+                    val h = img.height
+                    val src = dataBuf.data
+                    val stride = sampleModel.scanlineStride
+                    val baseOffset = dataBuf.offset - img.raster.sampleModelTranslateY * stride - img.raster.sampleModelTranslateX
+                    val bytes = ByteArray(w * h * 4)
+                    val intBuf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+                    if (stride == w && baseOffset == 0 && src.size >= w * h) {
+                        intBuf.put(src, 0, w * h)
+                    } else {
+                        for (y in 0 until h) {
+                            intBuf.put(src, baseOffset + y * stride, w)
+                        }
+                    }
+                    val alphaType = if (type == BufferedImage.TYPE_INT_RGB) ColorAlphaType.OPAQUE else ColorAlphaType.UNPREMUL
+                    val info = ImageInfo(ColorInfo(ColorType.BGRA_8888, alphaType, null), w, h)
+                    val skiaBitmap = SkiaBitmap()
+                    if (skiaBitmap.installPixels(info, bytes, w * 4)) {
+                        skiaBitmap.setImmutable()
+                        return skiaBitmap.asComposeImageBitmap()
+                    }
+                }
+            }
+            return img.toComposeImageBitmap()
+        }
+
+        internal fun pdfStreamCache() = MemoryUsageSetting.setupMixed(64L * 1024L * 1024L).streamCache
+
+        /**
+         * Repairs classic UTF-8-bytes-decoded-as-Latin-1 mojibake (common in older LaTeX/hyperref
+         * PDF outlines and titles that omit the UTF-16BE BOM, e.g. `PrÃ³logo` -> `Prólogo`).
+         * Leaves valid UTF-8 and pure ASCII strings completely unchanged.
+         */
+        internal fun repairPdfMojibake(raw: String): String {
+            if (raw.isEmpty()) return raw
+            var hasLead = false
+            for (ch in raw) {
+                val code = ch.code
+                if (code > 0xFF) return raw // Already contains non-Latin-1 Unicode code points
+                if (code in 0xC2..0xF4) hasLead = true
+            }
+            if (!hasLead) return raw
+            val bytes = ByteArray(raw.length) { raw[it].code.toByte() }
+            // Verify the byte array is strictly valid UTF-8 containing at least one multi-byte sequence
+            var i = 0
+            var multiByteCount = 0
+            while (i < bytes.size) {
+                val b0 = bytes[i].toInt() and 0xFF
+                when {
+                    b0 < 0x80 -> i += 1
+                    b0 in 0xC2..0xDF -> {
+                        if (i + 1 >= bytes.size || (bytes[i + 1].toInt() and 0xC0) != 0x80) return raw
+                        multiByteCount++
+                        i += 2
+                    }
+                    b0 in 0xE0..0xEF -> {
+                        if (i + 2 >= bytes.size ||
+                            (bytes[i + 1].toInt() and 0xC0) != 0x80 ||
+                            (bytes[i + 2].toInt() and 0xC0) != 0x80
+                        ) return raw
+                        multiByteCount++
+                        i += 3
+                    }
+                    b0 in 0xF0..0xF4 -> {
+                        if (i + 3 >= bytes.size ||
+                            (bytes[i + 1].toInt() and 0xC0) != 0x80 ||
+                            (bytes[i + 2].toInt() and 0xC0) != 0x80 ||
+                            (bytes[i + 3].toInt() and 0xC0) != 0x80
+                        ) return raw
+                        multiByteCount++
+                        i += 4
+                    }
+                    else -> return raw
+                }
+            }
+            if (multiByteCount == 0) return raw
+            return String(bytes, Charsets.UTF_8)
+        }
+
         suspend fun open(bookId: String, file: File, db: DesktopDatabase? = null): DesktopPdfEngine =
             withContext(Dispatchers.IO) {
-                val doc = Loader.loadPDF(file)
+                val doc = Loader.loadPDF(file, pdfStreamCache())
                 val count = doc.numberOfPages
                 val fileLen = file.length()
                 val fileMod = file.lastModified()

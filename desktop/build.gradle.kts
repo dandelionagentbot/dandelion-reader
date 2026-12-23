@@ -1,4 +1,7 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -45,6 +48,9 @@ dependencies {
     implementation("net.sf.kxml:kxml2:2.3.0")
     implementation("org.xerial:sqlite-jdbc:3.53.4.0")
     implementation("org.apache.pdfbox:pdfbox:3.0.8")
+    implementation("org.apache.pdfbox:jbig2-imageio:3.0.4")
+    implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.12.0")
+    implementation("com.github.jai-imageio:jai-imageio-jpeg2000:1.4.0")
     implementation("net.java.dev.jna:jna:5.19.1")
     implementation("net.java.dev.jna:jna-platform:5.19.1")
 
@@ -60,6 +66,9 @@ dependencies {
     windowsRuntimeOnly("net.sf.kxml:kxml2:2.3.0")
     windowsRuntimeOnly("org.xerial:sqlite-jdbc:3.53.4.0")
     windowsRuntimeOnly("org.apache.pdfbox:pdfbox:3.0.8")
+    windowsRuntimeOnly("org.apache.pdfbox:jbig2-imageio:3.0.4")
+    windowsRuntimeOnly("com.twelvemonkeys.imageio:imageio-jpeg:3.12.0")
+    windowsRuntimeOnly("com.github.jai-imageio:jai-imageio-jpeg2000:1.4.0")
     windowsRuntimeOnly("net.java.dev.jna:jna:5.19.1")
     windowsRuntimeOnly("net.java.dev.jna:jna-platform:5.19.1")
 
@@ -68,12 +77,73 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
 
+fun jarContentHash(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buf = ByteArray(16384)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            digest.update(buf, 0, n)
+        }
+    }
+    return digest.digest().take(6).joinToString("") { "%02x".format(it) }
+}
+
 tasks.register<Sync>("stageWindowsLibs") {
     dependsOn(tasks.named("jar"))
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    // Use unique content-hashed filenames for dependency JARs so identically named artifacts
+    // from different Maven groups (e.g. androidx.compose.runtime:runtime-desktop vs
+    // org.jetbrains.compose.runtime:runtime-desktop) never overwrite or exclude each other.
+    duplicatesStrategy = DuplicatesStrategy.FAIL
     from(tasks.named("jar"))
-    from(windowsRuntimeOnly)
+    from(windowsRuntimeOnly) {
+        eachFile {
+            val src = file
+            val baseName = src.nameWithoutExtension
+            val ext = src.extension
+            name = "$baseName-${jarContentHash(src)}.$ext"
+        }
+    }
     into(layout.buildDirectory.dir("windows-stage/lib"))
+
+    doLast {
+        val libDir = destinationDir
+        val jars = libDir.listFiles { f -> f.isFile && f.extension.equals("jar", ignoreCase = true) }
+            ?.toList().orEmpty()
+        val expectedCount = windowsRuntimeOnly.files.size + 1
+        check(jars.size == expectedCount) {
+            "Expected $expectedCount staged Windows JARs in $libDir, found ${jars.size}"
+        }
+        val requiredEntries = mutableSetOf(
+            "app/dandelion/reader/desktop/MainKt.class",
+            "androidx/compose/runtime/Composer.class",
+            "androidx/compose/runtime/saveable/Saver.class",
+            "androidx/compose/ui/window/Application_desktopKt.class",
+            "org/jetbrains/skiko/SkiaLayer.class",
+            "org/sqlite/JDBC.class",
+            "com/twelvemonkeys/imageio/plugins/jpeg/JPEGImageReader.class",
+            "org/apache/pdfbox/jbig2/JBIG2ImageReader.class",
+            "skiko-windows-x64.dll",
+            "dandelion-reader.svg",
+            "dandelion-reader.png",
+        )
+        for (jar in jars) {
+            ZipFile(jar).use { zf ->
+                val iter = requiredEntries.iterator()
+                while (iter.hasNext()) {
+                    if (zf.getEntry(iter.next()) != null) {
+                        iter.remove()
+                    }
+                }
+            }
+            if (requiredEntries.isEmpty()) break
+        }
+        check(requiredEntries.isEmpty()) {
+            "Staged Windows classpath is missing required runtime entries: $requiredEntries"
+        }
+        logger.lifecycle("Verified ${jars.size} Windows JARs in ${libDir.absolutePath}")
+    }
 }
 
 tasks.register<JavaExec>("generateWindowsIcon") {
@@ -86,11 +156,15 @@ tasks.register<JavaExec>("generateWindowsIcon") {
 compose.desktop {
     application {
         mainClass = "app.dandelion.reader.desktop.MainKt"
+        jvmArgs += listOf("-Xmx2048m")
+        providers.gradleProperty("desktopJavaHome").orNull?.takeIf { it.isNotBlank() }?.let { customJdk ->
+            javaHome = customJdk
+        }
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.1.0"
+            packageVersion = "3.1.1"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

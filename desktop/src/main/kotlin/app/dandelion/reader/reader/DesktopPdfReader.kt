@@ -134,6 +134,20 @@ fun DesktopPdfReader(
         }.onFailure { loadError = it.message ?: tr("Unable to open PDF.", "No se puede abrir el PDF.") }
     }
 
+    LaunchedEffect(engine, currentPage, cropMargins, zoom) {
+        val eng = engine ?: return@LaunchedEffect
+        val prefetchDpi = (144f * zoom).roundToInt().coerceIn(96, 256)
+        // Small pause so the currently visible page claims the render lock first
+        delay(120L)
+        val neighbors = listOf(currentPage + 1, currentPage + 2, currentPage - 1)
+            .filter { it in 0 until eng.pageCount }
+        for (p in neighbors) {
+            if (!eng.hasExactCachedBitmap(p, prefetchDpi, cropMargins)) {
+                runCatching { eng.renderPage(p, targetDpi = prefetchDpi, cropEnabled = cropMargins) }
+            }
+        }
+    }
+
     LaunchedEffect(preferences.keepAwake) {
         WindowsPlatform.setKeepAwake(preferences.keepAwake)
     }
@@ -1079,14 +1093,38 @@ private fun PdfPageSurface(
     var bitmap by remember(engine, pageIndex, targetDpi, cropMargins) {
         mutableStateOf(engine.getCachedBitmap(pageIndex, targetDpi, cropMargins))
     }
+    var renderError by remember(engine, pageIndex, targetDpi, cropMargins) { mutableStateOf<String?>(null) }
+    var retryTick by remember(engine, pageIndex) { mutableStateOf(0) }
     var links by remember(engine, pageIndex) { mutableStateOf<List<PdfLink>>(emptyList()) }
     var words by remember(engine, pageIndex) { mutableStateOf<List<PdfWord>>(emptyList()) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(engine, pageIndex, targetDpi, cropMargins) {
-        bitmap = engine.renderPage(pageIndex, targetDpi = targetDpi, cropEnabled = cropMargins)
-        links = engine.extractPageLinks(pageIndex)
+    LaunchedEffect(engine, pageIndex, targetDpi, cropMargins, retryTick) {
+        renderError = null
+        // Progressive rendering: show a fast 72 DPI preview immediately on uncached pages
+        // (especially scanned PDFs) before upgrading to full target DPI.
+        if (bitmap == null && targetDpi > 72 && !engine.hasExactCachedBitmap(pageIndex, targetDpi, cropMargins)) {
+            runCatching {
+                engine.renderPage(pageIndex, targetDpi = 72, cropEnabled = cropMargins)
+            }.onSuccess { preview ->
+                bitmap = preview
+            }
+        }
+        runCatching {
+            engine.renderPage(pageIndex, targetDpi = targetDpi, cropEnabled = cropMargins)
+        }.onSuccess { rendered ->
+            bitmap = rendered
+        }.onFailure { err ->
+            if (bitmap == null) {
+                renderError = err.message ?: err::class.java.simpleName
+            }
+        }
+        runCatching {
+            engine.extractPageLinks(pageIndex)
+        }.onSuccess { extracted ->
+            links = extracted
+        }
     }
 
     val colorFilter = remember(pageTheme) { DesktopPageThemeFilter.colorFilter(pageTheme) }
@@ -1147,6 +1185,30 @@ private fun PdfPageSurface(
                 colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
+        } else if (renderError != null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = t("Could not render page ${pageIndex + 1}", "No se pudo renderizar la página ${pageIndex + 1}"),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Ink.Error,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = renderError!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.Muted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { retryTick++ }) {
+                    Text(t("Retry", "Reintentar"))
+                }
+            }
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Muted, modifier = Modifier.size(24.dp))

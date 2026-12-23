@@ -345,6 +345,133 @@ class DesktopPortTest {
         }
     }
 
+    @Test
+    fun unifiedDesktopIconsMatchAndroidSvgAndBrandMarkRenders() {
+        val svgRes = DesktopPortTest::class.java.getResourceAsStream("/dandelion-reader.svg")?.use { it.readBytes() }
+        assertNotNull("dandelion-reader.svg must be packaged in desktop resources", svgRes)
+        val brandingSvg = listOf(File("branding/dandelion-reader.svg"), File("../branding/dandelion-reader.svg"))
+            .firstOrNull { it.isFile }
+        assertNotNull("branding/dandelion-reader.svg must exist", brandingSvg)
+        assertEquals(
+            "Desktop SVG must match official Android branding SVG",
+            brandingSvg!!.readText(Charsets.UTF_8),
+            String(svgRes!!, Charsets.UTF_8),
+        )
+
+        val pngRes = DesktopPortTest::class.java.getResourceAsStream("/dandelion-reader.png")?.use { it.readBytes() }
+        assertNotNull("dandelion-reader.png must exist", pngRes)
+        val decodedPng = org.jetbrains.skia.Image.makeFromEncoded(pngRes!!)
+        assertEquals(512, decodedPng.width)
+        assertEquals(512, decodedPng.height)
+        decodedPng.close()
+
+        val icoRes = DesktopPortTest::class.java.getResourceAsStream("/dandelion-reader.ico")?.use { it.readBytes() }
+        assertNotNull("dandelion-reader.ico must exist", icoRes)
+        assertTrue(icoRes!!.size > 6)
+        val entryCount = (icoRes[4].toInt() and 0xFF) or ((icoRes[5].toInt() and 0xFF) shl 8)
+        assertTrue("Windows ICO must include multi-resolution entries, got $entryCount", entryCount >= 7)
+
+        val scene = androidx.compose.ui.ImageComposeScene(width = 128, height = 128, density = androidx.compose.ui.unit.Density(2f)) {
+            app.dandelion.reader.ui.DandelionBrandMark(modifier = androidx.compose.ui.Modifier.fillMaxSize())
+        }
+        try {
+            val img = scene.render(0L)
+            val rendered = img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes
+            assertNotNull(rendered)
+            assertTrue("Rendered DandelionBrandMark PNG should be non-trivial", rendered!!.size > 2048)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun linuxPickerSanitizesPreloadEnvAndParsesPaths() {
+        val parsed = WindowsPlatform.parsePickerOutputPaths("\n  /tmp/a.pdf \n/tmp/b book.pdf\n\n")
+        assertEquals(listOf(File("/tmp/a.pdf"), File("/tmp/b book.pdf")), parsed)
+
+        val pb = WindowsPlatform.sanitizedLinuxProcessBuilder("echo", "ok")
+        assertNull(pb.environment()["DANDELION_APPIMAGE_PRELOAD"])
+        assertNull(pb.environment()["DANDELION_ORIG_LD_PRELOAD"])
+    }
+
+    @Test
+    fun pdfEngineDecodesEmbeddedJpegAndRepairsTocMojibake() = runBlocking {
+        assertEquals("Prólogo a Análisis Matemático", DesktopPdfEngine.repairPdfMojibake("PrÃ³logo a AnÃ¡lisis MatemÃ¡tico"))
+        assertEquals("1.1. Topología de R^n", DesktopPdfEngine.repairPdfMojibake("1.1. TopologÃ\u00ADa de R^n"))
+        assertEquals("Prólogo a Análisis Matemático", DesktopPdfEngine.repairPdfMojibake("Prólogo a Análisis Matemático"))
+        assertEquals("Plain ASCII Title", DesktopPdfEngine.repairPdfMojibake("Plain ASCII Title"))
+
+        val pdfFile = File(temp.root, "embedded_jpeg.pdf")
+        PDDocument().use { doc ->
+            val page = PDPage(PDRectangle.A4)
+            doc.addPage(page)
+            val img = java.awt.image.BufferedImage(128, 128, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+                val g = createGraphics()
+                g.color = java.awt.Color(42, 96, 72)
+                g.fillRect(0, 0, 128, 128)
+                g.color = java.awt.Color(235, 200, 110)
+                g.fillOval(24, 24, 80, 80)
+                g.dispose()
+            }
+            val pdImage = org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory.createFromImage(doc, img)
+            PDPageContentStream(doc, page).use { cs ->
+                cs.drawImage(pdImage, 72f, 500f, 200f, 200f)
+            }
+            doc.save(pdfFile)
+        }
+
+        val engine = DesktopPdfEngine.open("jpeg-book", pdfFile, null)
+        try {
+            assertEquals(1, engine.pageCount)
+            val bmp = engine.renderPage(0, targetDpi = 144, cropEnabled = true)
+            assertTrue(bmp.width > 100 && bmp.height > 100)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun localPdfImportDeduplicatesAcrossExplorerAndDocumentsFolder() = runBlocking {
+        val paths = DesktopPaths(File(temp.root, "AppDataDup"), File(temp.root, "DocumentsDup/DandelionReader"))
+        paths.ensureDirectories()
+        val db = DesktopDatabase(paths.databaseFile)
+        val prefs = DesktopPreferences(paths.preferencesFile)
+        val vault = DesktopSecretVault(paths.secretsDir)
+        val store = DesktopConnectionStore(vault)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = DesktopLibraryRepository(paths, db, store, prefs, scope)
+
+        val externalPdf = File(temp.root, "Calculus Textbook.pdf")
+        createSamplePdf(externalPdf)
+
+        val first = repo.importLocalPdf(externalPdf).getOrThrow()
+        val storedFile = File(first.download!!.path!!)
+        assertTrue(storedFile.isFile)
+        assertEquals(paths.booksDownloadDir.canonicalFile, storedFile.parentFile.canonicalFile)
+
+        // Save progress so we verify re-importing preserves reading progress
+        repo.saveProgress(ReadingProgress(first.book.id, page = 2, pageCount = 4, started = true, lastRead = 1000L))
+
+        // 1. Re-import the exact same file from Downloads / File Explorer
+        val second = repo.importLocalPdf(externalPdf).getOrThrow()
+        assertEquals(first.book.id, second.book.id)
+        assertEquals(storedFile.canonicalPath, File(second.download!!.path!!).canonicalPath)
+        assertEquals(2, second.progress?.page)
+
+        // 2. Re-open the copy already living inside Documents/DandelionReader/Books
+        val third = repo.importLocalPdf(storedFile).getOrThrow()
+        assertEquals(first.book.id, third.book.id)
+        assertEquals(2, third.progress?.page)
+
+        // Verify strictly 1 book in DB and strictly 1 PDF in Documents/DandelionReader/Books
+        assertEquals(1, db.queryLibraryBooks(null).size)
+        val pdfsOnDisk = paths.booksDownloadDir.listFiles { f -> f.extension.equals("pdf", ignoreCase = true) }?.toList().orEmpty()
+        assertEquals(1, pdfsOnDisk.size)
+
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        db.close()
+    }
+
     private fun createSamplePdf(file: File) {
         PDDocument().use { doc ->
             val outline = PDDocumentOutline()

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -37,6 +38,39 @@ func runHidden(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Run()
+}
+
+func openStartupLog() (*os.File, string) {
+	localAppData := os.Getenv("LOCALAPPDATA")
+	if localAppData == "" {
+		home, _ := os.UserHomeDir()
+		localAppData = filepath.Join(home, "AppData", "Local")
+	}
+	logDir := filepath.Join(localAppData, "DandelionReader")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return nil, ""
+	}
+	logPath := filepath.Join(logDir, "launcher.log")
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, ""
+	}
+	return f, logPath
+}
+
+func readLogSnippet(logPath string, maxBytes int) string {
+	if logPath == "" {
+		return ""
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	text := strings.TrimSpace(string(data))
+	if len(text) > maxBytes {
+		text = text[len(text)-maxBytes:]
+	}
+	return text
 }
 
 func runUninstall(baseDir string) {
@@ -81,24 +115,70 @@ func main() {
 	}
 
 	javaw := filepath.Join(baseDir, "runtime", "bin", "javaw.exe")
-	libGlob := filepath.Join(baseDir, "lib", "*")
+	libDir := filepath.Join(baseDir, "lib")
+	libGlob := filepath.Join(libDir, "*")
 	if _, err := os.Stat(javaw); err != nil {
 		messageBox("Dandelion Reader", "Bundled Java runtime was not found at:\n"+javaw, mbOK|mbIconError)
 		os.Exit(1)
 	}
+	if _, err := os.Stat(libDir); err != nil {
+		messageBox("Dandelion Reader", "Application libraries were not found at:\n"+libDir, mbOK|mbIconError)
+		os.Exit(1)
+	}
 
 	args := []string{
-		"-Xmx1024m",
+		"-Xmx2048m",
 		"-cp", libGlob,
 		"app.dandelion.reader.desktop.MainKt",
 	}
 	args = append(args, os.Args[1:]...)
 
+	// Do NOT set HideWindow=true for javaw.exe: it is already a GUI subsystem binary
+	// (no console window), and SW_HIDE in STARTUPINFO can hide the initial AWT/Swing window.
 	cmd := exec.Command(javaw, args...)
 	cmd.Dir = baseDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+
+	logFile, logPath := openStartupLog()
+	if logFile != nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	}
+
 	if err := cmd.Start(); err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		messageBox("Dandelion Reader", "Failed to launch Dandelion Reader:\n"+err.Error(), mbOK|mbIconError)
 		os.Exit(1)
+	}
+
+	// Monitor briefly for immediate startup failures so crashes never fail silently.
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+
+	select {
+	case waitErr := <-done:
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		if waitErr != nil {
+			snippet := readLogSnippet(logPath, 900)
+			msg := "Dandelion Reader closed unexpectedly while starting."
+			if snippet != "" {
+				msg += "\n\n" + snippet
+			}
+			if logPath != "" {
+				msg += "\n\nLog file:\n" + logPath
+			}
+			messageBox("Dandelion Reader", msg, mbOK|mbIconError)
+			os.Exit(1)
+		}
+	case <-time.After(2500 * time.Millisecond):
+		// Process is running normally; detach and let the JVM keep its inherited log handle.
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 	}
 }
