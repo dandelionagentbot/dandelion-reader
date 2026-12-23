@@ -766,6 +766,75 @@ class DesktopPortTest {
     }
 
     @Test
+    fun pdfRenderPageForDisplayMatchesExactPhysicalPixelsAndEvictsStaleResolutions(): Unit = runBlocking {
+        val samplePdf = File(temp.root, "ExactPixels.pdf")
+        createSamplePdf(samplePdf)
+        DesktopPdfEngine.open("exact-book", samplePdf, null).use { engine ->
+            val size = engine.effectivePageSize(0, false)
+            val expectedAspect = size.width / size.height
+
+            // 1. 2x supersampled + linear-light downsampled to exact 1:1 physical width (560px)
+            val bmp560 = engine.renderPageForDisplay(0, targetWidthPx = 560, cropEnabled = false)
+            assertTrue("Expected width ~560, got ${bmp560.width}", kotlin.math.abs(bmp560.width - 560) <= 1)
+            val aspect560 = bmp560.width.toFloat() / bmp560.height.toFloat()
+            assertTrue("Aspect ratio drifted: $aspect560 vs $expectedAspect", kotlin.math.abs(aspect560 - expectedAspect) < 0.02f)
+            assertTrue(engine.hasExactCachedBitmapForWidth(0, 560, false))
+
+            // 2. Zooming to 1120px produces exact 1:1 1120px bitmap and evicts stale 560px entry
+            val bmp1120 = engine.renderPageForDisplay(0, targetWidthPx = 1120, cropEnabled = false)
+            assertTrue("Expected width ~1120, got ${bmp1120.width}", kotlin.math.abs(bmp1120.width - 1120) <= 1)
+            assertTrue(engine.hasExactCachedBitmapForWidth(0, 1120, false))
+            assertFalse("Stale 560px bitmap should be evicted when zooming", engine.hasExactCachedBitmapForWidth(0, 560, false))
+
+            // 3. Very wide zoom (2000px > 1800px 2x threshold) renders direct 1:1 exact width within cache budget
+            val bmp2000 = engine.renderPageForDisplay(0, targetWidthPx = 2000, cropEnabled = false)
+            assertTrue("Expected width ~2000, got ${bmp2000.width}", kotlin.math.abs(bmp2000.width - 2000) <= 1)
+            assertTrue(engine.cachedBitmapBytes <= 80L * 1024L * 1024L)
+        }
+    }
+
+    @Test
+    fun cursorCenteredZoomKeepsPointUnderCursorStable() {
+        // Case 1: Overflowed content (1600px in 1000px viewport, scrolled to 300px), cursor at x = 700px, zoom 1.5x
+        // Content point under cursor = 300 + 700 = 1000px -> after 1.5x moves to 1500px -> scroll should be 1500 - 700 = 800px
+        val s1 = app.dandelion.reader.reader.computeCursorZoomScroll(
+            currentScrollPx = 300,
+            cursorPx = 700f,
+            viewportPx = 1000f,
+            oldContentPx = 1600f,
+            ratio = 1.5f,
+        )
+        assertEquals(800, s1)
+
+        // Case 2: Centered content (600px in 1000px viewport -> pad = 200px), cursor at x = 650px (450px inside content),
+        // zoom 2.0x -> new content = 1200px (pad = 0), content point moves to 900px -> scroll should be 900 - 650 = 250px
+        val s2 = app.dandelion.reader.reader.computeCursorZoomScroll(
+            currentScrollPx = 0,
+            cursorPx = 650f,
+            viewportPx = 1000f,
+            oldContentPx = 600f,
+            ratio = 2.0f,
+        )
+        assertEquals(250, s2)
+
+        // Case 3: Centered continuous column with asymmetric padding (startPad=68, endPad=36),
+        // vp=1200, oldPage=1640 (already wider than vp -> colW=1744, center=(1744+68-36)/2=888),
+        // scroll=256, cursor=300 -> contentX=556, dx=-332.
+        // Zoom 1.5x -> newPage=2460, newColW=2564, newCenter=(2564+68-36)/2=1298.
+        // Point moves to 1298 + (-332 * 1.5) = 800 -> targetScroll = 800 - 300 = 500.
+        val s3 = app.dandelion.reader.reader.computeCenteredColumnZoomScroll(
+            currentScrollPx = 256,
+            cursorPx = 300f,
+            viewportPx = 1200f,
+            oldPagePx = 1640f,
+            startPadPx = 68f,
+            endPadPx = 36f,
+            ratio = 1.5f,
+        )
+        assertEquals(500, s3)
+    }
+
+    @Test
     fun newDesktopBrowseAndReaderViewsRenderCleanlyHeadless() {
         val samplePdf = File(temp.root, "RenderPreview.pdf")
         createSamplePdf(samplePdf)

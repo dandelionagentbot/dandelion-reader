@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -32,6 +33,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,12 +47,16 @@ import app.dandelion.reader.ui.DesktopActionRow
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.ResizablePanelDivider
 import app.dandelion.reader.ui.Symbols
+import androidx.compose.foundation.gestures.scrollBy
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -147,18 +153,17 @@ fun DesktopPdfReader(
     LaunchedEffect(engine, currentPage, cropMargins, paired, lastPageWidthPx) {
         val eng = engine ?: return@LaunchedEffect
         // Brief yield so the currently visible page(s) claim renderLock first, then
-        // pre-render adjacent pages at full display DPI so page turns are instant.
+        // pre-render adjacent pages at exact display pixel width so page turns are instant and crisp.
         delay(60L)
-        val prefetchWidth = if (lastPageWidthPx > 0) lastPageWidthPx else 600
+        val prefetchWidth = if (lastPageWidthPx > 0) lastPageWidthPx else 720
         val neighbors = if (paired) {
             listOf(currentPage + 2, currentPage + 3, currentPage - 1, currentPage - 2)
         } else {
             listOf(currentPage + 1, currentPage - 1, currentPage + 2)
         }.distinct().filter { it in 0 until eng.pageCount }
         for (p in neighbors) {
-            val prefetchDpi = eng.displayDpi(p, prefetchWidth, cropMargins)
-            if (!eng.hasExactCachedBitmap(p, prefetchDpi, cropMargins)) {
-                runCatching { eng.renderPage(p, targetDpi = prefetchDpi, cropEnabled = cropMargins) }
+            if (!eng.hasExactCachedBitmapForWidth(p, prefetchWidth, cropMargins)) {
+                runCatching { eng.renderPageForDisplay(p, targetWidthPx = prefetchWidth, cropEnabled = cropMargins) }
             }
         }
     }
@@ -302,7 +307,7 @@ fun DesktopPdfReader(
                         true
                     }
                     ev.isCtrlPressed && (ev.key == Key.Equals || ev.key == Key.NumPadAdd) -> {
-                        zoom = (zoom + 0.15f).coerceAtMost(3.0f); true
+                        zoom = (zoom + 0.15f).coerceAtMost(4.0f); true
                     }
                     ev.isCtrlPressed && (ev.key == Key.Minus || ev.key == Key.NumPadSubtract) -> {
                         zoom = (zoom - 0.15f).coerceAtLeast(0.5f); true
@@ -443,7 +448,7 @@ fun DesktopPdfReader(
                     color = Ink.Muted,
                     modifier = Modifier.clickable { zoom = 1f }.padding(vertical = 2.dp),
                 )
-                ReaderRailIconButton(Symbols.Add, t("Zoom in (Ctrl++)", "Acercar (Ctrl++)"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(3f) })
+                ReaderRailIconButton(Symbols.Add, t("Zoom in (Ctrl++)", "Acercar (Ctrl++)"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(4f) })
                 ReaderRailIconButton(Symbols.Minus, t("Zoom out (Ctrl+-)", "Alejar (Ctrl+-)"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
                 ReaderRailIconButton(Symbols.Export, t("Reveal PDF in Explorer", "Mostrar PDF en el explorador"), onClick = { WindowsPlatform.openInFileManager(pdfFile) })
@@ -742,18 +747,23 @@ fun DesktopPdfReader(
         // =====================================================================
         // Main Reading Canvas
         // =====================================================================
+        val hasSelection = !selectedText.isNullOrBlank() || selectedBounds != null
+        val clearSelection: () -> Unit = {
+            selectedText = null
+            selectedBounds = null
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
                 .onSizeChanged { wide = it.width > it.height }
                 .background(backdrop)
-                .onPointerEvent(PointerEventType.Scroll) { ev ->
-                    val change = ev.changes.firstOrNull() ?: return@onPointerEvent
-                    val deltaY = change.scrollDelta.y
-                    if (ev.keyboardModifiers.isCtrlPressed) {
-                        zoom = (zoom - deltaY * 0.12f).coerceIn(0.5f, 3.0f)
-                        change.consume()
+                .pointerInput(Unit) {
+                    detectTapGestures {
+                        if (selectedText != null || selectedBounds != null) {
+                            selectedText = null
+                            selectedBounds = null
+                        }
                     }
                 },
         ) {
@@ -775,49 +785,137 @@ fun DesktopPdfReader(
                 }
                 mode == ReadingMode.CONTINUOUS -> {
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
+                    val contHScroll = rememberScrollState()
+                    var contViewportSize by remember { mutableStateOf(IntSize.Zero) }
+                    var contContentWidth by remember { mutableStateOf(0) }
+                    var pendingContZoom by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) } // (itemIdx, targetItemOffset, targetScrollX)
+                    var pendingContPrevW by remember { mutableStateOf(0) }
+
                     LaunchedEffect(currentPage) {
-                        if (listState.firstVisibleItemIndex != currentPage) {
+                        if (listState.firstVisibleItemIndex != currentPage && pendingContZoom == null) {
                             listState.scrollToItem(currentPage)
                         }
                     }
                     LaunchedEffect(listState.firstVisibleItemIndex) {
-                        if (listState.firstVisibleItemIndex in 0 until eng.pageCount) {
+                        if (listState.firstVisibleItemIndex in 0 until eng.pageCount && pendingContZoom == null) {
                             currentPage = listState.firstVisibleItemIndex
                         }
                     }
+                    LaunchedEffect(pendingContZoom) {
+                        val (itemIdx, targetOffset, targetX) = pendingContZoom ?: return@LaunchedEffect
+                        if (contContentWidth == pendingContPrevW) {
+                            withTimeoutOrNull(120L) {
+                                snapshotFlow { contContentWidth }.first { it != pendingContPrevW }
+                            }
+                        }
+                        contHScroll.scrollTo(targetX.coerceIn(0, contHScroll.maxValue))
+                        if (targetOffset >= 0) {
+                            listState.scrollToItem(itemIdx, targetOffset)
+                        } else {
+                            listState.scrollToItem(itemIdx, 0)
+                            listState.scrollBy(targetOffset.toFloat())
+                        }
+                        pendingContZoom = null
+                    }
+
                     val contTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 24.dp
                     val contBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76.dp else 24.dp
                     val contStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 36.dp
                     val contEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 36.dp
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(start = contStartPad, end = contEndPad),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        contentPadding = PaddingValues(top = contTopPad, bottom = contBotPad),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        items(eng.pageCount) { p ->
-                            PdfPageSurface(
-                                engine = eng,
-                                pageIndex = p,
-                                pageTheme = pageTheme,
-                                cropMargins = cropMargins,
-                                maxWidthDp = (820f * zoom).dp,
-                                onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
-                                searchMatches = searchResults.filter { it.page == p },
-                                activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
-                                selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
-                                onTextSelected = { text, rects ->
-                                    selectedText = text
-                                    selectedBounds = if (text.isBlank()) null else p to rects
-                                },
-                                onLinkClicked = { link ->
-                                    when (val t = link.target) {
-                                        is PdfLinkTarget.InternalPage -> jumpToPage(t.page, recordReturn = true)
-                                        is PdfLinkTarget.ExternalUri -> WindowsPlatform.openExternalUri(t.uri)
+                    val density = LocalDensity.current
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { contViewportSize = it }
+                            .onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { ev ->
+                                val change = ev.changes.firstOrNull() ?: return@onPointerEvent
+                                if (!ev.keyboardModifiers.isCtrlPressed) return@onPointerEvent
+                                val deltaY = change.scrollDelta.y
+                                val oldZoom = zoom
+                                val factor = (1f - deltaY * 0.14f).coerceIn(0.65f, 1.45f)
+                                val newZoom = (oldZoom * factor).coerceIn(0.5f, 4.0f)
+                                if (abs(newZoom - oldZoom) > 0.001f) {
+                                    val ratio = newZoom / oldZoom
+                                    val vpW = contViewportSize.width.toFloat().coerceAtLeast(1f)
+                                    val oldPagePx = with(density) { (820f * oldZoom).dp.toPx() }
+                                    val startPadPx = with(density) { contStartPad.toPx() }
+                                    val endPadPx = with(density) { contEndPad.toPx() }
+                                    val mouseX = change.position.x
+                                    val mouseY = change.position.y
+                                    val targetX = computeCenteredColumnZoomScroll(
+                                        currentScrollPx = contHScroll.value,
+                                        cursorPx = mouseX,
+                                        viewportPx = vpW,
+                                        oldPagePx = oldPagePx,
+                                        startPadPx = startPadPx,
+                                        endPadPx = endPadPx,
+                                        ratio = ratio,
+                                    )
+                                    val layoutInfo = listState.layoutInfo
+                                    val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                                    val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        val top = item.offset + vpStart
+                                        mouseY >= top && mouseY <= top + item.size
+                                    } ?: layoutInfo.visibleItemsInfo.minByOrNull { item ->
+                                        abs((item.offset + vpStart + item.size * 0.5f) - mouseY)
                                     }
-                                },
-                            )
+                                    if (hitItem != null) {
+                                        val relY = mouseY - (hitItem.offset + vpStart)
+                                        val targetOffset = (relY * ratio - (mouseY - vpStart)).roundToInt()
+                                        pendingContPrevW = contContentWidth
+                                        pendingContZoom = Triple(hitItem.index, targetOffset, targetX)
+                                    }
+                                    zoom = newZoom
+                                }
+                                change.consume()
+                            },
+                    ) {
+                        val pageWidthDp = (820f * zoom).dp
+                        val columnWidthDp = maxOf(maxWidth, pageWidthDp + contStartPad + contEndPad)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .horizontalScroll(contHScroll),
+                        ) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .width(columnWidthDp)
+                                    .fillMaxHeight()
+                                    .onSizeChanged { contContentWidth = it.width }
+                                    .padding(start = contStartPad, end = contEndPad),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                contentPadding = PaddingValues(top = contTopPad, bottom = contBotPad),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(eng.pageCount) { p ->
+                                    PdfPageSurface(
+                                        engine = eng,
+                                        pageIndex = p,
+                                        pageTheme = pageTheme,
+                                        cropMargins = cropMargins,
+                                        maxWidthDp = pageWidthDp,
+                                        onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
+                                        hasSelection = hasSelection,
+                                        onClearSelection = clearSelection,
+                                        searchMatches = searchResults.filter { it.page == p },
+                                        activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
+                                        selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
+                                        onTextSelected = { text, rects ->
+                                            selectedText = text
+                                            selectedBounds = if (text.isBlank()) null else p to rects
+                                        },
+                                        onLinkClicked = { link ->
+                                            clearSelection()
+                                            when (val t = link.target) {
+                                                is PdfLinkTarget.InternalPage -> jumpToPage(t.page, recordReturn = true)
+                                                is PdfLinkTarget.ExternalUri -> WindowsPlatform.openExternalUri(t.uri)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -828,51 +926,112 @@ fun DesktopPdfReader(
                     } else {
                         spread.pageIndices
                     }
+                    val pagedHScroll = rememberScrollState()
+                    val pagedVScroll = rememberScrollState()
+                    var pagedViewportSize by remember { mutableStateOf(IntSize.Zero) }
+                    var pagedContentSize by remember { mutableStateOf(IntSize.Zero) }
+                    var pendingZoomScroll by remember { mutableStateOf<Triple<Int, Int, IntSize>?>(null) }
+
+                    LaunchedEffect(currentSlot) {
+                        pagedHScroll.scrollTo(0)
+                        pagedVScroll.scrollTo(0)
+                    }
+
+                    LaunchedEffect(pendingZoomScroll) {
+                        val (tx, ty, prevSize) = pendingZoomScroll ?: return@LaunchedEffect
+                        if (pagedContentSize == prevSize) {
+                            withTimeoutOrNull(120L) {
+                                snapshotFlow { pagedContentSize }.first { it != prevSize }
+                            }
+                        }
+                        pagedHScroll.scrollTo(tx.coerceIn(0, pagedHScroll.maxValue))
+                        pagedVScroll.scrollTo(ty.coerceIn(0, pagedVScroll.maxValue))
+                        pendingZoomScroll = null
+                    }
+
                     val pagedTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 74.dp else 22.dp
                     val pagedBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76.dp else 22.dp
                     val pagedStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 32.dp
                     val pagedEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 32.dp
                     BoxWithConstraints(
-                        modifier = Modifier.fillMaxSize().padding(start = pagedStartPad, end = pagedEndPad, top = pagedTopPad, bottom = pagedBotPad),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = pagedStartPad, end = pagedEndPad, top = pagedTopPad, bottom = pagedBotPad)
+                            .onSizeChanged { pagedViewportSize = it }
+                            .onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { ev ->
+                                val change = ev.changes.firstOrNull() ?: return@onPointerEvent
+                                if (!ev.keyboardModifiers.isCtrlPressed) return@onPointerEvent
+                                val deltaY = change.scrollDelta.y
+                                val oldZoom = zoom
+                                val factor = (1f - deltaY * 0.14f).coerceIn(0.65f, 1.45f)
+                                val newZoom = (oldZoom * factor).coerceIn(0.5f, 4.0f)
+                                if (abs(newZoom - oldZoom) > 0.001f) {
+                                    val ratio = newZoom / oldZoom
+                                    val targetX = computeCursorZoomScroll(
+                                        currentScrollPx = pagedHScroll.value,
+                                        cursorPx = change.position.x,
+                                        viewportPx = pagedViewportSize.width.toFloat(),
+                                        oldContentPx = pagedContentSize.width.toFloat(),
+                                        ratio = ratio,
+                                    )
+                                    val targetY = computeCursorZoomScroll(
+                                        currentScrollPx = pagedVScroll.value,
+                                        cursorPx = change.position.y,
+                                        viewportPx = pagedViewportSize.height.toFloat(),
+                                        oldContentPx = pagedContentSize.height.toFloat(),
+                                        ratio = ratio,
+                                    )
+                                    pendingZoomScroll = Triple(targetX, targetY, pagedContentSize)
+                                    zoom = newZoom
+                                }
+                                change.consume()
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         val availW = maxWidth
                         val availH = maxHeight.coerceAtLeast(240.dp)
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .verticalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .horizontalScroll(pagedHScroll)
+                                .verticalScroll(pagedVScroll),
                         ) {
-                            for (p in orderedPages) {
-                                val size = eng.effectivePageSize(p, cropMargins)
-                                val aspect = size.width / size.height.coerceAtLeast(1f)
-                                val perPageMaxW = if (orderedPages.size == 2) (availW - 10.dp) / 2f else availW
-                                val fitH = min(availH.value, perPageMaxW.value / aspect) * zoom
-                                val fitW = fitH * aspect
-                                PdfPageSurface(
-                                    engine = eng,
-                                    pageIndex = p,
-                                    pageTheme = pageTheme,
-                                    cropMargins = cropMargins,
-                                    maxWidthDp = fitW.dp,
-                                    onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
-                                    onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
-                                    searchMatches = searchResults.filter { it.page == p },
-                                    activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
-                                    selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
-                                    onTextSelected = { text, rects ->
-                                        selectedText = text
-                                        selectedBounds = if (text.isBlank()) null else p to rects
-                                    },
-                                    onLinkClicked = { link ->
-                                        when (val t = link.target) {
-                                            is PdfLinkTarget.InternalPage -> jumpToPage(t.page, recordReturn = true)
-                                            is PdfLinkTarget.ExternalUri -> WindowsPlatform.openExternalUri(t.uri)
-                                        }
-                                    },
-                                )
+                            Row(
+                                modifier = Modifier.onSizeChanged { pagedContentSize = it },
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for (p in orderedPages) {
+                                    val size = eng.effectivePageSize(p, cropMargins)
+                                    val aspect = size.width / size.height.coerceAtLeast(1f)
+                                    val perPageMaxW = if (orderedPages.size == 2) (availW - 10.dp) / 2f else availW
+                                    val fitH = min(availH.value, perPageMaxW.value / aspect) * zoom
+                                    val fitW = fitH * aspect
+                                    PdfPageSurface(
+                                        engine = eng,
+                                        pageIndex = p,
+                                        pageTheme = pageTheme,
+                                        cropMargins = cropMargins,
+                                        maxWidthDp = fitW.dp,
+                                        onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
+                                        onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
+                                        hasSelection = hasSelection,
+                                        onClearSelection = clearSelection,
+                                        searchMatches = searchResults.filter { it.page == p },
+                                        activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
+                                        selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
+                                        onTextSelected = { text, rects ->
+                                            selectedText = text
+                                            selectedBounds = if (text.isBlank()) null else p to rects
+                                        },
+                                        onLinkClicked = { link ->
+                                            clearSelection()
+                                            when (val t = link.target) {
+                                                is PdfLinkTarget.InternalPage -> jumpToPage(t.page, recordReturn = true)
+                                                is PdfLinkTarget.ExternalUri -> WindowsPlatform.openExternalUri(t.uri)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1038,6 +1197,8 @@ private fun PdfPageSurface(
     maxWidthDp: androidx.compose.ui.unit.Dp,
     onWidthMeasured: ((Int) -> Unit)? = null,
     onEdgeClick: ((Boolean) -> Unit)? = null,
+    hasSelection: Boolean = false,
+    onClearSelection: () -> Unit = {},
     searchMatches: List<PdfSearchMatch>,
     activeMatch: PdfSearchMatch?,
     selectedRects: List<NormalizedRect>,
@@ -1046,45 +1207,49 @@ private fun PdfPageSurface(
 ) {
     // Consecutive pages can reuse a layout node without another size change.
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
-    val targetDpi = engine.displayDpi(pageIndex, boxSize.width, cropMargins)
+    val targetWidthPx = boxSize.width
     val pageSize = engine.effectivePageSize(pageIndex, cropMargins)
     val aspect = pageSize.width / pageSize.height.coerceAtLeast(1f)
     val crop = if (cropMargins) engine.cropFor(pageIndex) else PageCrop()
     val edgeClick by rememberUpdatedState(onEdgeClick)
+    val latestHasSelection by rememberUpdatedState(hasSelection)
+    val latestClearSelection by rememberUpdatedState(onClearSelection)
     var bitmap by remember(engine, pageIndex, cropMargins) {
-        mutableStateOf(engine.getCachedBitmap(pageIndex, targetDpi, cropMargins))
+        mutableStateOf(if (targetWidthPx > 0) engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins) else null)
     }
-    var renderError by remember(engine, pageIndex, targetDpi, cropMargins) { mutableStateOf<String?>(null) }
+    var isPreviewBitmap by remember(engine, pageIndex, cropMargins) { mutableStateOf(false) }
+    var renderError by remember(engine, pageIndex, targetWidthPx, cropMargins) { mutableStateOf<String?>(null) }
     var retryTick by remember(engine, pageIndex) { mutableStateOf(0) }
     var links by remember(engine, pageIndex) { mutableStateOf<List<PdfLink>>(emptyList()) }
     var words by remember(engine, pageIndex) { mutableStateOf<List<PdfWord>>(emptyList()) }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(engine, pageIndex, targetDpi, cropMargins, retryTick, boxSize == IntSize.Zero) {
-        if (boxSize == IntSize.Zero) return@LaunchedEffect
+    LaunchedEffect(engine, pageIndex, targetWidthPx, cropMargins, retryTick) {
+        if (targetWidthPx <= 0) return@LaunchedEffect
         renderError = null
-        val exactCached = engine.hasExactCachedBitmap(pageIndex, targetDpi, cropMargins)
+        val exactCached = engine.hasExactCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins)
         if (exactCached) {
-            bitmap = engine.getCachedBitmap(pageIndex, targetDpi, cropMargins)
+            bitmap = engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins)
+            isPreviewBitmap = false
         } else {
-            // If we already have a bitmap on screen (e.g. during smooth Ctrl+Scroll zooming),
-            // debounce re-rendering so intermediate zoom ticks don't queue wasted PDFBox renders.
-            if (bitmap != null) {
+            // Only debounce when scaling an already-sharp bitmap (e.g. live Ctrl+Scroll zooming).
+            // Never delay upgrading a fast low-res preview to pixel-exact supersampled text.
+            if (bitmap != null && !isPreviewBitmap) {
                 delay(90L)
-            } else {
+            } else if (bitmap == null) {
                 val previewDpi = engine.previewDpi(pageIndex, cropMargins)
-                if (targetDpi > previewDpi) {
-                    runCatching {
-                        engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
-                    }.onSuccess { preview ->
-                        bitmap = preview
-                    }
+                runCatching {
+                    engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
+                }.onSuccess { preview ->
+                    bitmap = preview
+                    isPreviewBitmap = true
                 }
             }
             runCatching {
-                engine.renderPage(pageIndex, targetDpi = targetDpi, cropEnabled = cropMargins)
+                engine.renderPageForDisplay(pageIndex, targetWidthPx = targetWidthPx, cropEnabled = cropMargins)
             }.onSuccess { rendered ->
                 bitmap = rendered
+                isPreviewBitmap = false
             }.onFailure { err ->
                 if (bitmap == null) {
                     renderError = err.message ?: err::class.java.simpleName
@@ -1122,13 +1287,20 @@ private fun PdfPageSurface(
                     val hit = links.firstOrNull {
                         nx in it.bounds.left..it.bounds.right && ny in it.bounds.top..it.bounds.bottom
                     }
-                    if (hit != null) onLinkClicked(hit)
-                    else if (x < 0.2f || x > 0.8f) edgeClick?.invoke(x > 0.8f)
+                    when {
+                        hit != null -> {
+                            latestClearSelection()
+                            onLinkClicked(hit)
+                        }
+                        latestHasSelection -> latestClearSelection()
+                        x < 0.2f || x > 0.8f -> edgeClick?.invoke(x > 0.8f)
+                    }
                 }
             }
             .pointerInput(engine, pageIndex, boxSize, crop) {
                 detectDragGestures(
                     onDragStart = { start ->
+                        if (latestHasSelection) latestClearSelection()
                         dragStart = start
                         if (words.isEmpty()) {
                             scope.launch { words = engine.extractPageWords(pageIndex) }
@@ -1154,11 +1326,12 @@ private fun PdfPageSurface(
     ) {
         val img = bitmap
         if (img != null) {
+            val isPixelExact = boxSize.width > 0 && abs(img.width - boxSize.width) <= 2 && abs(img.height - boxSize.height) <= 2
             Image(
                 bitmap = img,
                 contentDescription = t("Page ${pageIndex + 1}", "Página ${pageIndex + 1}"),
                 contentScale = ContentScale.FillBounds,
-                filterQuality = FilterQuality.Medium,
+                filterQuality = if (isPixelExact) FilterQuality.None else FilterQuality.Low,
                 colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )

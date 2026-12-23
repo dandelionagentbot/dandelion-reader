@@ -124,81 +124,71 @@ fun DesktopBooksWorkspace(
         else -> t("Library", "Biblioteca")
     }
 
-    Row(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
-        // Primary Books Canvas
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .padding(horizontal = 28.dp, vertical = 22.dp),
-        ) {
-            // Clean Dandelion header matching Android — title + sleek rounded desktop search bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = heading,
-                    style = MaterialTheme.typography.displaySmall,
-                    color = Ink.Text,
-                )
-
+    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        // Fixed full-width top header — opening/closing right inspectors never shifts the title or search bar
+        DesktopWorkspaceHeader(
+            title = heading,
+            trailingContent = {
                 DesktopSearchBar(
                     value = filter.query,
                     onValueChange = { onFilterChange(filter.copy(query = it)) },
                     placeholder = t("Search your library", "Busca en tu biblioteca"),
-                    modifier = Modifier.width(340.dp),
+                    modifier = Modifier.width(360.dp),
                 )
-            }
+            },
+        )
 
-            if (syncing || filter.hasActive || destination == DesktopDestination.BOOKS_DOWNLOADED) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (destination == DesktopDestination.BOOKS_DOWNLOADED) {
-                        Text(
-                            text = downloadsDirLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Ink.Muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (syncing) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Accent, modifier = Modifier.size(14.dp))
-                        Text(t("Refreshing…", "Actualizando…"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
-                    }
-                    if (filter.hasActive) {
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { onFilterChange(DesktopBookFilter(query = filter.query)) }) {
-                            Text(t("Clear filters", "Limpiar filtros"), style = MaterialTheme.typography.labelSmall)
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // Primary Books Canvas
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+            ) {
+                if (syncing || filter.hasActive || destination == DesktopDestination.BOOKS_DOWNLOADED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (destination == DesktopDestination.BOOKS_DOWNLOADED) {
+                            Text(
+                                text = downloadsDirLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (syncing) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Accent, modifier = Modifier.size(14.dp))
+                            Text(t("Refreshing…", "Actualizando…"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        }
+                        if (filter.hasActive) {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { onFilterChange(DesktopBookFilter(query = filter.query)) }) {
+                                Text(t("Clear filters", "Limpiar filtros"), style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
-            }
 
-            if (syncError != null) {
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    color = Ink.Surface,
-                    border = BorderStroke(1.dp, Ink.Error.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = syncError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Ink.Error,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                if (syncError != null) {
+                    Surface(
+                        color = Ink.Surface,
+                        border = BorderStroke(1.dp, Ink.Error.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    ) {
+                        Text(
+                            text = syncError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
-            }
-
-            Spacer(Modifier.height(16.dp))
 
             if (visibleBooks.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -322,6 +312,7 @@ fun DesktopBooksWorkspace(
                 onClose = { onSelectBook(null) },
             )
         }
+        }
     }
 }
 
@@ -345,7 +336,7 @@ private fun DesktopBookGridCard(
             .background(if (selected) Ink.Surface else Color.Transparent)
             .border(1.dp, if (selected) Ink.Accent.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(10.dp))
             .combinedClickable(onClick = onClick, onDoubleClick = onDoubleClick)
-            .padding(if (selected) 8.dp else 4.dp),
+            .padding(6.dp),
     ) {
         Box(
             modifier = Modifier
@@ -485,7 +476,7 @@ private fun BookDetailInspectorPanel(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(32.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Book details", "Detalles del libro"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
                     Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
@@ -652,7 +643,7 @@ private fun BooksFilterInspectorPanel(
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(32.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Display & filter", "Visualización y filtros"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
                     Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
@@ -919,52 +910,46 @@ fun DesktopShelfmarkWorkspace(
     val lang = LocalAppLanguage.current
     val sortOptions = config?.sortOptions ?: ShelfmarkConfig.defaultSortOptions
 
-    Row(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
-        Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 22.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(t("Browse", "Explorar"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-                    if (connected) {
-                        IconButton(onClick = onOpenActivityPanel, modifier = Modifier.size(34.dp)) {
-                            Box {
-                                Icon(
-                                    Symbols.Download,
-                                    t("Shelfmark activity", "Actividad de Shelfmark"),
-                                    tint = when {
-                                        status.errorCount > 0 -> Ink.Error
-                                        status.activeCount > 0 -> Ink.Warm
-                                        activityPanelOpen -> Ink.Accent
-                                        else -> Ink.Muted
-                                    },
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                val dotColor = when {
+    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        // Fixed full-width top header — clicking any book result or Activity never shifts Browse or the search bar
+        DesktopWorkspaceHeader(
+            title = t("Browse", "Explorar"),
+            leadingContent = if (connected) {
+                {
+                    IconButton(onClick = onOpenActivityPanel, modifier = Modifier.size(34.dp)) {
+                        Box {
+                            Icon(
+                                Symbols.Download,
+                                t("Shelfmark activity", "Actividad de Shelfmark"),
+                                tint = when {
                                     status.errorCount > 0 -> Ink.Error
                                     status.activeCount > 0 -> Ink.Warm
-                                    status.completed.isNotEmpty() -> Ink.Accent
-                                    else -> null
-                                }
-                                if (dotColor != null) {
-                                    Box(
-                                        Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = 3.dp, y = (-2).dp)
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor),
-                                    )
-                                }
+                                    activityPanelOpen -> Ink.Accent
+                                    else -> Ink.Muted
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            val dotColor = when {
+                                status.errorCount > 0 -> Ink.Error
+                                status.activeCount > 0 -> Ink.Warm
+                                status.completed.isNotEmpty() -> Ink.Accent
+                                else -> null
+                            }
+                            if (dotColor != null) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
                             }
                         }
                     }
                 }
+            } else null,
+            trailingContent = {
                 DesktopSearchBar(
                     value = query,
                     onValueChange = onQueryChange,
@@ -975,11 +960,12 @@ fun DesktopShelfmarkWorkspace(
                     onClear = onClearSearch,
                     modifier = Modifier.width(380.dp),
                 )
-            }
+            },
+        )
 
-            Spacer(Modifier.height(14.dp))
-
-            if (!connected) {
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 16.dp)) {
+                if (!connected) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(Symbols.Browse, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(38.dp))
@@ -1117,7 +1103,7 @@ fun DesktopShelfmarkWorkspace(
                 // Sort options + result count once searched
                 if (searchUi.hasSearched) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).height(34.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1330,6 +1316,7 @@ fun DesktopShelfmarkWorkspace(
                 )
             }
         }
+        }
     }
 }
 
@@ -1349,7 +1336,7 @@ private fun DesktopShelfmarkBookTile(
             .border(1.dp, if (selected) Ink.Accent.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(10.dp))
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
-            .padding(if (selected) 8.dp else 4.dp),
+            .padding(6.dp),
     ) {
         Box(
             modifier = Modifier
@@ -1470,7 +1457,7 @@ private fun ShelfmarkReleasesInspectorPanel(
         ) {
             item(key = "top_bar") {
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 12.dp).height(32.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -1997,7 +1984,7 @@ private fun ShelfmarkActivityInspectorPanel(
         ) {
             item(key = "hdr") {
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 12.dp).height(32.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(

@@ -550,7 +550,7 @@ fun DandelionDesktopApp(
             )
 
             if (prefs.sidebarCollapsed) {
-                VerticalDivider(color = Ink.Line)
+                StaticPanelDivider()
             } else {
                 ResizablePanelDivider(
                     currentWidthDp = leftSidebarWidthDp,

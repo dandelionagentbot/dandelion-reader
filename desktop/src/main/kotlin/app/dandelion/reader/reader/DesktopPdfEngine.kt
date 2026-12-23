@@ -46,10 +46,12 @@ import java.awt.image.SinglePixelPackedSampleModel
 import java.io.File
 import java.util.LinkedHashMap
 import javax.imageio.ImageIO
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.ceil
 import kotlin.math.sqrt
 
 /**
@@ -82,7 +84,12 @@ class DesktopPdfEngine private constructor(
     }
     private var tocCache: List<TocEntry>? = null
 
-    private data class CacheKey(val page: Int, val dpiBucket: Int, val cropped: Boolean)
+    private data class CacheKey(
+        val page: Int,
+        val dpiBucket: Int,
+        val cropped: Boolean,
+        val isExactWidth: Boolean = false,
+    )
 
     private val keyLocks = Array(16) { Mutex() }
     private val cacheLock = Any()
@@ -119,6 +126,149 @@ class DesktopPdfEngine private constructor(
         val bucket = quantizeDpi(targetDpi)
         synchronized(cacheLock) {
             return bitmapCache.containsKey(CacheKey(page, bucket, cropEnabled))
+        }
+    }
+
+    fun getCachedBitmapForWidth(page: Int, targetWidthPx: Int, cropEnabled: Boolean): ImageBitmap? {
+        val safeW = targetWidthPx.coerceIn(64, 4096)
+        synchronized(cacheLock) {
+            bitmapCache[CacheKey(page, safeW, cropEnabled, isExactWidth = true)]?.first?.let { return it }
+            // Accept a ±2px exact-width match to avoid pointless re-renders on subpixel rounding jitter
+            bitmapCache.entries
+                .firstOrNull { it.key.page == page && it.key.cropped == cropEnabled && it.key.isExactWidth && abs(it.key.dpiBucket - safeW) <= 2 }
+                ?.value?.first?.let { return it }
+            return bitmapCache.entries
+                .filter { it.key.page == page && it.key.cropped == cropEnabled }
+                .maxByOrNull { it.key.dpiBucket }
+                ?.value?.first
+        }
+    }
+
+    fun hasExactCachedBitmapForWidth(page: Int, targetWidthPx: Int, cropEnabled: Boolean): Boolean {
+        val safeW = targetWidthPx.coerceIn(64, 4096)
+        synchronized(cacheLock) {
+            if (bitmapCache.containsKey(CacheKey(page, safeW, cropEnabled, isExactWidth = true))) return true
+            return bitmapCache.keys.any {
+                it.page == page && it.cropped == cropEnabled && it.isExactWidth && abs(it.dpiBucket - safeW) <= 2
+            }
+        }
+    }
+
+    /**
+     * Renders a page at exact display physical pixel width (`targetWidthPx`) using 2x supersampled
+     * PDFBox rasterization + linear-light 2x2 downsampling (when within the pixel/edge cap).
+     *
+     * Because the resulting ImageBitmap matches the on-screen pixel dimensions 1:1, Compose/Skia
+     * displays it without GPU resampling or trilinear mipmap blur, yielding maximum text fidelity
+     * at a fraction of the RAM of storing un-downsampled 2x bitmaps.
+     */
+    suspend fun renderPageForDisplay(
+        page: Int,
+        targetWidthPx: Int,
+        cropEnabled: Boolean = false,
+    ): ImageBitmap = withContext(Dispatchers.IO) {
+        val safePage = page.coerceIn(0, pageCount - 1)
+        val safeW = targetWidthPx.coerceIn(64, 4096)
+        val key = CacheKey(safePage, safeW, cropEnabled, isExactWidth = true)
+        synchronized(cacheLock) {
+            bitmapCache[key]?.let { return@withContext it.first }
+            bitmapCache.entries
+                .firstOrNull { it.key.page == safePage && it.key.cropped == cropEnabled && it.key.isExactWidth && abs(it.key.dpiBucket - safeW) <= 2 }
+                ?.value?.first?.let { return@withContext it }
+        }
+        val slot = key.hashCode().mod(keyLocks.size)
+        keyLocks[slot].withLock {
+            synchronized(cacheLock) {
+                bitmapCache[key]?.let { return@withContext it.first }
+                bitmapCache.entries
+                    .firstOrNull { it.key.page == safePage && it.key.cropped == cropEnabled && it.key.isExactWidth && abs(it.key.dpiBucket - safeW) <= 2 }
+                    ?.value?.first?.let { return@withContext it }
+            }
+            currentCoroutineContext().ensureActive()
+            var cacheKey = key
+            val composeBitmap = synchronized(renderLock) {
+                val (pageW, pageH) = pages[safePage]
+                val safePageW = pageW.coerceAtLeast(1f)
+                val safePageH = pageH.coerceAtLeast(1f)
+                val maxEdge = max(safePageW, safePageH)
+                val maxScale = min(4096f / maxEdge, sqrt(18_000_000f / (safePageW * safePageH)))
+
+                // Discover crop bounds once at lightweight speed if cropping is enabled and uncached.
+                val crop = if (cropEnabled) {
+                    crops[safePage] ?: run {
+                        val probeScale = min(320f / safePageW, maxScale)
+                        val probe = createFastRenderer(document).renderImage(safePage, probeScale, ImageType.RGB)
+                        detectWhiteMarginCrop(probe).also {
+                            crops[safePage] = it
+                            persistCrops()
+                        }
+                    }
+                } else {
+                    PageCrop()
+                }
+
+                val cropFracW = if (cropEnabled && crop.isCropped) crop.widthFraction.coerceAtLeast(0.3f) else 1f
+                val fullWidth1x = safeW / cropFracW
+                val scale1x = min(fullWidth1x / safePageW, maxScale)
+                val canSupersample2x = safeW <= 1800 && (scale1x * 2f) <= maxScale
+                val renderScale = if (canSupersample2x) scale1x * 2f else scale1x
+                var didSupersample = canSupersample2x
+
+                val raw: BufferedImage = try {
+                    createFastRenderer(document).renderImage(safePage, renderScale, ImageType.RGB)
+                } catch (_: OutOfMemoryError) {
+                    synchronized(cacheLock) {
+                        bitmapCache.clear()
+                        currentCacheBytes = 0L
+                    }
+                    pixelScratch = ByteArray(0)
+                    didSupersample = false
+                    cacheKey = key.copy(dpiBucket = safeW / 2)
+                    createFastRenderer(document).renderImage(safePage, scale1x * 0.75f, ImageType.RGB)
+                }
+
+                val croppedImg = if (cropEnabled && crop.isCropped) {
+                    val x = (crop.left * raw.width).roundToInt().coerceIn(0, raw.width - 1)
+                    val y = (crop.top * raw.height).roundToInt().coerceIn(0, raw.height - 1)
+                    val w = (crop.widthFraction * raw.width).roundToInt().coerceIn(1, raw.width - x)
+                    val h = (crop.heightFraction * raw.height).roundToInt().coerceIn(1, raw.height - y)
+                    raw.getSubimage(x, y, w, h)
+                } else raw
+
+                if (didSupersample && croppedImg.width >= 4 && croppedImg.height >= 4) {
+                    bufferedImageToComposeBitmapDownsample2x(croppedImg)
+                } else {
+                    bufferedImageToComposeBitmapFast(croppedImg)
+                }
+            }
+
+            val bytes = composeBitmap.width.toLong() * composeBitmap.height.toLong() * 4L
+            var evicted = 0L
+            synchronized(cacheLock) {
+                // Evict stale resolutions for the same (page, cropped) so zooming never bloats RAM.
+                val iter = bitmapCache.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    if (entry.key.page == safePage && entry.key.cropped == cropEnabled && entry.key != cacheKey) {
+                        currentCacheBytes -= entry.value.second
+                        evicted += entry.value.second
+                        iter.remove()
+                    }
+                }
+                bitmapCache.put(cacheKey, composeBitmap to bytes)?.let { old ->
+                    currentCacheBytes -= old.second
+                    evicted += old.second
+                }
+                currentCacheBytes += bytes
+                while (currentCacheBytes > maxCacheBytes && bitmapCache.size > 1) {
+                    val eldestKey = bitmapCache.keys.first()
+                    val removed = bitmapCache.remove(eldestKey)!!
+                    currentCacheBytes -= removed.second
+                    evicted += removed.second
+                }
+            }
+            NativeBitmapReclaimer.onEvicted(evicted)
+            composeBitmap
         }
     }
 
@@ -506,6 +656,68 @@ class DesktopPdfEngine private constructor(
     }
 
     /**
+     * Single-pass linear-light 2x2 supersampled downsample from an AWT `TYPE_INT_RGB` / `TYPE_INT_ARGB`
+     * `BufferedImage` straight into a Skia `ImageBitmap` at exact 1:1 physical pixel resolution.
+     * Uses precomputed sRGB<->linear LUTs (with a fast path for uniform 2x2 quads like paper margins)
+     * to preserve crisp optical serif weight with sub-millisecond overhead.
+     */
+    private fun bufferedImageToComposeBitmapDownsample2x(img: BufferedImage): ImageBitmap {
+        val type = img.type
+        if (type == BufferedImage.TYPE_INT_RGB || type == BufferedImage.TYPE_INT_ARGB) {
+            val dataBuf = img.raster.dataBuffer as? DataBufferInt
+            val sampleModel = img.raster.sampleModel as? SinglePixelPackedSampleModel
+            if (dataBuf != null && sampleModel != null) {
+                val outW = (img.width / 2).coerceAtLeast(1)
+                val outH = (img.height / 2).coerceAtLeast(1)
+                val src = dataBuf.data
+                val stride = sampleModel.scanlineStride
+                val baseOffset = dataBuf.offset - img.raster.sampleModelTranslateY * stride - img.raster.sampleModelTranslateX
+                val needed = outW * outH * 4
+                val bytes = if (pixelScratch.size == needed) pixelScratch else ByteArray(needed).also {
+                    if (needed <= MAX_RETAINED_SCRATCH_BYTES) pixelScratch = it
+                }
+                val s2l = SRGB_TO_LINEAR
+                val l2s = LINEAR_TO_SRGB
+                var dstIdx = 0
+                for (oy in 0 until outH) {
+                    val r0 = baseOffset + (oy shl 1) * stride
+                    val r1 = r0 + stride
+                    for (ox in 0 until outW) {
+                        val sx = ox shl 1
+                        val p00 = src[r0 + sx]
+                        val p01 = src[r0 + sx + 1]
+                        val p10 = src[r1 + sx]
+                        val p11 = src[r1 + sx + 1]
+                        if (p00 == p01 && p00 == p10 && p00 == p11) {
+                            bytes[dstIdx++] = p00.toByte()
+                            bytes[dstIdx++] = (p00 ushr 8).toByte()
+                            bytes[dstIdx++] = (p00 ushr 16).toByte()
+                            bytes[dstIdx++] = (-1).toByte()
+                        } else {
+                            val bLin = (s2l[p00 and 0xFF] + s2l[p01 and 0xFF] + s2l[p10 and 0xFF] + s2l[p11 and 0xFF] + 2) ushr 2
+                            val gLin = (s2l[(p00 ushr 8) and 0xFF] + s2l[(p01 ushr 8) and 0xFF] + s2l[(p10 ushr 8) and 0xFF] + s2l[(p11 ushr 8) and 0xFF] + 2) ushr 2
+                            val rLin = (s2l[(p00 ushr 16) and 0xFF] + s2l[(p01 ushr 16) and 0xFF] + s2l[(p10 ushr 16) and 0xFF] + s2l[(p11 ushr 16) and 0xFF] + 2) ushr 2
+                            bytes[dstIdx++] = l2s[bLin]
+                            bytes[dstIdx++] = l2s[gLin]
+                            bytes[dstIdx++] = l2s[rLin]
+                            bytes[dstIdx++] = (-1).toByte()
+                        }
+                    }
+                }
+                val info = ImageInfo(ColorInfo(ColorType.BGRA_8888, ColorAlphaType.OPAQUE, null), outW, outH)
+                val skiaBitmap = SkiaBitmap()
+                val installed = skiaBitmap.installPixels(info, bytes, outW * 4)
+                if (installed) {
+                    skiaBitmap.setImmutable()
+                    return skiaBitmap.asComposeImageBitmap()
+                }
+                skiaBitmap.close()
+            }
+        }
+        return bufferedImageToComposeBitmapFast(img)
+    }
+
+    /**
      * Single-pass direct pixel transfer from AWT `TYPE_INT_RGB` / `TYPE_INT_ARGB` `BufferedImage`
      * into a Skia `ImageBitmap`, reusing a scratch `ByteArray` under `renderLock` to minimize
      * humongous G1GC allocations.
@@ -586,6 +798,13 @@ class DesktopPdfEngine private constructor(
         private const val MAX_WORDS_CACHE_PAGES = 32
         private const val MAX_LINKS_CACHE_PAGES = 64
         private const val MAX_RETAINED_SCRATCH_BYTES = 16 * 1024 * 1024
+
+        private val SRGB_TO_LINEAR = IntArray(256) { i ->
+            ((i / 255.0).pow(2.2) * 16383.0).roundToInt().coerceIn(0, 16383)
+        }
+        private val LINEAR_TO_SRGB = ByteArray(16384) { i ->
+            ((i / 16383.0).pow(1.0 / 2.2) * 255.0).roundToInt().coerceIn(0, 255).toByte()
+        }
 
         init {
             // Avoid slow per-image temporary disk cache files when decoding scanned JPEG/JBIG2/JP2 PDFs.

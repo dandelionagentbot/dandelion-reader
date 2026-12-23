@@ -18,12 +18,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
@@ -38,15 +42,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.LinkedHashMap
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -600,15 +608,7 @@ fun DesktopMangaReader(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .background(bg)
-                .onPointerEvent(PointerEventType.Scroll) { ev ->
-                    val change = ev.changes.firstOrNull() ?: return@onPointerEvent
-                    val deltaY = change.scrollDelta.y
-                    if (ev.keyboardModifiers.isCtrlPressed) {
-                        zoom = (zoom - deltaY * 0.12f).coerceIn(0.5f, 2.5f)
-                        change.consume()
-                    }
-                },
+                .background(bg),
         ) {
             when {
                 loadError != null -> {
@@ -625,6 +625,12 @@ fun DesktopMangaReader(
                         layoutPages.flatMap { p -> p.slices.map { p to it } }
                     }
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = flatSlices.indexOfFirst { it.first.index == currentPage }.coerceAtLeast(0))
+                    val webHScroll = rememberScrollState()
+                    var webViewportSize by remember { mutableStateOf(IntSize.Zero) }
+                    var webContentWidth by remember { mutableStateOf(0) }
+                    var pendingWebZoom by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+                    var pendingWebPrevW by remember { mutableStateOf(0) }
+
                     LaunchedEffect(scrollTarget) {
                         val target = scrollTarget ?: return@LaunchedEffect
                         listState.scrollToItem(flatSlices.indexOfFirst { it.first.index == target }.coerceAtLeast(0))
@@ -633,37 +639,106 @@ fun DesktopMangaReader(
                     LaunchedEffect(listState) {
                         // Prepending slices for a tall previous page changes list indices during resume.
                         snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key }.collect { key ->
-                            (key as? String)?.substringBefore(':')?.toIntOrNull()?.let { currentPage = it }
+                            if (pendingWebZoom == null) {
+                                (key as? String)?.substringBefore(':')?.toIntOrNull()?.let { currentPage = it }
+                            }
                         }
                     }
-                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                    LaunchedEffect(pendingWebZoom) {
+                        val (itemIdx, targetOffset, targetX) = pendingWebZoom ?: return@LaunchedEffect
+                        if (webContentWidth == pendingWebPrevW) {
+                            withTimeoutOrNull(120L) {
+                                snapshotFlow { webContentWidth }.first { it != pendingWebPrevW }
+                            }
+                        }
+                        webHScroll.scrollTo(targetX.coerceIn(0, webHScroll.maxValue))
+                        if (targetOffset >= 0) {
+                            listState.scrollToItem(itemIdx, targetOffset)
+                        } else {
+                            listState.scrollToItem(itemIdx, 0)
+                            listState.scrollBy(targetOffset.toFloat())
+                        }
+                        pendingWebZoom = null
+                    }
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { webViewportSize = it }
+                            .onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { ev ->
+                                val change = ev.changes.firstOrNull() ?: return@onPointerEvent
+                                if (!ev.keyboardModifiers.isCtrlPressed) return@onPointerEvent
+                                val deltaY = change.scrollDelta.y
+                                val oldZoom = zoom
+                                val factor = (1f - deltaY * 0.14f).coerceIn(0.65f, 1.45f)
+                                val newZoom = (oldZoom * factor).coerceIn(0.5f, 2.5f)
+                                if (abs(newZoom - oldZoom) > 0.001f) {
+                                    val ratio = newZoom / oldZoom
+                                    val mouseX = change.position.x
+                                    val mouseY = change.position.y
+                                    val targetX = computeCursorZoomScroll(
+                                        currentScrollPx = webHScroll.value,
+                                        cursorPx = mouseX,
+                                        viewportPx = webViewportSize.width.toFloat(),
+                                        oldContentPx = webContentWidth.toFloat(),
+                                        ratio = ratio,
+                                    )
+                                    val layoutInfo = listState.layoutInfo
+                                    val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                                    val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        val top = item.offset + vpStart
+                                        mouseY >= top && mouseY <= top + item.size
+                                    } ?: layoutInfo.visibleItemsInfo.minByOrNull { item ->
+                                        abs((item.offset + vpStart + item.size * 0.5f) - mouseY)
+                                    }
+                                    if (hitItem != null) {
+                                        val relY = mouseY - (hitItem.offset + vpStart)
+                                        val targetOffset = (relY * ratio - (mouseY - vpStart)).roundToInt()
+                                        pendingWebPrevW = webContentWidth
+                                        pendingWebZoom = Triple(hitItem.index, targetOffset, targetX)
+                                    }
+                                    zoom = newZoom
+                                }
+                                change.consume()
+                            },
+                    ) {
                         val width = (maxWidth - sidePadding.dp.coerceAtMost(maxWidth * 0.4f) * 2) * zoom
                         val webTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 0.dp
                         val webBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 84.dp else 24.dp
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.align(Alignment.Center).fillMaxHeight().horizontalScroll(rememberScrollState()).width(width),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            contentPadding = PaddingValues(top = webTopPad, bottom = webBotPad),
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .fillMaxHeight()
+                                .horizontalScroll(webHScroll),
                         ) {
-                            items(flatSlices, key = { (p, s) -> "${p.index}:${s.sliceIndex}" }) { (page, slice) ->
-                                MangaPageImage(
-                                    page = page,
-                                    cache = bitmapCache,
-                                    slice = slice,
-                                    onRetry = { retryPage(page.index) },
-                                    onShown = { shown[page.index] = true },
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
-                                )
-                            }
-                            if (nextChapter != null) {
-                                item {
-                                    Spacer(Modifier.height(24.dp))
-                                    Button(
-                                        onClick = { activeChapter = nextChapter },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                                    ) {
-                                        Text("${t("Next", "Siguiente")}: ${nextChapter.name}")
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .width(width)
+                                    .fillMaxHeight()
+                                    .onSizeChanged { webContentWidth = it.width },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                contentPadding = PaddingValues(top = webTopPad, bottom = webBotPad),
+                            ) {
+                                items(flatSlices, key = { (p, s) -> "${p.index}:${s.sliceIndex}" }) { (page, slice) ->
+                                    MangaPageImage(
+                                        page = page,
+                                        cache = bitmapCache,
+                                        slice = slice,
+                                        onRetry = { retryPage(page.index) },
+                                        onShown = { shown[page.index] = true },
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
+                                    )
+                                }
+                                if (nextChapter != null) {
+                                    item {
+                                        Spacer(Modifier.height(24.dp))
+                                        Button(
+                                            onClick = { activeChapter = nextChapter },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                                        ) {
+                                            Text("${t("Next", "Siguiente")}: ${nextChapter.name}")
+                                        }
                                     }
                                 }
                             }
@@ -673,47 +748,104 @@ fun DesktopMangaReader(
                 else -> {
                     val spread = spreads.getOrNull(currentSlot) ?: DoublePageSpread(listOf(currentPage))
                     val ordered = if (spread.pageIndices.size == 2 && isRtl) spread.pageIndices.asReversed() else spread.pageIndices
+                    val mangaHScroll = rememberScrollState()
+                    val mangaVScroll = rememberScrollState()
+                    var mangaViewportSize by remember { mutableStateOf(IntSize.Zero) }
+                    var mangaContentSize by remember { mutableStateOf(IntSize.Zero) }
+                    var pendingMangaZoom by remember { mutableStateOf<Triple<Int, Int, IntSize>?>(null) }
+
+                    LaunchedEffect(currentSlot) {
+                        mangaHScroll.scrollTo(0)
+                        mangaVScroll.scrollTo(0)
+                    }
+                    LaunchedEffect(pendingMangaZoom) {
+                        val (tx, ty, prevSize) = pendingMangaZoom ?: return@LaunchedEffect
+                        if (mangaContentSize == prevSize) {
+                            withTimeoutOrNull(120L) {
+                                snapshotFlow { mangaContentSize }.first { it != prevSize }
+                            }
+                        }
+                        mangaHScroll.scrollTo(tx.coerceIn(0, mangaHScroll.maxValue))
+                        mangaVScroll.scrollTo(ty.coerceIn(0, mangaVScroll.maxValue))
+                        pendingMangaZoom = null
+                    }
+
                     val mangaTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 16.dp
                     val mangaBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 78.dp else 16.dp
                     val mangaStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 64.dp else 24.dp
                     val mangaEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 64.dp else 24.dp
                     BoxWithConstraints(
-                        modifier = Modifier.fillMaxSize().padding(start = mangaStartPad, end = mangaEndPad, top = mangaTopPad, bottom = mangaBotPad),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = mangaStartPad, end = mangaEndPad, top = mangaTopPad, bottom = mangaBotPad)
+                            .onSizeChanged { mangaViewportSize = it }
+                            .onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { ev ->
+                                val change = ev.changes.firstOrNull() ?: return@onPointerEvent
+                                if (!ev.keyboardModifiers.isCtrlPressed) return@onPointerEvent
+                                val deltaY = change.scrollDelta.y
+                                val oldZoom = zoom
+                                val factor = (1f - deltaY * 0.14f).coerceIn(0.65f, 1.45f)
+                                val newZoom = (oldZoom * factor).coerceIn(0.5f, 2.5f)
+                                if (abs(newZoom - oldZoom) > 0.001f) {
+                                    val ratio = newZoom / oldZoom
+                                    val targetX = computeCursorZoomScroll(
+                                        currentScrollPx = mangaHScroll.value,
+                                        cursorPx = change.position.x,
+                                        viewportPx = mangaViewportSize.width.toFloat(),
+                                        oldContentPx = mangaContentSize.width.toFloat(),
+                                        ratio = ratio,
+                                    )
+                                    val targetY = computeCursorZoomScroll(
+                                        currentScrollPx = mangaVScroll.value,
+                                        cursorPx = change.position.y,
+                                        viewportPx = mangaViewportSize.height.toFloat(),
+                                        oldContentPx = mangaContentSize.height.toFloat(),
+                                        ratio = ratio,
+                                    )
+                                    pendingMangaZoom = Triple(targetX, targetY, mangaContentSize)
+                                    zoom = newZoom
+                                }
+                                change.consume()
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         val availW = maxWidth
                         val availH = maxHeight.coerceAtLeast(1.dp)
                         val perW = if (ordered.size == 2) (availW - 8.dp).coerceAtLeast(2.dp) / 2f else availW
-                        val vertical = rememberScrollState()
-                        LaunchedEffect(currentSlot) { vertical.scrollTo(0) }
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()).then(if (hasLongStrip) Modifier else Modifier.verticalScroll(vertical)),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Box(
+                            modifier = Modifier
+                                .horizontalScroll(mangaHScroll)
+                                .then(if (hasLongStrip) Modifier else Modifier.verticalScroll(mangaVScroll)),
                         ) {
-                            for (pIdx in ordered) {
-                                val page = layoutPages.getOrNull(pIdx) ?: continue
-                                if (page.longStrip) {
-                                    key(pIdx) {
-                                        LazyColumn(Modifier.width(perW.coerceAtMost(960.dp) * zoom).height(availH)) {
-                                            items(page.slices) { slice ->
-                                                MangaPageImage(page, bitmapCache, Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
-                                                    onRetry = { retryPage(pIdx) }, onShown = { shown[pIdx] = true }, slice = slice)
+                            Row(
+                                modifier = Modifier.onSizeChanged { mangaContentSize = it },
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for (pIdx in ordered) {
+                                    val page = layoutPages.getOrNull(pIdx) ?: continue
+                                    if (page.longStrip) {
+                                        key(pIdx) {
+                                            LazyColumn(Modifier.width(perW.coerceAtMost(960.dp) * zoom).height(availH)) {
+                                                items(page.slices) { slice ->
+                                                    MangaPageImage(page, bitmapCache, Modifier.fillMaxWidth().aspectRatio(slice.aspectRatio),
+                                                        onRetry = { retryPage(pIdx) }, onShown = { shown[pIdx] = true }, slice = slice)
+                                                }
                                             }
                                         }
+                                        continue
                                     }
-                                    continue
+                                    val aspect = page.width.toFloat() / page.height.coerceAtLeast(1)
+                                    val fitH = min(availH.value, perW.value / aspect) * zoom
+                                    val fitW = fitH * aspect
+                                    MangaPageImage(
+                                        page = page,
+                                        cache = bitmapCache,
+                                        onRetry = { retryPage(page.index) },
+                                        onShown = { shown[page.index] = true },
+                                        modifier = Modifier.size(fitW.dp, fitH.dp),
+                                    )
                                 }
-                                val aspect = page.width.toFloat() / page.height.coerceAtLeast(1)
-                                val fitH = min(availH.value, perW.value / aspect) * zoom
-                                val fitW = fitH * aspect
-                                MangaPageImage(
-                                    page = page,
-                                    cache = bitmapCache,
-                                    onRetry = { retryPage(page.index) },
-                                    onShown = { shown[page.index] = true },
-                                    modifier = Modifier.size(fitW.dp, fitH.dp),
-                                )
                             }
                         }
                     }

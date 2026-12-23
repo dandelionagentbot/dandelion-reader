@@ -140,38 +140,84 @@ fun DesktopMangaWorkspace(
         return
     }
 
-    Row(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
-        Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 22.dp)) {
-            when (destination) {
-                DesktopDestination.MANGA_LIBRARY -> {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(t("Library", "Biblioteca"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-                            if (preferences.mangaIncognito) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Symbols.Incognito, null, tint = Ink.Warm, modifier = Modifier.size(14.dp))
-                                    Text(t("Incognito", "Incógnito"), style = MaterialTheme.typography.labelMedium, color = Ink.Warm)
-                                }
-                            }
-                            if (syncing) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Accent, modifier = Modifier.size(16.dp))
-                            }
+    val lang = LocalAppLanguage.current
+    var browseSection by remember { mutableStateOf("sources") }
+    var searchInput by remember { mutableStateOf(globalSearchQuery) }
+    var selectedLang by remember { mutableStateOf(DESKTOP_ALL_LANGUAGES) }
+
+    LaunchedEffect(globalSearchQuery, globalSearchActive) {
+        if (globalSearchActive && globalSearchQuery.isNotBlank() && searchInput != globalSearchQuery) {
+            searchInput = globalSearchQuery
+        }
+    }
+
+    val headerTitle = when (destination) {
+        DesktopDestination.MANGA_LIBRARY -> t("Library", "Biblioteca")
+        DesktopDestination.MANGA_UPDATES -> t("Updates", "Novedades")
+        DesktopDestination.MANGA_BROWSE -> t("Browse", "Explorar")
+        DesktopDestination.MANGA_DOWNLOADED -> t("Downloaded", "Descargados")
+        else -> t("Manga", "Manga")
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        // Fixed full-width top header — opening/closing right inspectors never shifts the title, search bar, or tabs
+        DesktopWorkspaceHeader(
+            title = headerTitle,
+            leadingContent = if (destination == DesktopDestination.MANGA_LIBRARY && (preferences.mangaIncognito || syncing)) {
+                {
+                    if (preferences.mangaIncognito) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Symbols.Incognito, null, tint = Ink.Warm, modifier = Modifier.size(14.dp))
+                            Text(t("Incognito", "Incógnito"), style = MaterialTheme.typography.labelMedium, color = Ink.Warm)
                         }
+                    }
+                    if (syncing) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Accent, modifier = Modifier.size(16.dp))
+                    }
+                }
+            } else null,
+            trailingContent = when (destination) {
+                DesktopDestination.MANGA_LIBRARY -> {
+                    {
                         DesktopSearchBar(
                             value = filter.query,
                             onValueChange = { onFilterChange(filter.copy(query = it)) },
                             placeholder = t("Search your library", "Busca en tu biblioteca"),
-                            modifier = Modifier.width(320.dp),
+                            modifier = Modifier.width(360.dp),
                         )
                     }
+                }
+                DesktopDestination.MANGA_BROWSE -> {
+                    {
+                        CleanSegmentedTray(
+                            options = listOf("sources", "extensions", "migrate"),
+                            selected = browseSection,
+                            labelOf = {
+                                when (it) {
+                                    "sources" -> tr("Sources", "Fuentes", lang)
+                                    "extensions" -> tr("Extensions", "Extensiones", lang)
+                                    else -> tr("Migrate", "Migrar", lang)
+                                }
+                            },
+                            onSelect = { browseSection = it },
+                            modifier = Modifier.width(300.dp),
+                        )
+                    }
+                }
+                else -> null
+            },
+        )
 
-                    // Clean flat underline tab strip for Shelves (no outlined FilterChip pills!)
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 16.dp)) {
+                when (destination) {
+                    DesktopDestination.MANGA_LIBRARY -> {
+                        // Clean flat underline tab strip for Shelves (no outlined FilterChip pills!)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                         if (preferences.mangaShowAllShelf) {
                             ShelfTabItem(
                                 label = t("All", "Todos"),
@@ -227,9 +273,6 @@ fun DesktopMangaWorkspace(
                 }
 
                 DesktopDestination.MANGA_UPDATES -> {
-                    val lang = LocalAppLanguage.current
-                    Text(t("Updates", "Novedades"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-                    Spacer(Modifier.height(16.dp))
                     if (updates.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(t("No recent chapter updates yet.", "Todavía no hay nuevos capítulos recientes."), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
@@ -272,35 +315,6 @@ fun DesktopMangaWorkspace(
 
                 DesktopDestination.MANGA_BROWSE -> {
                     // Exact Android Browse sub-sections: Sources (with Global Search) / Extensions / Migrate
-                    val lang = LocalAppLanguage.current
-                    var browseSection by remember { mutableStateOf("sources") }
-                    var searchInput by remember { mutableStateOf(globalSearchQuery) }
-                    var selectedLang by remember { mutableStateOf(DESKTOP_ALL_LANGUAGES) }
-
-                    LaunchedEffect(globalSearchQuery, globalSearchActive) {
-                        if (globalSearchActive && globalSearchQuery.isNotBlank() && searchInput != globalSearchQuery) {
-                            searchInput = globalSearchQuery
-                        }
-                    }
-
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(t("Browse", "Explorar"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-                        CleanSegmentedTray(
-                            options = listOf("sources", "extensions", "migrate"),
-                            selected = browseSection,
-                            labelOf = {
-                                when (it) {
-                                    "sources" -> tr("Sources", "Fuentes", lang)
-                                    "extensions" -> tr("Extensions", "Extensiones", lang)
-                                    else -> tr("Migrate", "Migrar", lang)
-                                }
-                            },
-                            onSelect = { browseSection = it },
-                            modifier = Modifier.width(300.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
-
                     when (browseSection) {
                         "sources" -> {
                             val activeSourceBrowse = sourceBrowse
@@ -310,7 +324,7 @@ fun DesktopMangaWorkspace(
                                 var lastBrowseMode by remember(activeSourceBrowse.source.id) { mutableStateOf(SourceFetchType.POPULAR) }
 
                                 Row(
-                                    Modifier.fillMaxWidth(),
+                                    Modifier.fillMaxWidth().height(42.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -440,7 +454,7 @@ fun DesktopMangaWorkspace(
                                 val otherSources = remember(filteredSources, pinnedIds) { filteredSources.filter { it.id !in pinnedIds } }
 
                                 Row(
-                                    Modifier.fillMaxWidth(),
+                                    Modifier.fillMaxWidth().height(42.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -459,9 +473,9 @@ fun DesktopMangaWorkspace(
                                         submitEnabled = searchInput.isNotBlank(),
                                         submitBusy = anyGlobalLoading,
                                         submitIcon = Symbols.Browse,
-                                        submitLabel = if (anyGlobalLoading) t("Searching…", "Buscando…") else t("Global", "Global"),
+                                        submitLabel = t("Global", "Global"),
                                         onClear = onClearGlobalSearch,
-                                        modifier = Modifier.weight(1f).widthIn(max = 460.dp),
+                                        modifier = Modifier.width(420.dp),
                                     )
                                     if (globalSearchActive) {
                                         TextButton(onClick = {
@@ -757,10 +771,8 @@ fun DesktopMangaWorkspace(
 
                 DesktopDestination.MANGA_DOWNLOADED -> {
                     val downloadedSeries = remember(library) { library.filter { it.series.downloadedCount > 0 } }
-                    Text(t("Downloaded", "Descargados"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-                    Spacer(Modifier.height(4.dp))
                     Text(downloadsDirLabel, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     if (downloadedSeries.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(t("No downloaded manga chapters yet.", "Todavía no hay capítulos de manga descargados."), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
@@ -848,6 +860,7 @@ fun DesktopMangaWorkspace(
                 onClose = { onSelectSeries(null) },
             )
         }
+        }
     }
 }
 
@@ -900,15 +913,16 @@ private fun MangaGridCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Ink.Surface else Color.Transparent)
+            .border(1.dp, if (selected) Ink.Accent.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(if (selected) 8.dp else 4.dp),
+            .padding(6.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.68f)
                 .clip(RoundedCornerShape(6.dp))
-                .border(1.dp, if (selected) Ink.Accent else Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
+                .border(1.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
         ) {
             DesktopCoverArtwork(series, Modifier.fillMaxSize())
             if (series.unreadCount > 0) {
@@ -1045,10 +1059,10 @@ private fun RemoteMangaBrowseCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) Ink.Surface else Color.Transparent)
-            .border(1.dp, if (selected) Ink.Accent else Color.Transparent, RoundedCornerShape(10.dp))
+            .border(1.dp, if (selected) Ink.Accent.copy(alpha = 0.65f) else Color.Transparent, RoundedCornerShape(10.dp))
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
-            .padding(if (selected) 8.dp else 4.dp),
+            .padding(6.dp),
     ) {
         Box(
             modifier = Modifier
@@ -1110,7 +1124,7 @@ private fun MangaSeriesInspectorPanel(
     Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
         val lang = LocalAppLanguage.current
         Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(32.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Series details", "Detalles de la serie"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 Row {
                     IconButton(onClick = onRefreshChapters, modifier = Modifier.size(28.dp)) {
@@ -1264,7 +1278,7 @@ private fun MangaFilterInspectorPanel(
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(32.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Display & filter", "Visualización y filtros"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
                     Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
