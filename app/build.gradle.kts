@@ -41,8 +41,8 @@ android {
         applicationId = "app.dandelion.reader"
         minSdk = 28
         targetSdk = 36
-        versionCode = 35
-        versionName = "3.1.3"
+        versionCode = 36
+        versionName = "3.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     val hasReleaseKey = releaseSigningProperties?.getProperty("storeFile")?.let { file(it).isFile } == true
@@ -75,7 +75,7 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.maxHeapSize = "2g"
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             // Preserve the build host's proxy and CA settings in Robolectric's SDK downloader.
             listOf("http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort", "http.nonProxyHosts", "javax.net.ssl.trustStore").forEach { key ->
                 System.getProperty(key)?.let { value -> it.systemProperty(key, value) }
@@ -87,6 +87,7 @@ android {
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 dependencies {
+    implementation("org.jsoup:jsoup:1.21.2")
     implementation(platform("androidx.compose:compose-bom:2025.11.01"))
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.11.0")

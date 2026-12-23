@@ -55,22 +55,24 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * High-resolution desktop PDF engine backed by Apache PDFBox 3.0 with:
- * - Bounded byte-budget LRU render cache (previews + zoom-aware high-DPI bitmaps)
- * - SQLite-persisted page dimensions & white-margin auto-crop bounds
- * - Table of Contents outline extraction, full-text search with bounding rects,
- *   per-page word extraction for mouse text selection, and internal/external link extraction
+ * High-resolution desktop PDF engine backed by native Google PDFium (via JNA) for Evince/Chrome-class
+ * speed and FreeType-hinted text sharpness, with Apache PDFBox 3.0 lazily loaded for TOC outlines,
+ * hyperlinks, text selection, full-text search, and non-x64 fallback rendering.
  */
 class DesktopPdfEngine private constructor(
     val bookId: String,
     val file: File,
-    private val document: PDDocument,
+    private val nativeDoc: DesktopPdfium.NativeDocument?,
+    initialPdfBoxDoc: PDDocument?,
     val pages: List<PageSize>,
     initialCrops: Map<Int, PageCrop>,
     private val db: DesktopDatabase?,
 ) : AutoCloseable {
 
     private val renderLock = Any()
+    private val pdfBoxLock = Any()
+    @Volatile private var pdfBoxDoc: PDDocument? = initialPdfBoxDoc
+    @Volatile private var closed = false
     private var pixelScratch = ByteArray(0)
     // The first preview can discover a new aspect ratio. Invalidate both the page
     // surface and the spread layout as soon as that crop is known.
@@ -89,6 +91,7 @@ class DesktopPdfEngine private constructor(
         val dpiBucket: Int,
         val cropped: Boolean,
         val isExactWidth: Boolean = false,
+        val lcdText: Boolean = true,
     )
 
     private val keyLocks = Array(16) { Mutex() }
@@ -98,9 +101,18 @@ class DesktopPdfEngine private constructor(
     private val bitmapCache = LinkedHashMap<CacheKey, Pair<ImageBitmap, Long>>(24, 0.75f, true)
 
     val pageCount: Int get() = pages.size
+    val usingNativePdfium: Boolean get() = nativeDoc != null
     internal val cachedBitmapBytes: Long get() = synchronized(cacheLock) { currentCacheBytes }
     internal val cachedBitmapCount: Int get() = synchronized(cacheLock) { bitmapCache.size }
     internal val cachedWordPageCount: Int get() = synchronized(metaLock) { wordsCache.size }
+
+    private fun requirePdfBoxDocument(): PDDocument = synchronized(pdfBoxLock) {
+        check(!closed) { "PDF engine is closed." }
+        pdfBoxDoc ?: Loader.loadPDF(file, pdfStreamCache()).apply {
+            resourceCache = LightweightPdfResourceCache()
+            pdfBoxDoc = this
+        }
+    }
 
     fun cropFor(page: Int): PageCrop = crops[page] ?: PageCrop()
 
@@ -129,13 +141,24 @@ class DesktopPdfEngine private constructor(
         }
     }
 
-    fun getCachedBitmapForWidth(page: Int, targetWidthPx: Int, cropEnabled: Boolean): ImageBitmap? {
+    fun getCachedBitmapForWidth(
+        page: Int,
+        targetWidthPx: Int,
+        cropEnabled: Boolean,
+        lcdText: Boolean = true,
+    ): ImageBitmap? {
         val safeW = targetWidthPx.coerceIn(64, 4096)
         synchronized(cacheLock) {
-            bitmapCache[CacheKey(page, safeW, cropEnabled, isExactWidth = true)]?.first?.let { return it }
+            bitmapCache[CacheKey(page, safeW, cropEnabled, isExactWidth = true, lcdText = lcdText)]?.first?.let { return it }
             // Accept a ±2px exact-width match to avoid pointless re-renders on subpixel rounding jitter
             bitmapCache.entries
-                .firstOrNull { it.key.page == page && it.key.cropped == cropEnabled && it.key.isExactWidth && abs(it.key.dpiBucket - safeW) <= 2 }
+                .firstOrNull {
+                    it.key.page == page &&
+                        it.key.cropped == cropEnabled &&
+                        it.key.isExactWidth &&
+                        it.key.lcdText == lcdText &&
+                        abs(it.key.dpiBucket - safeW) <= 2
+                }
                 ?.value?.first?.let { return it }
             return bitmapCache.entries
                 .filter { it.key.page == page && it.key.cropped == cropEnabled }
@@ -144,36 +167,52 @@ class DesktopPdfEngine private constructor(
         }
     }
 
-    fun hasExactCachedBitmapForWidth(page: Int, targetWidthPx: Int, cropEnabled: Boolean): Boolean {
+    fun hasExactCachedBitmapForWidth(
+        page: Int,
+        targetWidthPx: Int,
+        cropEnabled: Boolean,
+        lcdText: Boolean = true,
+    ): Boolean {
         val safeW = targetWidthPx.coerceIn(64, 4096)
         synchronized(cacheLock) {
-            if (bitmapCache.containsKey(CacheKey(page, safeW, cropEnabled, isExactWidth = true))) return true
+            if (bitmapCache.containsKey(CacheKey(page, safeW, cropEnabled, isExactWidth = true, lcdText = lcdText))) return true
             return bitmapCache.keys.any {
-                it.page == page && it.cropped == cropEnabled && it.isExactWidth && abs(it.dpiBucket - safeW) <= 2
+                it.page == page &&
+                    it.cropped == cropEnabled &&
+                    it.isExactWidth &&
+                    it.lcdText == lcdText &&
+                    abs(it.dpiBucket - safeW) <= 2
             }
         }
     }
 
     /**
-     * Renders a page at exact display physical pixel width (`targetWidthPx`) using 2x supersampled
-     * PDFBox rasterization + linear-light 2x2 downsampling (when within the pixel/edge cap).
+     * Renders a page at exact display physical pixel width (`targetWidthPx`).
      *
-     * Because the resulting ImageBitmap matches the on-screen pixel dimensions 1:1, Compose/Skia
-     * displays it without GPU resampling or trilinear mipmap blur, yielding maximum text fidelity
-     * at a fraction of the RAM of storing un-downsampled 2x bitmaps.
+     * Uses native PDFium (FreeType-hinted glyph rasterization + optional LCD subpixel rendering)
+     * directly into an exact 1:1 Skia BGRA_8888 bitmap for Evince-grade speed and sharpness.
+     * Falls back to 2x supersampled PDFBox rasterization with optical gamma downsampling on
+     * platforms where native PDFium is unavailable.
      */
     suspend fun renderPageForDisplay(
         page: Int,
         targetWidthPx: Int,
         cropEnabled: Boolean = false,
+        lcdText: Boolean = true,
     ): ImageBitmap = withContext(Dispatchers.IO) {
         val safePage = page.coerceIn(0, pageCount - 1)
         val safeW = targetWidthPx.coerceIn(64, 4096)
-        val key = CacheKey(safePage, safeW, cropEnabled, isExactWidth = true)
+        val key = CacheKey(safePage, safeW, cropEnabled, isExactWidth = true, lcdText = lcdText)
         synchronized(cacheLock) {
             bitmapCache[key]?.let { return@withContext it.first }
             bitmapCache.entries
-                .firstOrNull { it.key.page == safePage && it.key.cropped == cropEnabled && it.key.isExactWidth && abs(it.key.dpiBucket - safeW) <= 2 }
+                .firstOrNull {
+                    it.key.page == safePage &&
+                        it.key.cropped == cropEnabled &&
+                        it.key.isExactWidth &&
+                        it.key.lcdText == lcdText &&
+                        abs(it.key.dpiBucket - safeW) <= 2
+                }
                 ?.value?.first?.let { return@withContext it }
         }
         val slot = key.hashCode().mod(keyLocks.size)
@@ -181,7 +220,13 @@ class DesktopPdfEngine private constructor(
             synchronized(cacheLock) {
                 bitmapCache[key]?.let { return@withContext it.first }
                 bitmapCache.entries
-                    .firstOrNull { it.key.page == safePage && it.key.cropped == cropEnabled && it.key.isExactWidth && abs(it.key.dpiBucket - safeW) <= 2 }
+                    .firstOrNull {
+                        it.key.page == safePage &&
+                            it.key.cropped == cropEnabled &&
+                            it.key.isExactWidth &&
+                            it.key.lcdText == lcdText &&
+                            abs(it.key.dpiBucket - safeW) <= 2
+                    }
                     ?.value?.first?.let { return@withContext it }
             }
             currentCoroutineContext().ensureActive()
@@ -193,11 +238,38 @@ class DesktopPdfEngine private constructor(
                 val maxEdge = max(safePageW, safePageH)
                 val maxScale = min(4096f / maxEdge, sqrt(18_000_000f / (safePageW * safePageH)))
 
-                // Discover crop bounds once at lightweight speed if cropping is enabled and uncached.
+                val pdfium = nativeDoc
+                if (pdfium != null) {
+                    val crop = if (cropEnabled) {
+                        crops[safePage] ?: pdfium.detectCrop(safePage, pages[safePage]).also {
+                            crops[safePage] = it
+                            persistCrops()
+                        }
+                    } else {
+                        PageCrop()
+                    }
+                    val effW = if (cropEnabled && crop.isCropped) safePageW * crop.widthFraction.coerceAtLeast(0.3f) else safePageW
+                    val effH = if (cropEnabled && crop.isCropped) safePageH * crop.heightFraction.coerceAtLeast(0.3f) else safePageH
+                    val maxOutScale = min(4096f / max(effW, effH), sqrt(18_000_000f / (effW * effH)))
+                    val outScale = min(safeW / effW, maxOutScale)
+                    val outW = (effW * outScale).roundToInt().coerceIn(1, 4096)
+                    val outH = (effH * outScale).roundToInt().coerceIn(1, 4096)
+                    val rendered = pdfium.renderExact(
+                        pageIndex = safePage,
+                        outW = outW,
+                        outH = outH,
+                        crop = if (cropEnabled) crop else PageCrop(),
+                        lcdText = lcdText,
+                    )
+                    if (rendered != null) return@synchronized rendered
+                }
+
+                // Fallback: PDFBox with optical gamma 2x supersampling
+                val doc = requirePdfBoxDocument()
                 val crop = if (cropEnabled) {
                     crops[safePage] ?: run {
                         val probeScale = min(320f / safePageW, maxScale)
-                        val probe = createFastRenderer(document).renderImage(safePage, probeScale, ImageType.RGB)
+                        val probe = createFastRenderer(doc).renderImage(safePage, probeScale, ImageType.RGB)
                         detectWhiteMarginCrop(probe).also {
                             crops[safePage] = it
                             persistCrops()
@@ -215,7 +287,7 @@ class DesktopPdfEngine private constructor(
                 var didSupersample = canSupersample2x
 
                 val raw: BufferedImage = try {
-                    createFastRenderer(document).renderImage(safePage, renderScale, ImageType.RGB)
+                    createFastRenderer(doc).renderImage(safePage, renderScale, ImageType.RGB)
                 } catch (_: OutOfMemoryError) {
                     synchronized(cacheLock) {
                         bitmapCache.clear()
@@ -224,7 +296,7 @@ class DesktopPdfEngine private constructor(
                     pixelScratch = ByteArray(0)
                     didSupersample = false
                     cacheKey = key.copy(dpiBucket = safeW / 2)
-                    createFastRenderer(document).renderImage(safePage, scale1x * 0.75f, ImageType.RGB)
+                    createFastRenderer(doc).renderImage(safePage, scale1x * 0.75f, ImageType.RGB)
                 }
 
                 val croppedImg = if (cropEnabled && crop.isCropped) {
@@ -310,8 +382,34 @@ class DesktopPdfEngine private constructor(
                 val scale = computeRenderScale(safePage, bucket)
                 var cacheKey = key
                 val composeBitmap = synchronized(renderLock) {
+                    val pdfium = nativeDoc
+                    if (pdfium != null) {
+                        val (pageW, pageH) = pages[safePage]
+                        val crop = if (cropEnabled) {
+                            crops[safePage] ?: pdfium.detectCrop(safePage, pages[safePage]).also {
+                                crops[safePage] = it
+                                persistCrops()
+                            }
+                        } else {
+                            PageCrop()
+                        }
+                        val effW = if (cropEnabled && crop.isCropped) pageW * crop.widthFraction.coerceAtLeast(0.3f) else pageW
+                        val effH = if (cropEnabled && crop.isCropped) pageH * crop.heightFraction.coerceAtLeast(0.3f) else pageH
+                        val outW = (effW * scale).roundToInt().coerceIn(1, 4096)
+                        val outH = (effH * scale).roundToInt().coerceIn(1, 4096)
+                        val rendered = pdfium.renderExact(
+                            pageIndex = safePage,
+                            outW = outW,
+                            outH = outH,
+                            crop = if (cropEnabled) crop else PageCrop(),
+                            lcdText = false,
+                        )
+                        if (rendered != null) return@synchronized rendered
+                    }
+
+                    val doc = requirePdfBoxDocument()
                     val raw: BufferedImage = try {
-                        createFastRenderer(document).renderImage(safePage, scale, ImageType.RGB)
+                        createFastRenderer(doc).renderImage(safePage, scale, ImageType.RGB)
                     } catch (_: OutOfMemoryError) {
                         synchronized(cacheLock) {
                             bitmapCache.clear()
@@ -320,7 +418,7 @@ class DesktopPdfEngine private constructor(
                         pixelScratch = ByteArray(0)
                         cacheKey = key.copy(dpiBucket = 0)
                         val fallbackScale = scale / 2f
-                        createFastRenderer(document).renderImage(safePage, fallbackScale, ImageType.RGB)
+                        createFastRenderer(doc).renderImage(safePage, fallbackScale, ImageType.RGB)
                     }
                     val finalImage = if (cropEnabled) {
                         val crop = crops[safePage] ?: detectWhiteMarginCrop(raw).also {
@@ -373,41 +471,42 @@ class DesktopPdfEngine private constructor(
     suspend fun extractToc(): List<TocEntry> = withContext(Dispatchers.IO) {
         tocCache?.let { return@withContext it }
         val result = ArrayList<TocEntry>()
-        synchronized(renderLock) {
-            val outline = document.documentCatalog.documentOutline
+        synchronized(pdfBoxLock) {
+            val doc = requirePdfBoxDocument()
+            val outline = doc.documentCatalog.documentOutline
             if (outline != null) {
-                walkOutline(outline, depth = 0, out = result)
+                walkOutline(doc, outline, depth = 0, out = result)
             }
         }
         tocCache = result
         result
     }
 
-    private fun walkOutline(node: PDOutlineNode, depth: Int, out: MutableList<TocEntry>) {
+    private fun walkOutline(doc: PDDocument, node: PDOutlineNode, depth: Int, out: MutableList<TocEntry>) {
         if (depth > 8 || out.size > 1500) return
         var item = node.firstChild
         while (item != null && out.size <= 1500) {
             val title = repairPdfMojibake(item.title?.trim().orEmpty())
-            val page = resolveDestinationPage(item.destination ?: (item.action as? PDActionGoTo)?.destination)
+            val page = resolveDestinationPage(doc, item.destination ?: (item.action as? PDActionGoTo)?.destination)
             if (title.isNotBlank() && page != null) {
                 out += TocEntry(title, page, depth)
             }
             if (item.hasChildren()) {
-                walkOutline(item, depth + 1, out)
+                walkOutline(doc, item, depth + 1, out)
             }
             item = item.nextSibling
         }
     }
 
-    private fun resolveDestinationPage(dest: PDDestination?): Int? {
+    private fun resolveDestinationPage(doc: PDDocument, dest: PDDestination?): Int? {
         val resolved = when (dest) {
-            is PDNamedDestination -> document.documentCatalog.findNamedDestinationPage(dest)
+            is PDNamedDestination -> doc.documentCatalog.findNamedDestinationPage(dest)
             is PDPageDestination -> dest
             else -> null
         } ?: return null
         val pageObj = resolved.page
         if (pageObj != null) {
-            val idx = document.pages.indexOf(pageObj)
+            val idx = doc.pages.indexOf(pageObj)
             if (idx >= 0) return idx
         }
         val num = resolved.pageNumber
@@ -417,8 +516,9 @@ class DesktopPdfEngine private constructor(
     suspend fun extractPageLinks(page: Int): List<PdfLink> = withContext(Dispatchers.IO) {
         synchronized(metaLock) { linksCache[page] }?.let { return@withContext it }
         val links = ArrayList<PdfLink>()
-        synchronized(renderLock) {
-            val pdPage = document.getPage(page)
+        synchronized(pdfBoxLock) {
+            val doc = requirePdfBoxDocument()
+            val pdPage = doc.getPage(page)
             val box = pdPage.cropBox ?: pdPage.mediaBox
             val w = box.width.coerceAtLeast(1f)
             val h = box.height.coerceAtLeast(1f)
@@ -432,11 +532,11 @@ class DesktopPdfEngine private constructor(
                         PdfLinkTarget.ExternalUri(uri)
                     }
                     is PDActionGoTo -> {
-                        val p = resolveDestinationPage(action.destination) ?: continue
+                        val p = resolveDestinationPage(doc, action.destination) ?: continue
                         PdfLinkTarget.InternalPage(p)
                     }
                     else -> {
-                        val p = resolveDestinationPage(annot.destination) ?: continue
+                        val p = resolveDestinationPage(doc, annot.destination) ?: continue
                         PdfLinkTarget.InternalPage(p)
                     }
                 }
@@ -462,8 +562,9 @@ class DesktopPdfEngine private constructor(
 
     private fun extractPageWordsUncached(page: Int): List<PdfWord> {
         val words = ArrayList<PdfWord>()
-        synchronized(renderLock) {
-            val pdPage = document.getPage(page)
+        synchronized(pdfBoxLock) {
+            val doc = requirePdfBoxDocument()
+            val pdPage = doc.getPage(page)
             val box = pdPage.cropBox ?: pdPage.mediaBox
             val pageW = box.width.coerceAtLeast(1f)
             val pageH = box.height.coerceAtLeast(1f)
@@ -520,7 +621,7 @@ class DesktopPdfEngine private constructor(
                     flush()
                 }
             }
-            runCatching { stripper.getText(document) }
+            runCatching { stripper.getText(doc) }
         }
         return words
     }
@@ -765,6 +866,7 @@ class DesktopPdfEngine private constructor(
     }
 
     override fun close() {
+        closed = true
         val released: Long
         synchronized(cacheLock) {
             released = currentCacheBytes
@@ -778,8 +880,14 @@ class DesktopPdfEngine private constructor(
         }
         synchronized(renderLock) {
             pixelScratch = ByteArray(0)
-            runCatching { document.resourceCache = null }
-            runCatching { document.close() }
+            runCatching { nativeDoc?.close() }
+        }
+        synchronized(pdfBoxLock) {
+            pdfBoxDoc?.let { doc ->
+                runCatching { doc.resourceCache = null }
+                runCatching { doc.close() }
+            }
+            pdfBoxDoc = null
         }
         NativeBitmapReclaimer.onEvicted(released)
     }
@@ -800,10 +908,11 @@ class DesktopPdfEngine private constructor(
         private const val MAX_RETAINED_SCRATCH_BYTES = 16 * 1024 * 1024
 
         private val SRGB_TO_LINEAR = IntArray(256) { i ->
-            ((i / 255.0).pow(2.2) * 16383.0).roundToInt().coerceIn(0, 16383)
+            // Optical gamma ~1.45 (instead of full 2.2) preserves rich ink stem density on fallback downsamples.
+            ((i / 255.0).pow(1.45) * 16383.0).roundToInt().coerceIn(0, 16383)
         }
         private val LINEAR_TO_SRGB = ByteArray(16384) { i ->
-            ((i / 16383.0).pow(1.0 / 2.2) * 255.0).roundToInt().coerceIn(0, 255).toByte()
+            ((i / 16383.0).pow(1.0 / 1.45) * 255.0).roundToInt().coerceIn(0, 255).toByte()
         }
 
         init {
@@ -884,22 +993,27 @@ class DesktopPdfEngine private constructor(
 
         suspend fun open(bookId: String, file: File, db: DesktopDatabase? = null): DesktopPdfEngine =
             withContext(Dispatchers.IO) {
-                val doc = Loader.loadPDF(file, pdfStreamCache()).apply {
-                    resourceCache = LightweightPdfResourceCache()
-                }
-                val count = doc.numberOfPages
+                val nativeDoc = DesktopPdfium.openDocument(file)
+                val initialPdfBox = if (nativeDoc == null) {
+                    Loader.loadPDF(file, pdfStreamCache()).apply {
+                        resourceCache = LightweightPdfResourceCache()
+                    }
+                } else null
+                val count = nativeDoc?.pageCount ?: initialPdfBox!!.numberOfPages
                 val fileLen = file.length()
                 val fileMod = file.lastModified()
                 val cachedPages = db?.getPageCache(bookId)?.takeIf {
                     it.fileLength == fileLen && it.lastModified == fileMod && it.pageCount == count
                 }?.let { PdfCacheCodec.decodePageSizes(it.dimensionsJson, count) }
 
-                val pageSizes = cachedPages ?: List(count) { idx ->
-                    val page = doc.getPage(idx)
-                    val box = page.cropBox ?: page.mediaBox
-                    val rot = ((page.rotation % 360) + 360) % 360
-                    if (rot == 90 || rot == 270) PageSize(box.height, box.width) else PageSize(box.width, box.height)
-                }.also { measured ->
+                val pageSizes = cachedPages ?: (
+                    nativeDoc?.measurePageSizes() ?: List(count) { idx ->
+                        val page = initialPdfBox!!.getPage(idx)
+                        val box = page.cropBox ?: page.mediaBox
+                        val rot = ((page.rotation % 360) + 360) % 360
+                        if (rot == 90 || rot == 270) PageSize(box.height, box.width) else PageSize(box.width, box.height)
+                    }
+                ).also { measured ->
                     if (db != null) {
                         runCatching {
                             db.putPageCache(
@@ -919,7 +1033,7 @@ class DesktopPdfEngine private constructor(
                     it.fileLength == fileLen && it.lastModified == fileMod
                 }?.let { PdfCacheCodec.decodeCrops(it.cropsJson) } ?: emptyMap()
 
-                DesktopPdfEngine(bookId, file, doc, pageSizes, cachedCrops, db)
+                DesktopPdfEngine(bookId, file, nativeDoc, initialPdfBox, pageSizes, cachedCrops, db)
             }
     }
 }

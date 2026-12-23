@@ -1,5 +1,6 @@
 package app.dandelion.reader.desktop
 
+import app.dandelion.reader.data.BookFormat
 import app.dandelion.reader.data.sanitizeFileName
 import app.dandelion.reader.data.sanitizePdfFileName
 import app.dandelion.reader.data.stableHash
@@ -59,18 +60,18 @@ class DesktopPaths(
      * Produces a human-readable destination path inside `<Documents>\DandelionReader\Books\`.
      * Uses `<Title>.pdf` when available, appending a short stable suffix only on collision with another book.
      */
-    fun bookDownloadFile(bookId: String, title: String, existingPath: String? = null): File {
+    fun bookDownloadFile(bookId: String, title: String, existingPath: String? = null, format: BookFormat = BookFormat.PDF): File {
         if (!existingPath.isNullOrBlank()) {
             val existing = File(existingPath)
             if (existing.parentFile?.canonicalFile == booksDownloadDir.canonicalFile) {
                 return existing
             }
         }
-        val cleanName = sanitizePdfFileName(title)
+        val cleanName = sanitizePdfFileName(title).removeSuffix(".pdf") + ".${format.extension}"
         val primary = File(booksDownloadDir, cleanName)
         if (!primary.exists()) return primary
-        val stem = cleanName.removeSuffix(".pdf")
-        return File(booksDownloadDir, "${stem} (${stableHash(bookId).take(6)}).pdf")
+        val stem = primary.nameWithoutExtension
+        return File(booksDownloadDir, "${stem} (${stableHash(bookId).take(6)}).${format.extension}")
     }
 
     /**
@@ -253,13 +254,13 @@ object WindowsPlatform {
             return pickPdfFilesWithSwing(parent)
         }
         return runCatching {
-            val dialog = FileDialog(parent, "Import PDF Books", FileDialog.LOAD).apply {
+            val dialog = FileDialog(parent, "Import PDF or EPUB Books", FileDialog.LOAD).apply {
                 isMultipleMode = true
-                setFilenameFilter { _, name -> name.endsWith(".pdf", ignoreCase = true) }
-                file = "*.pdf"
+                setFilenameFilter { _, name -> name.substringAfterLast('.').lowercase() in setOf("pdf", "epub") }
+                file = "*.pdf;*.epub"
                 isVisible = true
             }
-            dialog.files.filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+            dialog.files.filter { it.isFile && it.name.substringAfterLast('.').lowercase() in setOf("pdf", "epub") }
         }.getOrDefault(emptyList())
     }
 
@@ -292,23 +293,23 @@ object WindowsPlatform {
                 "--file-selection",
                 "--multiple",
                 "--separator=\n",
-                "--title=Import PDF Books",
-                "--file-filter=PDF documents (*.pdf) | *.pdf",
+                "--title=Import PDF or EPUB Books",
+                "--file-filter=Books | *.pdf *.epub *.PDF *.EPUB",
                 "--file-filter=All files | *",
             ),
             "kdialog" to listOf(
-                "--title", "Import PDF Books",
+                "--title", "Import PDF or EPUB Books",
                 "--multiple",
                 "--separate-output",
                 "--getopenfilename", homeDir,
-                "*.pdf",
+                "*.pdf *.epub",
             ),
             "qarma" to listOf(
                 "--file-selection",
                 "--multiple",
                 "--separator=\n",
-                "--title=Import PDF Books",
-                "--file-filter=PDF documents (*.pdf) | *.pdf",
+                "--title=Import PDF or EPUB Books",
+                "--file-filter=Books | *.pdf *.epub *.PDF *.EPUB",
                 "--file-filter=All files | *",
             ),
         )
@@ -318,7 +319,7 @@ object WindowsPlatform {
             val (exitCode, stdout) = result
             if (exitCode == 0) {
                 return parsePickerOutputPaths(stdout)
-                    .filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+                    .filter { it.isFile && it.name.substringAfterLast('.').lowercase() in setOf("pdf", "epub") }
             }
             if (exitCode == 1 || exitCode == 5) {
                 // User cancelled or closed the dialog cleanly
@@ -395,17 +396,17 @@ object WindowsPlatform {
         val task = Runnable {
             runCatching {
                 val chooser = JFileChooser(DesktopPaths.resolveUserDocumentsDir()).apply {
-                    dialogTitle = "Import PDF Books"
+                    dialogTitle = "Import PDF or EPUB Books"
                     isMultiSelectionEnabled = true
                     fileSelectionMode = JFileChooser.FILES_ONLY
-                    fileFilter = FileNameExtensionFilter("PDF Documents (*.pdf)", "pdf")
+                    fileFilter = FileNameExtensionFilter("Books (*.pdf, *.epub)", "pdf", "epub")
                     isAcceptAllFileFilterUsed = true
                 }
                 if (chooser.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) {
                     val selected = chooser.selectedFiles.takeIf { it.isNotEmpty() }
                         ?: chooser.selectedFile?.let { arrayOf(it) }
                         ?: emptyArray()
-                    result = selected.filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+                    result = selected.filter { it.isFile && it.name.substringAfterLast('.').lowercase() in setOf("pdf", "epub") }
                 }
             }
         }
@@ -420,7 +421,7 @@ object WindowsPlatform {
                 val chooser = JFileChooser(initialDir).apply {
                     dialogTitle = "Save PDF Copy"
                     selectedFile = File(initialDir, defaultName)
-                    fileFilter = FileNameExtensionFilter("PDF Documents (*.pdf)", "pdf")
+                    fileFilter = FileNameExtensionFilter("Books (*.pdf, *.epub)", "pdf", "epub")
                 }
                 if (chooser.showSaveDialog(parent) == JFileChooser.APPROVE_OPTION) {
                     chooser.selectedFile?.let { result = ensurePdfExtension(it) }

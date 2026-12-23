@@ -52,7 +52,7 @@ fun main(args: Array<String>) {
 
     val cliPdfs = args
         .map(::File)
-        .filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+        .filter { it.isFile && it.extension.lowercase() in setOf("pdf", "epub") }
 
     val container = try {
         DesktopAppContainer()
@@ -98,7 +98,7 @@ fun main(args: Array<String>) {
                                 evt.acceptDrop(DnDConstants.ACTION_COPY)
                                 @Suppress("UNCHECKED_CAST")
                                 val dropped = evt.transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
-                                val pdfs = dropped.orEmpty().filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+                                val pdfs = dropped.orEmpty().filter { it.isFile && it.extension.lowercase() in setOf("pdf", "epub") }
                                 scope.launch {
                                     for (pdf in pdfs) {
                                         container.libraryRepo.importLocalPdf(pdf)

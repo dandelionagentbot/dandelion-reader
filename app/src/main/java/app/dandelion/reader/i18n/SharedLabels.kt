@@ -198,7 +198,7 @@ object SharedLabels {
         "NAV_MANGA_BROWSE" -> tr("Browse", "Explorar", lang)
         "NAV_MANGA_DOWNLOADED" -> tr("Downloaded", "Descargados", lang)
         "ACTION_SYNC" -> tr("Refresh", "Actualizar", lang)
-        "ACTION_IMPORT_PDF" -> tr("Open local PDF", "Abrir PDF local", lang)
+        "ACTION_IMPORT_PDF" -> tr("Open local book", "Abrir libro local", lang)
         "ACTION_FILTERS" -> tr("Filter", "Filtrar", lang)
         "ACTION_INCOGNITO" -> tr("Incognito", "Incógnito", lang)
         "ACTION_OPEN_DOWNLOADS" -> tr("Downloads folder", "Carpeta de descargas", lang)

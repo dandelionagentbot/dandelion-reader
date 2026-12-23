@@ -47,6 +47,15 @@ class PdfRenderDiskCache(
             }
             if (key.x != PdfEngine.FULL_PAGE_TILE || key.y != PdfEngine.FULL_PAGE_TILE) return null
             val tag = cropTag(crop)
+            if (key.exactWidth > 0) {
+                for (delta in intArrayOf(0, 1, -1, 2, -2)) {
+                    val w = key.exactWidth + delta
+                    if (w <= 0) continue
+                    val exactName = exactFullPageFileName(key.page, w, tag)
+                    if (knownFiles.contains(exactName)) return key.copy(exactWidth = w) to exactName
+                }
+                return null
+            }
             // Exact match first, then +1 / +2 / -1 (matching PdfEngine.isAcceptableFullPageLevel).
             val exact = fullPageFileName(key.page, key.level, tag)
             if (knownFiles.contains(exact)) return key to exact
@@ -63,6 +72,8 @@ class PdfRenderDiskCache(
 
         fun fileNameFor(key: RenderKey, crop: PageCrop): String? = when {
             key.level == 0 -> previewFileName(key.page)
+            key.x == PdfEngine.FULL_PAGE_TILE && key.y == PdfEngine.FULL_PAGE_TILE && key.exactWidth > 0 ->
+                exactFullPageFileName(key.page, key.exactWidth, cropTag(crop))
             key.x == PdfEngine.FULL_PAGE_TILE && key.y == PdfEngine.FULL_PAGE_TILE ->
                 fullPageFileName(key.page, key.level, cropTag(crop))
             else -> null
@@ -278,6 +289,9 @@ class PdfRenderDiskCache(
 
         internal fun fullPageFileName(page: Int, level: Int, cropTag: String): String =
             "full_${page}_${level}_$cropTag.png"
+
+        internal fun exactFullPageFileName(page: Int, exactWidth: Int, cropTag: String): String =
+            "exact_${page}_w${exactWidth}_$cropTag.png"
 
         internal fun cropTag(crop: PageCrop): String {
             if (!crop.isCropped) return "0"

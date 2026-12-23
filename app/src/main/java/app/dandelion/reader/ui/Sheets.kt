@@ -177,8 +177,9 @@ fun BookDetailSheet(
                     Text(item.book.title, style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(8.dp))
                     val primaryAuthor = item.book.authors.firstOrNull()?.takeIf { it.isNotBlank() }
+                    val localLabel = if (item.format == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local")
                     Text(
-                        item.book.author.ifBlank { if (item.book.isLocal) t("Local PDF", "PDF local") else "" },
+                        item.book.author.ifBlank { if (item.book.isLocal) localLabel else "" },
                         color = if (primaryAuthor != null) Ink.Accent else Ink.Muted,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = if (primaryAuthor != null) {
@@ -213,14 +214,14 @@ fun BookDetailSheet(
                     if (item.book.formats.isNotEmpty()) {
                         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             item.book.formats.take(4).forEach { fmt ->
-                                val isPdf = fmt.equals("PDF", ignoreCase = true)
+                                val supported = fmt.equals("PDF", ignoreCase = true) || fmt.equals("EPUB", ignoreCase = true)
                                 Surface(
-                                    color = if (isPdf) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
+                                    color = if (supported) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
                                     shape = RoundedCornerShape(6.dp),
                                 ) {
                                     Text(
                                         fmt,
-                                        color = if (isPdf) Ink.Accent else Ink.Muted,
+                                        color = if (supported) Ink.Accent else Ink.Muted,
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
@@ -242,30 +243,36 @@ fun BookDetailSheet(
             }
             Spacer(Modifier.height(24.dp))
             val local = item.download?.state == DownloadEntity.READY
-            if (item.book.pdfUrl != null || local) {
-                Button({ dismiss(); vm.open(item) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
-                    Text(if (item.progress?.started == true && !item.progress.finished) t("Resume reading", "Seguir leyendo") else t("Read PDF", "Leer PDF"))
-                    Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
-                }
+            val availableFormats = item.book.downloadFormats
+            val activeFormat = if (local) item.format else item.book.defaultFormat
+            if (item.book.readable || local) {
                 if (local) {
+                    Button({ dismiss(); vm.open(item, activeFormat) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
+                        Text(
+                            if (item.progress?.started == true && !item.progress.finished) t("Resume reading", "Seguir leyendo")
+                            else if (activeFormat == BookFormat.EPUB) t("Read EPUB", "Leer EPUB")
+                            else t("Read PDF", "Leer PDF"),
+                        )
+                        Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SecondarySheetButton(
-                            label = t("Share PDF", "Compartir PDF"),
+                            label = if (activeFormat == BookFormat.EPUB) t("Share EPUB", "Compartir EPUB") else t("Share PDF", "Compartir PDF"),
                             icon = Symbols.Share,
-                            description = t("Share PDF", "Compartir PDF"),
+                            description = t("Share book", "Compartir libro"),
                             modifier = Modifier.weight(1f),
                         ) {
                             dismiss()
                             onSharePdf(item)
                         }
                         SecondarySheetButton(
-                            label = t("Export PDF", "Exportar PDF"),
+                            label = if (activeFormat == BookFormat.EPUB) t("Export EPUB", "Exportar EPUB") else t("Export PDF", "Exportar PDF"),
                             icon = Symbols.Export,
-                            description = t("Export PDF to Downloads", "Exportar PDF a Descargas"),
+                            description = t("Export book to Downloads", "Exportar libro a Descargas"),
                             modifier = Modifier.weight(1f),
                         ) {
                             dismiss()
@@ -273,26 +280,60 @@ fun BookDetailSheet(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
+                } else if (item.download?.active == true) {
+                    ActionRow(t("Cancel download", "Cancelar descarga"), Symbols.Close) { vm.cancelDownload(item.book.id); dismiss() }
+                } else if (availableFormats.size > 1) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        availableFormats.forEach { fmt ->
+                            val sizeLabel = fmt.bytes(item.book).takeIf { it > 0 }?.let { " · ${formatBytes(it)}" }.orEmpty()
+                            Button(
+                                onClick = { dismiss(); vm.open(item, fmt) },
+                                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(Symbols.Download, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("${fmt.name}$sizeLabel", maxLines = 1)
+                            }
+                        }
+                    }
+                } else {
+                    val onlyFormat = availableFormats.firstOrNull() ?: activeFormat
+                    val sizeLabel = onlyFormat.bytes(item.book).takeIf { it > 0 }?.let { " · ${formatBytes(it)}" }.orEmpty()
+                    Button({ dismiss(); vm.open(item, onlyFormat) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
+                        Text(
+                            if (item.progress?.started == true && !item.progress.finished) t("Resume reading", "Seguir leyendo")
+                            else "${onlyFormat.name}$sizeLabel",
+                        )
+                        Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
+                    }
                 }
                 if (item.book.isLocal) {
                     ActionRow(t("Edit details", "Editar detalles"), Symbols.Edit, t("Title, author, series, and tags", "Título, autor, serie y etiquetas")) { editingLocal = true }
-                    ActionRow(t("Remove from library", "Quitar de la biblioteca"), Symbols.Delete, formatBytes(item.book.pdfBytes)) { confirmRemoveLocal = true }
+                    ActionRow(t("Remove from library", "Quitar de la biblioteca"), Symbols.Delete, formatBytes(maxOf(item.book.pdfBytes, item.book.epubBytes))) { confirmRemoveLocal = true }
                 } else if (local) {
+                    val alternateFormat = availableFormats.firstOrNull { it != activeFormat }
+                    if (alternateFormat != null) {
+                        ActionRow(
+                            t("Switch to ${alternateFormat.name}", "Cambiar a ${alternateFormat.name}"),
+                            Symbols.Download,
+                            alternateFormat.bytes(item.book).takeIf { it > 0 }?.let(::formatBytes),
+                        ) { dismiss(); vm.switchFormat(item, alternateFormat) }
+                    }
                     ActionRow(t("Remove download", "Eliminar descarga"), Symbols.Delete, t("Keeps your reading progress", "Conserva tu progreso de lectura")) { vm.removeDownload(item.book.id); dismiss() }
-                } else if (item.download?.active == true) {
-                    ActionRow(t("Cancel download", "Cancelar descarga"), Symbols.Close) { vm.cancelDownload(item.book.id); dismiss() }
-                } else {
-                    ActionRow(t("Download PDF", "Descargar PDF"), Symbols.Download, item.book.pdfBytes.takeIf { it > 0 }?.let(::formatBytes)) { dismiss(); vm.download(item) }
                 }
             } else {
-                val otherFormats = item.book.formats.filterNot { it.equals("PDF", ignoreCase = true) }
+                val otherFormats = item.book.formats.filterNot { it.equals("PDF", ignoreCase = true) || it.equals("EPUB", ignoreCase = true) }
                 val message = if (otherFormats.isNotEmpty()) {
                     t(
-                        "PDF unavailable · Available on server as ${otherFormats.joinToString(", ")}",
-                        "PDF no disponible · Disponible en el servidor como ${otherFormats.joinToString(", ")}",
+                        "PDF/EPUB unavailable · Available on server as ${otherFormats.joinToString(", ")}",
+                        "PDF/EPUB no disponible · Disponible en el servidor como ${otherFormats.joinToString(", ")}",
                     )
                 } else {
-                    t("PDF unavailable", "PDF no disponible")
+                    t("PDF/EPUB unavailable", "PDF/EPUB no disponible")
                 }
                 Text(message, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
             }
@@ -543,7 +584,7 @@ fun SettingsSheet(
                 ActionRow(t("Add server", "Añadir servidor"), Symbols.Add) { dismiss(); vm.addServer(true) }
             }
 
-            ActionRow(t("Open local PDF", "Abrir PDF local"), Symbols.File, t("Import one or more PDFs from this device", "Importa uno o varios PDF desde este dispositivo")) { onOpenLocalPdf() }
+            ActionRow(t("Open local book", "Abrir libro local"), Symbols.File, t("Import PDF or EPUB files from this device", "Importa archivos PDF o EPUB desde este dispositivo")) { onOpenLocalPdf() }
             if (stats.removableDownloadsCount > 0 && connection != null) {
                 val noun = if (stats.removableDownloadsCount == 1) t("book", "libro") else t("books", "libros")
                 ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
@@ -1372,7 +1413,7 @@ fun FilterSheet(
                 FilterChip(
                     selected = currentQuery.hideNonPdf,
                     onClick = { vm.setBookHideNonPdf(!currentQuery.hideNonPdf) },
-                    label = { Text(t("PDF only", "Solo PDF")) },
+                    label = { Text(t("PDF & EPUB only", "Solo PDF y EPUB")) },
                 )
             }
 

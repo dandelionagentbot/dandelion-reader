@@ -13,6 +13,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
+import app.dandelion.reader.epub.EpubBook
 import app.dandelion.reader.i18n.tr
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -21,11 +22,13 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 data class ReaderDocument(val book: BookEntity, val engine: PdfEngine)
+data class EpubReaderDocument(val book: BookEntity, val epub: EpubBook)
 
 class ReaderViewModel(application: Application, saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as DandelionApplication
     private val id: String = saved.get<String>("bookId").orEmpty()
     val document = MutableStateFlow<ReaderDocument?>(null)
+    val epubDocument = MutableStateFlow<EpubReaderDocument?>(null)
     val progress = MutableStateFlow(ReadingProgress(id, started = false))
     val mode = MutableStateFlow(ReadingMode.CONTINUOUS)
     val error = MutableStateFlow<String?>(null)
@@ -103,7 +106,39 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 withContext(Dispatchers.IO) { app.repository.dao.book(id)?.title }?.let { bookTitle.value = it }
             }
             var opened: PdfEngine? = null
+            var openedEpub: EpubBook? = null
             try {
+                val localFile = withContext(Dispatchers.IO) { app.repository.localPdf(id) }
+                if (localFile != null && BookFormat.fromPath(localFile.path) == BookFormat.EPUB) {
+                    val book = withContext(Dispatchers.IO) { app.repository.dao.book(id) }
+                        ?: throw IllegalArgumentException("This book is no longer in your library.")
+                    val old = withContext(Dispatchers.IO) { app.repository.dao.progress(id) }
+                    val prefs = app.preferences.values.first()
+                    val epub = withContext(Dispatchers.IO) { EpubBook.open(localFile) }
+                    openedEpub = epub
+                    ensureActive()
+                    bookTitle.value = book.title
+                    clock = maxOf(clock, old?.lastRead ?: 0)
+                    val preferred = old?.mode ?: prefs.mode
+                    val clampedSection = (old?.page ?: 0).coerceIn(0, (epub.sectionCount - 1).coerceAtLeast(0))
+                    mode.value = preferred
+                    progress.value = (old ?: ReadingProgress(id, mode = preferred)).copy(
+                        page = clampedSection,
+                        pageCount = epub.sectionCount,
+                        offset = (old?.offset ?: 0f).coerceIn(0f, 1f),
+                        started = true,
+                        lastRead = nextTime(),
+                    )
+                    toc.value = epub.toc.map { TocEntry(it.label, it.section, it.depth) }
+                    passwordRequired.value = false
+                    passwordError.value = null
+                    error.value = null
+                    epubDocument.value = EpubReaderDocument(book, epub)
+                    openedEpub = null
+                    startSessionIfNeeded(clampedSection)
+                    persist()
+                    return@launch
+                }
                 val prepared = app.pdfPrewarmer.takeOrOpen(id, password = password)
                 val book = prepared.book
                 val file = prepared.file
@@ -193,6 +228,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
             } finally {
                 unlocking.value = false
                 opened?.close()
+                openedEpub?.close()
             }
         }
     }
@@ -210,8 +246,13 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     }
 
     fun onForeground() {
-        val doc = document.value ?: return
-        startSessionIfNeeded(progress.value.page.coerceIn(doc.engine.pages.indices))
+        val pdfDoc = document.value
+        val epubDoc = epubDocument.value
+        if (pdfDoc != null) {
+            startSessionIfNeeded(progress.value.page.coerceIn(pdfDoc.engine.pages.indices))
+        } else if (epubDoc != null) {
+            startSessionIfNeeded(progress.value.page.coerceIn(0, (epubDoc.epub.sectionCount - 1).coerceAtLeast(0)))
+        }
     }
 
     fun onBackground() {
@@ -223,7 +264,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     }
 
     private fun flushSession() {
-        val doc = document.value ?: return
+        val activeBook = document.value?.book ?: epubDocument.value?.book ?: return
         val liveElapsed = if (activeStartElapsed > 0L) (SystemClock.elapsedRealtime() - activeStartElapsed).coerceAtLeast(0L) else 0L
         val totalMs = accumulatedActiveMs + liveElapsed
         val pagesCount = visitedPages.size
@@ -239,8 +280,8 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 }
                 val entry = ReadingSessionEntity(
                     id = sessionRowId,
-                    bookId = doc.book.id,
-                    bookTitle = doc.book.title,
+                    bookId = activeBook.id,
+                    bookTitle = activeBook.title,
                     startedAt = startedAt,
                     endedAt = now,
                     durationMs = totalMs,
@@ -371,6 +412,26 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     fun setDoublePageRtl(enabled: Boolean) {
         viewModelScope.launch { app.preferences.pdfDoublePageRtl(enabled) }
+    }
+
+    fun setEpubFontFamily(family: String) {
+        viewModelScope.launch { app.preferences.epubFontFamily(family) }
+    }
+
+    fun setEpubFontSize(sizeSp: Float) {
+        viewModelScope.launch { app.preferences.epubFontSizeSp(sizeSp) }
+    }
+
+    fun setEpubLineHeight(multiplier: Float) {
+        viewModelScope.launch { app.preferences.epubLineHeight(multiplier) }
+    }
+
+    fun setEpubMargins(level: Int) {
+        viewModelScope.launch { app.preferences.epubMargins(level) }
+    }
+
+    fun setEpubJustify(justify: Boolean) {
+        viewModelScope.launch { app.preferences.epubJustify(justify) }
     }
 
     fun toggleBookmark(visiblePages: List<Int> = listOf(progress.value.page)) {
@@ -516,6 +577,9 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         persist()
         document.value?.engine?.let { engine ->
             app.pdfPrewarmer.retainWarm(id, engine)
+        }
+        epubDocument.value?.epub?.let { epub ->
+            runCatching { epub.close() }
         }
     }
 }

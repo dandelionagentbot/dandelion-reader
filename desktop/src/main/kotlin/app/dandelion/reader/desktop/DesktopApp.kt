@@ -62,8 +62,13 @@ class DesktopAppContainer(
 
 sealed interface ActiveReaderSession {
     data class Pdf(val book: BookEntity, val file: File, val progress: ReadingProgress?) : ActiveReaderSession
+    data class Epub(val book: BookEntity, val file: File, val progress: ReadingProgress?) : ActiveReaderSession
     data class Manga(val series: MangaSeriesEntity, val chapter: MangaChapterEntity, val chapters: List<MangaChapterEntity>) : ActiveReaderSession
 }
+
+private fun bookReaderSession(book: BookEntity, file: File, progress: ReadingProgress?): ActiveReaderSession =
+    if (BookFormat.fromPath(file.path) == BookFormat.EPUB) ActiveReaderSession.Epub(book, file, progress)
+    else ActiveReaderSession.Pdf(book, file, progress)
 
 @Composable
 fun DandelionDesktopApp(
@@ -383,12 +388,12 @@ fun DandelionDesktopApp(
         }
     }
 
-    // Handle CLI PDF files passed on launch ("Open with Dandelion Reader")
+    // Handle CLI PDF/EPUB files passed on launch ("Open with Dandelion Reader")
     LaunchedEffect(initialPdfFiles) {
         for (file in initialPdfFiles) {
             container.libraryRepo.importLocalPdf(file).onSuccess { imported ->
                 val path = imported.download?.path ?: file.absolutePath
-                activeReader = ActiveReaderSession.Pdf(imported.book, File(path), imported.progress)
+                activeReader = bookReaderSession(imported.book, File(path), imported.progress)
             }
         }
     }
@@ -431,6 +436,18 @@ fun DandelionDesktopApp(
                 is ActiveReaderSession.Pdf -> DesktopPdfReader(
                     book = reader.book,
                     pdfFile = reader.file,
+                    initialProgress = reader.progress,
+                    preferences = prefs,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = container.libraryRepo::saveProgress,
+                    onRecordSession = container.libraryRepo::recordSession,
+                    onToggleFullscreen = onToggleFullscreen,
+                    onClose = { activeReader = null },
+                )
+                is ActiveReaderSession.Epub -> DesktopEpubReader(
+                    book = reader.book,
+                    epubFile = reader.file,
                     initialProgress = reader.progress,
                     preferences = prefs,
                     db = container.db,
@@ -586,12 +603,18 @@ fun DandelionDesktopApp(
                         onOpenBook = { item ->
                             val path = item.download?.path
                             if (path != null && File(path).isFile) {
-                                activeReader = ActiveReaderSession.Pdf(item.book, File(path), item.progress)
-                            } else if (item.book.hasPdf) {
-                                container.libraryRepo.enqueueDownload(item.book)
+                                activeReader = bookReaderSession(item.book, File(path), item.progress)
+                            } else if (item.book.readable) {
+                                container.libraryRepo.enqueueDownload(item.book, item.book.defaultFormat)
                             }
                         },
-                        onDownloadBook = container.libraryRepo::enqueueDownload,
+                        onDownloadBook = { book, format -> container.libraryRepo.enqueueDownload(book, format) },
+                        onSwitchFormat = { book, format ->
+                            scope.launch {
+                                container.libraryRepo.removeDownload(book)
+                                container.libraryRepo.enqueueDownload(book, format)
+                            }
+                        },
                         onCancelDownload = container.libraryRepo::cancelDownload,
                         onRemoveDownload = { b -> scope.launch { container.libraryRepo.removeDownload(b) } },
                         onMarkUnread = container.libraryRepo::markUnread,

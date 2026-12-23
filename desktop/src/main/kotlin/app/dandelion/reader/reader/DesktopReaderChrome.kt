@@ -55,6 +55,7 @@ fun BoxScope.DesktopReaderProgressBar(
     onScrubToPage: (Int) -> Unit,
     onPageCounterClick: (() -> Unit)? = null,
     secondaryAction: (@Composable RowScope.() -> Unit)? = null,
+    counterTextOverride: String? = null,
 ) {
     if (position == ReaderProgressBarPosition.HIDDEN || pageCount <= 0) return
 
@@ -96,7 +97,7 @@ fun BoxScope.DesktopReaderProgressBar(
                         )
                         secondaryAction?.invoke(this)
                         Text(
-                            text = "${currentPage + 1} / $pageCount · $percent%",
+                            text = counterTextOverride ?: "${currentPage + 1} / $pageCount · $percent%",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
                             color = Ink.Text,

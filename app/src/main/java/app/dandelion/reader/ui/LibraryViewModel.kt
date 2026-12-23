@@ -112,7 +112,7 @@ internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: Library
         val matchesTag = tag.isBlank() || item.book.tags.any { it.equals(tag, ignoreCase = true) }
         val matchesSeries = series.isBlank() || item.book.series.equals(series, ignoreCase = true)
         val matchesDownloaded = !filter.downloadedOnly || item.download?.state == DownloadEntity.READY
-        val matchesPdf = !filter.hideNonPdf || item.book.hasPdf || item.download?.state == DownloadEntity.READY
+        val matchesPdf = !filter.hideNonPdf || item.book.readable || item.download?.state == DownloadEntity.READY
         val matchesStatus = when (status) {
             BookStatusFilter.ALL -> true
             BookStatusFilter.FINISHED -> item.progress?.finished == true
@@ -430,27 +430,43 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             }
         }
     }
-    fun open(item: LibraryBook) {
-        if (item.book.pdfUrl == null && item.download?.state != DownloadEntity.READY) return
-        if (item.download?.state == DownloadEntity.READY) {
+    fun open(item: LibraryBook, format: BookFormat = item.book.defaultFormat) {
+        if (!item.book.readable && item.download?.state != DownloadEntity.READY) return
+        if (item.download?.state == DownloadEntity.READY && item.format == BookFormat.PDF) {
             // Start opening & rendering page 1 immediately while Activity transition begins.
             app.pdfPrewarmer.prewarm(item.book.id)
         }
         viewModelScope.launch {
-            if (repository.localPdf(item.book.id) != null) {
-                app.pdfPrewarmer.prewarm(item.book.id)
+            val localFile = repository.localPdf(item.book.id)
+            if (localFile != null) {
+                if (BookFormat.fromPath(localFile.path) == BookFormat.PDF) {
+                    app.pdfPrewarmer.prewarm(item.book.id)
+                }
                 openReader.value = item.book.id
             } else {
                 saved["pendingOpen"] = item.book.id
-                download(item)
+                download(item, format)
             }
         }
     }
-    fun download(item: LibraryBook) {
+    fun download(item: LibraryBook, format: BookFormat = item.book.defaultFormat) {
         saved["downloadFocus"] = item.book.id
         viewModelScope.launch {
-            try { repository.enqueue(item.book) }
+            try { repository.enqueue(item.book, format) }
             catch (e: Exception) { if (e is CancellationException) throw e; message.value = LibraryRepository.userMessage(e) }
+        }
+    }
+    fun switchFormat(item: LibraryBook, format: BookFormat) {
+        if (format.url(item.book) == null) return
+        saved["downloadFocus"] = item.book.id
+        viewModelScope.launch {
+            try {
+                repository.removeDownload(item.book.id)
+                repository.enqueue(item.book, format)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
         }
     }
     fun dismissDownload() { saved["downloadFocus"] = null; saved["pendingOpen"] = null }
@@ -520,14 +536,16 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                     editConnection(false)
                     addServer(false)
                     if (openWhenSingle && imported == 1 && lastBook != null) {
-                        app.pdfPrewarmer.prewarm(lastBook.id)
+                        if (BookFormat.fromPath(repository.localPdf(lastBook.id)?.path) == BookFormat.PDF) {
+                            app.pdfPrewarmer.prewarm(lastBook.id)
+                        }
                         openReader.value = lastBook.id
                     } else {
                         message.value = if (lastError == null) {
-                            if (imported == 1) tr("Imported 1 PDF", "1 PDF importado")
-                            else tr("Imported $imported PDFs", "$imported PDF importados")
+                            if (imported == 1) tr("Imported 1 book", "1 libro importado")
+                            else tr("Imported $imported books", "$imported libros importados")
                         } else {
-                            tr("Imported $imported PDFs (some failed: $lastError)", "$imported PDF importados (algunos fallaron: $lastError)")
+                            tr("Imported $imported books (some failed: $lastError)", "$imported libros importados (algunos fallaron: $lastError)")
                         }
                     }
                 } else if (lastError != null) {

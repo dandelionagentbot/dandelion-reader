@@ -36,6 +36,11 @@ data class AppPreferences(
     val pdfDimming: Float = 0f,
     val pdfDoublePageLandscape: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
+    val epubFontFamily: String = "SERIF",
+    val epubFontSizeSp: Float = 18f,
+    val epubLineHeight: Float = 1.55f,
+    val epubMargins: Int = 1,
+    val epubJustify: Boolean = true,
     val syncKey: String = "",
     val lastSync: Long = 0,
     val syncValidators: Map<String, SyncValidator> = emptyMap(),
@@ -87,6 +92,11 @@ class Preferences(context: Context) {
             pdfDimming = (it[PDF_DIMMING] ?: 0f).coerceIn(0f, 0.75f),
             pdfDoublePageLandscape = it[PDF_DOUBLE_PAGE_LANDSCAPE] ?: false,
             pdfDoublePageRtl = it[PDF_DOUBLE_PAGE_RTL] ?: false,
+            epubFontFamily = it[EPUB_FONT_FAMILY].orEmpty().ifBlank { "SERIF" },
+            epubFontSizeSp = (it[EPUB_FONT_SIZE] ?: 18f).coerceIn(13f, 32f),
+            epubLineHeight = (it[EPUB_LINE_HEIGHT] ?: 1.55f).coerceIn(1.2f, 2.1f),
+            epubMargins = (it[EPUB_MARGINS] ?: 1).coerceIn(0, 2),
+            epubJustify = it[EPUB_JUSTIFY] ?: true,
             syncKey = it[SYNC_KEY].orEmpty(),
             lastSync = it[SYNC_TIME] ?: 0,
             syncValidators = decodeValidators(it[SYNC_VALIDATORS].orEmpty()),
@@ -142,6 +152,11 @@ class Preferences(context: Context) {
     suspend fun pdfDimming(value: Float) { store.edit { it[PDF_DIMMING] = value.coerceIn(0f, 0.75f) } }
     suspend fun pdfDoublePageLandscape(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_LANDSCAPE] = value } }
     suspend fun pdfDoublePageRtl(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_RTL] = value } }
+    suspend fun epubFontFamily(value: String) { store.edit { it[EPUB_FONT_FAMILY] = value } }
+    suspend fun epubFontSizeSp(value: Float) { store.edit { it[EPUB_FONT_SIZE] = value.coerceIn(13f, 32f) } }
+    suspend fun epubLineHeight(value: Float) { store.edit { it[EPUB_LINE_HEIGHT] = value.coerceIn(1.2f, 2.1f) } }
+    suspend fun epubMargins(value: Int) { store.edit { it[EPUB_MARGINS] = value.coerceIn(0, 2) } }
+    suspend fun epubJustify(value: Boolean) { store.edit { it[EPUB_JUSTIFY] = value } }
     suspend fun appMode(value: AppMode) { store.edit { it[APP_MODE] = value.name } }
     suspend fun mangaIncognito(value: Boolean) { store.edit { it[MANGA_INCOGNITO] = value } }
     suspend fun mangaNotifyNewChapters(value: Boolean) { store.edit { it[MANGA_NOTIFY_NEW_CHAPTERS] = value } }
@@ -225,6 +240,11 @@ class Preferences(context: Context) {
         private val PDF_DIMMING = floatPreferencesKey("pdf_dimming")
         private val PDF_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("pdf_double_page_landscape")
         private val PDF_DOUBLE_PAGE_RTL = booleanPreferencesKey("pdf_double_page_rtl")
+        private val EPUB_FONT_FAMILY = stringPreferencesKey("epub_font_family")
+        private val EPUB_FONT_SIZE = floatPreferencesKey("epub_font_size")
+        private val EPUB_LINE_HEIGHT = floatPreferencesKey("epub_line_height")
+        private val EPUB_MARGINS = intPreferencesKey("epub_margins")
+        private val EPUB_JUSTIFY = booleanPreferencesKey("epub_justify")
         private val SYNC_KEY = stringPreferencesKey("sync_key")
         private val SYNC_TIME = longPreferencesKey("sync_time")
         private val SYNC_VALIDATORS = stringPreferencesKey("sync_validators")

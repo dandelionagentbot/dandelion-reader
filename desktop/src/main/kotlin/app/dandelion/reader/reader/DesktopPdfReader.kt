@@ -150,11 +150,12 @@ fun DesktopPdfReader(
         }.onFailure { loadError = it.message ?: tr("Unable to open PDF.", "No se puede abrir el PDF.") }
     }
 
-    LaunchedEffect(engine, currentPage, cropMargins, paired, lastPageWidthPx) {
+    val useLcdText = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
+    LaunchedEffect(engine, currentPage, cropMargins, paired, lastPageWidthPx, useLcdText) {
         val eng = engine ?: return@LaunchedEffect
         // Brief yield so the currently visible page(s) claim renderLock first, then
         // pre-render adjacent pages at exact display pixel width so page turns are instant and crisp.
-        delay(60L)
+        delay(40L)
         val prefetchWidth = if (lastPageWidthPx > 0) lastPageWidthPx else 720
         val neighbors = if (paired) {
             listOf(currentPage + 2, currentPage + 3, currentPage - 1, currentPage - 2)
@@ -162,8 +163,10 @@ fun DesktopPdfReader(
             listOf(currentPage + 1, currentPage - 1, currentPage + 2)
         }.distinct().filter { it in 0 until eng.pageCount }
         for (p in neighbors) {
-            if (!eng.hasExactCachedBitmapForWidth(p, prefetchWidth, cropMargins)) {
-                runCatching { eng.renderPageForDisplay(p, targetWidthPx = prefetchWidth, cropEnabled = cropMargins) }
+            if (!eng.hasExactCachedBitmapForWidth(p, prefetchWidth, cropMargins, lcdText = useLcdText)) {
+                runCatching {
+                    eng.renderPageForDisplay(p, targetWidthPx = prefetchWidth, cropEnabled = cropMargins, lcdText = useLcdText)
+                }
             }
         }
     }
@@ -1214,8 +1217,11 @@ private fun PdfPageSurface(
     val edgeClick by rememberUpdatedState(onEdgeClick)
     val latestHasSelection by rememberUpdatedState(hasSelection)
     val latestClearSelection by rememberUpdatedState(onClearSelection)
+    val useLcdText = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
     var bitmap by remember(engine, pageIndex, cropMargins) {
-        mutableStateOf(if (targetWidthPx > 0) engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins) else null)
+        mutableStateOf(
+            if (targetWidthPx > 0) engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText) else null,
+        )
     }
     var isPreviewBitmap by remember(engine, pageIndex, cropMargins) { mutableStateOf(false) }
     var renderError by remember(engine, pageIndex, targetWidthPx, cropMargins) { mutableStateOf<String?>(null) }
@@ -1224,19 +1230,19 @@ private fun PdfPageSurface(
     var words by remember(engine, pageIndex) { mutableStateOf<List<PdfWord>>(emptyList()) }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(engine, pageIndex, targetWidthPx, cropMargins, retryTick) {
+    LaunchedEffect(engine, pageIndex, targetWidthPx, cropMargins, useLcdText, retryTick) {
         if (targetWidthPx <= 0) return@LaunchedEffect
         renderError = null
-        val exactCached = engine.hasExactCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins)
+        val exactCached = engine.hasExactCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText)
         if (exactCached) {
-            bitmap = engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins)
+            bitmap = engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText)
             isPreviewBitmap = false
         } else {
             // Only debounce when scaling an already-sharp bitmap (e.g. live Ctrl+Scroll zooming).
-            // Never delay upgrading a fast low-res preview to pixel-exact supersampled text.
+            // With native PDFium (~10 ms/page), skip low-res preview flash when PDFium is active.
             if (bitmap != null && !isPreviewBitmap) {
-                delay(90L)
-            } else if (bitmap == null) {
+                delay(if (engine.usingNativePdfium) 45L else 90L)
+            } else if (bitmap == null && !engine.usingNativePdfium) {
                 val previewDpi = engine.previewDpi(pageIndex, cropMargins)
                 runCatching {
                     engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
@@ -1246,7 +1252,12 @@ private fun PdfPageSurface(
                 }
             }
             runCatching {
-                engine.renderPageForDisplay(pageIndex, targetWidthPx = targetWidthPx, cropEnabled = cropMargins)
+                engine.renderPageForDisplay(
+                    pageIndex,
+                    targetWidthPx = targetWidthPx,
+                    cropEnabled = cropMargins,
+                    lcdText = useLcdText,
+                )
             }.onSuccess { rendered ->
                 bitmap = rendered
                 isPreviewBitmap = false

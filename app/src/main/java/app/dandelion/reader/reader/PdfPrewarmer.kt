@@ -256,7 +256,10 @@ class PdfPrewarmer(private val app: DandelionApplication) {
         val cropCacheDeferred = async(Dispatchers.IO) { dao.cropCache(bookId) }
 
         val book = bookDeferred.await() ?: throw IllegalArgumentException("This book is no longer in your library.")
-        val file = fileDeferred.await() ?: throw IllegalArgumentException("Download this PDF again to read it.")
+        val file = fileDeferred.await() ?: throw IllegalArgumentException("Download this book again to read it.")
+        if (file.extension.equals("epub", ignoreCase = true)) {
+            throw IllegalStateException("EPUB books do not use PdfPrewarmer.")
+        }
         val old = progressDeferred.await()
         val prefs = prefsDeferred.await()
         val preferred = old?.mode ?: prefs.mode

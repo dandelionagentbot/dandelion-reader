@@ -114,6 +114,8 @@ class PdfReaderView(context: Context) : View(context) {
     private var lastObservedPage = -1
     private val fastFlingVelocityThresholdPxS = 2200f * resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val exactPaint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
+    private val snappedDestination = RectF()
     private val pagePaint = Paint().apply { color = Color.WHITE }
     private val errorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics); textAlign = Paint.Align.CENTER }
     private var highlightAccentColor: Int = Color.rgb(200, 217, 193)
@@ -244,7 +246,9 @@ class PdfReaderView(context: Context) : View(context) {
     fun setPageTheme(theme: PageTheme) {
         if (pageTheme == theme) return
         pageTheme = theme
-        paint.colorFilter = PageThemeFilter.colorFilter(theme)
+        val filter = PageThemeFilter.colorFilter(theme)
+        paint.colorFilter = filter
+        exactPaint.colorFilter = filter
         pagePaint.color = PageThemeFilter.pageFillColor(theme)
         setBackgroundColor(PageThemeFilter.backdropColor(theme))
         val dark = theme == PageTheme.DARK || theme == PageTheme.NIGHT
@@ -635,15 +639,13 @@ class PdfReaderView(context: Context) : View(context) {
         val source = document.pages[page]
         val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
         val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
-        val fittedScale = rect.width / croppedW
-        val level = PdfEngine.levelForScale(fittedScale * quality)
-        val renderScale = PdfEngine.scaleForLevel(level)
-        val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
-        val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
-        if (document.canUseFullPage(fullW, fullH)) {
+        val exactW = rect.width.roundToInt().coerceIn(64, PdfEngine.MAX_SINGLE_PASS_WIDTH)
+        val exactH = (croppedH * (exactW / croppedW)).roundToInt().coerceAtLeast(1)
+        val level = PdfEngine.levelForScale(exactW / croppedW)
+        if (document.canUseFullPage(exactW, exactH)) {
             val cached = document.bestFullPageEntry(page)
-            if (cached != null && PdfEngine.isAcceptableFullPageLevel(cached.first.level, level)) return
-            enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE))
+            if (cached != null && cached.first.exactWidth > 0 && abs(cached.first.exactWidth - exactW) <= 2) return
+            enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, exactWidth = exactW))
         } else {
             enqueueRender(RenderKey(page))
         }
@@ -823,23 +825,37 @@ class PdfReaderView(context: Context) : View(context) {
             val croppedSourceW = (source.width * crop.widthFraction).coerceAtLeast(1f)
             val croppedSourceH = (source.height * crop.heightFraction).coerceAtLeast(1f)
             val actualScale = w / croppedSourceW
-            val level = PdfEngine.levelForScale(actualScale * quality)
+            val exactW = w.roundToInt().coerceIn(64, PdfEngine.MAX_SINGLE_PASS_WIDTH)
+            val exactH = (croppedSourceH * (exactW / croppedSourceW)).roundToInt().coerceAtLeast(1)
+            val level = PdfEngine.levelForScale(actualScale * if (zoom <= 1.15f) 1f else quality)
             val renderScale = PdfEngine.scaleForLevel(level)
             val fullW = ceil(croppedSourceW * renderScale).toInt().coerceAtLeast(1)
             val fullH = ceil(croppedSourceH * renderScale).toInt().coerceAtLeast(1)
-            // Keep full-page single-pass renders for unzoomed/lightly zoomed reading; zoomed views
-            // draw tiles into the dedicated tile cache so the crisp 1x full-page stays pinned in fullPages.
-            val useFullPage = zoom <= 1.15f && document.canUseFullPage(fullW, fullH)
-            val fullPageKey = if (useFullPage) RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE) else null
+            // Keep exact 1:1 physical-pixel full-page renders for unzoomed/lightly zoomed reading so
+            // PDFium's FreeType-hinted glyphs map directly onto device pixels with zero bilinear blur.
+            val useFullPage = zoom <= 1.15f && document.canUseFullPage(exactW, exactH)
+            val fullPageKey = if (useFullPage) RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, exactWidth = exactW) else null
             val exactFullPage = fullPageKey?.let { document.bitmap(it) }
 
+            fun drawFullPageCrisp(bmp: Bitmap) {
+                val pixelExact = abs(bmp.width - w) <= 1.5f && abs(bmp.height - h) <= 1.5f
+                if (pixelExact) {
+                    val sl = left.roundToInt().toFloat()
+                    val st = top.roundToInt().toFloat()
+                    snappedDestination.set(sl, st, sl + bmp.width, st + bmp.height)
+                    canvas.drawBitmap(bmp, null, snappedDestination, exactPaint)
+                } else {
+                    canvas.drawBitmap(bmp, null, destination, paint)
+                }
+            }
+
             if (exactFullPage != null) {
-                canvas.drawBitmap(exactFullPage, null, destination, paint)
+                drawFullPageCrisp(exactFullPage)
             } else {
                 // Draw best cached sharp full-page bitmap (or preview) so zooming and page turns stay crisp.
                 val cachedEntry = document.bestFullPageEntry(page)
                 if (cachedEntry != null) {
-                    canvas.drawBitmap(cachedEntry.second, null, destination, paint)
+                    drawFullPageCrisp(cachedEntry.second)
                 } else {
                     document.bitmap(RenderKey(page))?.let { preview ->
                         previewSrc.set(
@@ -854,7 +870,8 @@ class PdfReaderView(context: Context) : View(context) {
                 if (fullPageKey != null) {
                     val waitingForCrop = cropMargins && !document.hasCrop(page)
                     val alreadyAcceptable = cachedEntry != null &&
-                        PdfEngine.isAcceptableFullPageLevel(cachedEntry.first.level, level)
+                        cachedEntry.first.exactWidth > 0 &&
+                        abs(cachedEntry.first.exactWidth - exactW) <= 2
                     if (!fastMotion && !suppressTransientZoomRenders && !alreadyAcceptable && !waitingForCrop) {
                         enqueueRender(fullPageKey)
                     }

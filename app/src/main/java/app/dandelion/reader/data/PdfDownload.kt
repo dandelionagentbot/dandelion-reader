@@ -3,6 +3,8 @@ package app.dandelion.reader.data
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.core.graphics.createBitmap
+import app.dandelion.reader.epub.EpubBook
+import app.dandelion.reader.epub.InvalidEpub
 import app.dandelion.reader.network.AuthenticationException
 import app.dandelion.reader.network.CatalogException
 import app.dandelion.reader.network.RangeNotSatisfiableException
@@ -85,7 +87,8 @@ class PdfDownload(
     private data class PartialMeta(val owner: String, val url: String, val validator: String?)
 
     suspend fun fetch(http: TrustedHttp, book: BookEntity, destination: File, progress: suspend (Long, Long) -> Unit): Int = withContext(Dispatchers.IO) {
-        val rawUrl = book.pdfUrl ?: throw CatalogException("PDF unavailable for this book.")
+        val format = BookFormat.fromPath(destination.path)
+        val rawUrl = format.url(book) ?: throw CatalogException("$format unavailable for this book.")
         val acquisition = http.connection.rewriteUrlForRoute(rawUrl)
         destination.parentFile?.mkdirs()
         val partial = if (resumable) resumablePartialFile(destination) else File(destination.path + ".$attemptId.part")
@@ -93,7 +96,7 @@ class PdfDownload(
         if (!resumable) partial.delete()
         var keepPartial = false
         try {
-            val count = downloadWithResume(http, book, acquisition, destination, partial, metaFile, progress)
+            val count = downloadWithResume(http, format, format.bytes(book), acquisition, destination, partial, metaFile, progress)
             metaFile?.delete()
             count
         } catch (e: CancellationException) {
@@ -113,7 +116,8 @@ class PdfDownload(
 
     private suspend fun downloadWithResume(
         http: TrustedHttp,
-        book: BookEntity,
+        format: BookFormat,
+        sizeHint: Long,
         acquisition: String,
         destination: File,
         partial: File,
@@ -145,19 +149,18 @@ class PdfDownload(
         } else emptyMap()
 
         val response = try {
-            http.get(acquisition, "application/pdf", headers)
+            http.get(acquisition, format.mime, headers)
         } catch (_: RangeNotSatisfiableException) {
             partial.delete(); metaFile?.delete()
             existingBytes = 0L
-            http.get(acquisition, "application/pdf")
+            http.get(acquisition, format.mime)
         }
 
         var needsRestart = false
         val countOrRestart = response.consume {
             val body = response.body ?: throw IOException("The server returned an empty download.")
             val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
-            if (type.isNotBlank() && type !in setOf("application/pdf", "application/x-pdf", "application/octet-stream", "binary/octet-stream"))
-                throw InvalidPdfException("The server did not return a PDF.")
+            checkType(format, type)
 
             val isPartial = response.code == 206 && existingBytes > 0
             val range = if (isPartial) ContentRangeParser.parse(response.header("Content-Range")) else null
@@ -175,7 +178,7 @@ class PdfDownload(
                 append && range?.total != null -> range.total
                 append && contentLength >= 0 -> startOffset + contentLength
                 !append && contentLength >= 0 -> contentLength
-                else -> book.pdfBytes
+                else -> sizeHint
             }
             val remainingBytes = if (expectedTotal > startOffset) expectedTotal - startOffset else maxOf(contentLength, 0L)
             val available = destination.parentFile?.let(freeSpace) ?: Long.MAX_VALUE
@@ -218,14 +221,14 @@ class PdfDownload(
             if (expectedAfterBody >= 0 && copied != expectedAfterBody)
                 throw IOException("The download was interrupted. Try again.")
             currentCoroutineContext().ensureActive()
-            val count = validator.validate(partial)
+            val count = validate(format, partial)
             currentCoroutineContext().ensureActive()
             progress(copied, copied)
             commit(partial, destination)
             count
         }
         return if (needsRestart) {
-            restartFromZero(http, book, acquisition, destination, partial, metaFile, progress)
+            restartFromZero(http, format, sizeHint, acquisition, destination, partial, metaFile, progress)
         } else {
             countOrRestart
         }
@@ -233,19 +236,19 @@ class PdfDownload(
 
     private suspend fun restartFromZero(
         http: TrustedHttp,
-        book: BookEntity,
+        format: BookFormat,
+        sizeHint: Long,
         acquisition: String,
         destination: File,
         partial: File,
         metaFile: File?,
         progress: suspend (Long, Long) -> Unit,
-    ): Int = http.get(acquisition, "application/pdf").consume { response ->
+    ): Int = http.get(acquisition, format.mime).consume { response ->
         val body = response.body ?: throw IOException("The server returned an empty download.")
         val type = body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
-        if (type.isNotBlank() && type !in setOf("application/pdf", "application/x-pdf", "application/octet-stream", "binary/octet-stream"))
-            throw InvalidPdfException("The server did not return a PDF.")
+        checkType(format, type)
         val length = body.contentLength()
-        val expected = if (length >= 0) length else book.pdfBytes
+        val expected = if (length >= 0) length else sizeHint
         val available = destination.parentFile?.let(freeSpace) ?: Long.MAX_VALUE
         if (available < maxOf(expected, 0) + 8L * 1024 * 1024) throw InsufficientStorageException()
         val responseValidator = response.header("ETag")?.takeIf { !it.startsWith("W/", ignoreCase = true) }
@@ -270,15 +273,26 @@ class PdfDownload(
         }
         if (length >= 0 && copied != length) throw IOException("The download was interrupted. Try again.")
         currentCoroutineContext().ensureActive()
-        val count = validator.validate(partial)
+        val count = validate(format, partial)
         currentCoroutineContext().ensureActive()
         progress(copied, copied)
         commit(partial, destination)
         count
     }
 
+    private fun validate(format: BookFormat, file: File) =
+        if (format == BookFormat.EPUB) EpubBook.validate(file) else validator.validate(file)
+
+    private fun checkType(format: BookFormat, type: String) {
+        if (type.isBlank() || type in setOf(format.mime, "application/octet-stream", "binary/octet-stream")) return
+        if (format == BookFormat.EPUB) {
+            if (type != "application/zip") throw InvalidEpub()
+        } else if (type != "application/x-pdf") throw InvalidPdfException("The server did not return a PDF.")
+    }
+
     private fun isResumableError(error: Exception): Boolean =
         error is IOException &&
+            error !is InvalidEpub &&
             error !is AuthenticationException &&
             error !is CatalogException &&
             error !is InsufficientStorageException &&

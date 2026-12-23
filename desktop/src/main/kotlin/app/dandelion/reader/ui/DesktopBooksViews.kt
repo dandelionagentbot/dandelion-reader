@@ -63,7 +63,7 @@ fun filterAndSortBooks(
             DesktopDestination.BOOKS_DOWNLOADED -> item.download?.state == DownloadEntity.READY
             else -> true
         }
-        val matchesHideNonPdf = !prefs.bookHideNonPdf || b.hasPdf
+        val matchesHideNonPdf = !prefs.bookHideNonPdf || b.readable || item.download?.state == DownloadEntity.READY
         val matchesDownloaded = !filter.downloadedOnly || item.download?.state == DownloadEntity.READY
         val matchesStatus = when (filter.status) {
             BookStatusFilter.ALL -> true
@@ -106,7 +106,8 @@ fun DesktopBooksWorkspace(
     onSelectBook: (String?) -> Unit,
     onCloseFilterInspector: () -> Unit,
     onOpenBook: (LibraryBook) -> Unit,
-    onDownloadBook: (BookEntity) -> Unit,
+    onDownloadBook: (BookEntity, BookFormat) -> Unit,
+    onSwitchFormat: (BookEntity, BookFormat) -> Unit = onDownloadBook,
     onCancelDownload: (String) -> Unit,
     onRemoveDownload: (BookEntity) -> Unit,
     onMarkUnread: (String) -> Unit,
@@ -202,8 +203,8 @@ fun DesktopBooksWorkspace(
                         Text(
                             text = if (allBooks.isEmpty()) {
                                 t(
-                                    "Connect a Calibre-Web server or import local PDFs from the left column.",
-                                    "Conecta un servidor Calibre-Web o importa archivos PDF locales desde la columna izquierda.",
+                                    "Connect a Calibre-Web server or import local PDF/EPUB books from the left column.",
+                                    "Conecta un servidor Calibre-Web o importa archivos PDF/EPUB locales desde la columna izquierda.",
                                 )
                             } else {
                                 t(
@@ -222,7 +223,7 @@ fun DesktopBooksWorkspace(
                             ) {
                                 Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(t("Import Local PDF", "Importar PDF local"))
+                                Text(t("Import Local Book", "Importar libro local"))
                             }
                         }
                     }
@@ -304,7 +305,8 @@ fun DesktopBooksWorkspace(
                 widthDp = detailWidthDp,
                 item = selectedBook,
                 onOpen = { onOpenBook(selectedBook) },
-                onDownload = { onDownloadBook(selectedBook.book) },
+                onDownload = { fmt -> onDownloadBook(selectedBook.book, fmt) },
+                onSwitchFormat = { fmt -> onSwitchFormat(selectedBook.book, fmt) },
                 onCancelDownload = { onCancelDownload(selectedBook.book.id) },
                 onRemoveDownload = { onRemoveDownload(selectedBook.book) },
                 onMarkUnread = { onMarkUnread(selectedBook.book.id) },
@@ -405,9 +407,9 @@ private fun DesktopBookGridCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!book.hasPdf) {
+        if (!book.readable && !downloaded) {
             Spacer(Modifier.height(2.dp))
-            Text(t("PDF unavailable", "PDF no disponible"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted.copy(alpha = 0.7f))
+            Text(t("Format unavailable", "Formato no disponible"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted.copy(alpha = 0.7f))
         }
     }
 }
@@ -444,7 +446,7 @@ private fun DesktopBookListRow(
         if (item.download?.state == DownloadEntity.READY) {
             Icon(Symbols.Downloaded, t("Downloaded", "Descargado"), tint = Ink.Accent, modifier = Modifier.size(16.dp))
         }
-        OutlinedButton(onClick = onOpen, enabled = book.hasPdf) {
+        OutlinedButton(onClick = onOpen, enabled = book.readable || item.download?.state == DownloadEntity.READY) {
             Text(if (item.progress?.started == true) t("Continue", "Continuar") else t("Read", "Leer"))
         }
     }
@@ -455,7 +457,8 @@ private fun BookDetailInspectorPanel(
     widthDp: Float,
     item: LibraryBook,
     onOpen: () -> Unit,
-    onDownload: () -> Unit,
+    onDownload: (BookFormat) -> Unit,
+    onSwitchFormat: (BookFormat) -> Unit,
     onCancelDownload: () -> Unit,
     onRemoveDownload: () -> Unit,
     onMarkUnread: () -> Unit,
@@ -466,6 +469,8 @@ private fun BookDetailInspectorPanel(
     val dl = item.download
     val downloaded = dl?.state == DownloadEntity.READY
     val downloading = dl?.active == true
+    val availableFormats = book.downloadFormats
+    val activeFormat = if (downloaded) item.format else book.defaultFormat
     var editingMeta by remember(book.id) { mutableStateOf(false) }
 
     Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
@@ -493,16 +498,39 @@ private fun BookDetailInspectorPanel(
                     if (book.series.isNotBlank()) {
                         Text(book.series, style = MaterialTheme.typography.labelMedium, color = Ink.Warm)
                     }
-                    if (book.pdfBytes > 0L) {
-                        Text("PDF · ${formatBytes(book.pdfBytes)}", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                    if (book.formats.isNotEmpty()) {
+                        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            book.formats.take(4).forEach { fmt ->
+                                val supported = fmt.equals("PDF", ignoreCase = true) || fmt.equals("EPUB", ignoreCase = true)
+                                Surface(
+                                    color = if (supported) Ink.Accent.copy(alpha = 0.16f) else Ink.Raised,
+                                    shape = RoundedCornerShape(5.dp),
+                                ) {
+                                    Text(
+                                        fmt,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (supported) Ink.Accent else Ink.Muted,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val sizeBytes = activeFormat.bytes(book)
+                    if (sizeBytes > 0L) {
+                        Text("${activeFormat.name} · ${formatBytes(sizeBytes)}", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                     }
                     if (book.isLocal) {
-                        Text(t("Local PDF", "PDF local"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        Text(
+                            if (activeFormat == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ink.Accent,
+                        )
                     }
                 }
             }
 
-            // Primary action button
+            // Primary action button(s)
             if (downloaded) {
                 Button(
                     onClick = onOpen,
@@ -514,9 +542,13 @@ private fun BookDetailInspectorPanel(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (item.progress?.started == true) {
-                            t("Continue reading (p. ${item.progress.page + 1})", "Seguir leyendo (pág. ${item.progress.page + 1})")
+                            if (activeFormat == BookFormat.EPUB) {
+                                t("Continue reading (${(item.progress.fraction * 100f).roundToInt()}%)", "Seguir leyendo (${(item.progress.fraction * 100f).roundToInt()}%)")
+                            } else {
+                                t("Continue reading (p. ${item.progress.page + 1})", "Seguir leyendo (pág. ${item.progress.page + 1})")
+                            }
                         } else {
-                            t("Read now", "Leer ahora")
+                            t("Read ${activeFormat.name}", "Leer ${activeFormat.name}")
                         },
                     )
                 }
@@ -529,17 +561,45 @@ private fun BookDetailInspectorPanel(
                         Text(t("Cancel download", "Cancelar descarga"))
                     }
                 }
-            } else if (book.hasPdf) {
+            } else if (book.readable && availableFormats.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    availableFormats.forEach { fmt ->
+                        val sz = fmt.bytes(book).takeIf { it > 0L }?.let { " · ${formatBytes(it)}" }.orEmpty()
+                        Button(
+                            onClick = { onDownload(fmt) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Symbols.Download, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("${fmt.name}$sz", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            } else if (book.readable) {
+                val onlyFmt = availableFormats.firstOrNull() ?: activeFormat
+                val sz = onlyFmt.bytes(book).takeIf { it > 0L }?.let { " · ${formatBytes(it)}" }.orEmpty()
                 Button(
-                    onClick = onDownload,
+                    onClick = { onDownload(onlyFmt) },
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     shape = RoundedCornerShape(10.dp),
                 ) {
                     Icon(Symbols.Download, null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(t("Download to Documents\\DandelionReader", "Descargar en Documents\\DandelionReader"))
+                    Text("${onlyFmt.name}$sz")
                 }
+            } else {
+                Text(
+                    t("PDF/EPUB unavailable on server", "PDF/EPUB no disponible en el servidor"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.Muted,
+                )
             }
 
             if (dl?.error != null) {
@@ -549,6 +609,16 @@ private fun BookDetailInspectorPanel(
             // Clean flat secondary actions (matching Android ActionRow — no boxed pill per button)
             HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             Column {
+                if (downloaded && !book.isLocal) {
+                    val alternateFormat = availableFormats.firstOrNull { it != activeFormat }
+                    if (alternateFormat != null) {
+                        DesktopActionRow(
+                            t("Switch to ${alternateFormat.name}", "Cambiar a ${alternateFormat.name}"),
+                            Symbols.Download,
+                            subtitle = alternateFormat.bytes(book).takeIf { it > 0L }?.let(::formatBytes),
+                        ) { onSwitchFormat(alternateFormat) }
+                    }
+                }
                 if (downloaded && dl?.path != null) {
                     DesktopActionRow(t("Show in folder", "Mostrar en carpeta"), Symbols.Export, subtitle = File(dl.path).name) {
                         WindowsPlatform.openInFileManager(File(dl.path))
@@ -701,7 +771,7 @@ private fun BooksFilterInspectorPanel(
                 Switch(filter.downloadedOnly, { onFilterChange(filter.copy(downloadedOnly = it)) })
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Hide non-PDF books", "Ocultar libros sin PDF"), style = MaterialTheme.typography.bodyMedium)
+                Text(t("Hide unsupported formats", "Ocultar formatos incompatibles"), style = MaterialTheme.typography.bodyMedium)
                 Switch(preferences.bookHideNonPdf, { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } })
             }
 
