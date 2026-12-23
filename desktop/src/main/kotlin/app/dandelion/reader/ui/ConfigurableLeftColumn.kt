@@ -166,7 +166,7 @@ fun ResizablePanelDivider(
 
     Box(
         modifier = modifier
-            .width(7.dp)
+            .width(5.dp)
             .fillMaxHeight()
             .hoverable(interactionSource)
             .pointerHoverIcon(resizeCursor)
@@ -207,6 +207,65 @@ fun ResizablePanelDivider(
                     },
                 ),
         )
+    }
+}
+
+/** Static divider matching [ResizablePanelDivider]'s 5.dp footprint so collapsing/expanding never shifts content. */
+@Composable
+fun StaticPanelDivider(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.width(5.dp).fillMaxHeight(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Ink.Line))
+    }
+}
+
+/**
+ * Consistent full-width workspace header bar used across every desktop screen (Books, Manga,
+ * Browse, Updates, History, Servers, Settings). Sits above any split right-hand inspector so
+ * opening/closing detail or filter panels never shifts the title, search bar, or tabs.
+ */
+@Composable
+fun DesktopWorkspaceHeader(
+    title: String,
+    leadingContent: (@Composable RowScope.() -> Unit)? = null,
+    trailingContent: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Column(modifier = Modifier.fillMaxWidth().background(Ink.Background)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp, vertical = 18.dp)
+                .height(44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = Ink.Text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                leadingContent?.invoke(this)
+            }
+            if (trailingContent != null) {
+                Spacer(Modifier.width(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    trailingContent()
+                }
+            }
+        }
+        HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
     }
 }
 
@@ -318,6 +377,7 @@ fun DesktopSearchBar(
             Row(
                 modifier = Modifier
                     .height(34.dp)
+                    .widthIn(min = 84.dp)
                     .clip(RoundedCornerShape(17.dp))
                     .background(activeBg)
                     .then(
@@ -331,25 +391,27 @@ fun DesktopSearchBar(
                     )
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             ) {
                 if (submitBusy) {
                     CircularProgressIndicator(
                         strokeWidth = 1.8.dp,
                         color = activeFg,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(14.dp),
                     )
-                } else if (submitIcon != null) {
-                    Icon(submitIcon, null, tint = activeFg, modifier = Modifier.size(14.dp))
+                } else {
+                    if (submitIcon != null) {
+                        Icon(submitIcon, null, tint = activeFg, modifier = Modifier.size(14.dp))
+                    }
+                    Text(
+                        text = submitLabel ?: t("Search", "Buscar"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = activeFg,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
-                Text(
-                    text = submitLabel ?: if (submitBusy) t("Searching…", "Buscando…") else t("Search", "Buscar"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = activeFg,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
             }
         }
     }

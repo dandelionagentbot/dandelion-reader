@@ -61,33 +61,31 @@ fun DesktopStatsView(
     val maxDay = remember(summary.daily) { summary.daily.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
     val todayKey = remember { localDayKey(System.currentTimeMillis()) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Ink.Background)
-            .verticalScroll(rememberScrollState()),
-    ) {
-        Column(
+    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        DesktopWorkspaceHeader(title = t("Reading history", "Historial de lectura"))
+        Box(
             modifier = Modifier
-                .widthIn(max = 780.dp)
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 36.dp, vertical = 28.dp),
+                .verticalScroll(rememberScrollState()),
         ) {
-            Text(t("Reading history", "Historial de lectura"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-
-            Spacer(Modifier.height(16.dp))
-
-            // Clean flat segmented filter tray (All / Books / Manga) — no outlined pills
-            val allLabel = t("All", "Todo")
-            val booksLabel = t("Books", "Libros")
-            val mangaLabel = t("Manga", "Manga")
-            CleanSegmentedTray(
-                options = listOf("all", "books", "manga"),
-                selected = filterMode,
-                labelOf = {
-                    when (it) {
-                        "books" -> booksLabel
-                        "manga" -> mangaLabel
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 780.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 20.dp),
+            ) {
+                // Clean flat segmented filter tray (All / Books / Manga) — no outlined pills
+                val allLabel = t("All", "Todo")
+                val booksLabel = t("Books", "Libros")
+                val mangaLabel = t("Manga", "Manga")
+                CleanSegmentedTray(
+                    options = listOf("all", "books", "manga"),
+                    selected = filterMode,
+                    labelOf = {
+                        when (it) {
+                            "books" -> booksLabel
+                            "manga" -> mangaLabel
                         else -> allLabel
                     }
                 },
@@ -196,6 +194,7 @@ fun DesktopStatsView(
                     Text(t("Clear reading history", "Borrar historial de lectura"), color = Ink.Error, style = MaterialTheme.typography.labelLarge)
                 }
             }
+            }
         }
     }
 }
@@ -240,20 +239,23 @@ fun DesktopSettingsView(
     val manga = preferences.appMode == AppMode.MANGA
     val folder = if (manga) paths.mangaDownloadDir else paths.booksDownloadDir
     val scroll = key(manga) { rememberScrollState() }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Ink.Background)
-            .verticalScroll(scroll),
-    ) {
-        Column(
+    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        DesktopWorkspaceHeader(
+            title = if (manga) t("Manga settings", "Ajustes de manga") else t("Book settings", "Ajustes de libros"),
+        )
+        Box(
             modifier = Modifier
-                .widthIn(max = 760.dp)
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 36.dp, vertical = 28.dp),
+                .verticalScroll(scroll),
         ) {
-            Text(if (manga) t("Manga settings", "Ajustes de manga") else t("Book settings", "Ajustes de libros"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-            if (manga) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 20.dp),
+            ) {
+                if (manga) {
                 key(activeSuwayomi?.id) {
                     MangaSettings(preferences, onUpdatePreferences, activeSuwayomi, categories, mangaLibrary, selectedShelf, mangaRepo, onOpenServers)
                 }
@@ -388,6 +390,7 @@ fun DesktopSettingsView(
             }
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
             Text(t("Version ${BuildConfig.VERSION_NAME} · $platformLabel", "Versión ${BuildConfig.VERSION_NAME} · $platformLabel"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -727,28 +730,29 @@ fun DesktopServersView(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Ink.Background)
-            .verticalScroll(rememberScrollState()),
-    ) {
-        Column(
+    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        DesktopWorkspaceHeader(title = t("Servers", "Servidores"))
+        Box(
             modifier = Modifier
-                .widthIn(max = 760.dp)
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 36.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .verticalScroll(rememberScrollState()),
         ) {
-            Text(t("Servers", "Servidores"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
-            Text(
-                t(
-                    "Credentials are encrypted with Windows DPAPI and isolated per origin.",
-                    "Las credenciales se cifran con Windows DPAPI y se aíslan por origen.",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = Ink.Muted,
-            )
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    t(
+                        "Credentials are encrypted with Windows DPAPI and isolated per origin.",
+                        "Las credenciales se cifran con Windows DPAPI y se aíslan por origen.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.Muted,
+                )
 
             CleanSegmentedTray(
                 options = listOf("Calibre-Web", "Shelfmark", "Suwayomi-Server"),
@@ -907,6 +911,7 @@ fun DesktopServersView(
                         }
                     }
                 }
+            }
             }
         }
     }

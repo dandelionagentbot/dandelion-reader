@@ -80,9 +80,9 @@ fun BoxScope.DesktopReaderProgressBar(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Dedicated metadata row — title is ellipsized inside weight(1f) so it NEVER resizes the bar below.
+                    // Dedicated metadata row — fixed height so title presence/length NEVER resizes the bar.
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -672,4 +672,46 @@ fun ReaderFlatSwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+/**
+ * Computes the new 1D scroll offset after zooming centered content by [ratio] (`newZoom / oldZoom`)
+ * so the content pixel currently under [cursorPx] (relative to the viewport) stays under [cursorPx].
+ */
+internal fun computeCursorZoomScroll(
+    currentScrollPx: Int,
+    cursorPx: Float,
+    viewportPx: Float,
+    oldContentPx: Float,
+    ratio: Float,
+): Int {
+    val vp = viewportPx.coerceAtLeast(1f)
+    val oldC = oldContentPx.coerceAtLeast(1f)
+    val oldPad = maxOf(0f, (vp - oldC) / 2f)
+    val contentCoord = currentScrollPx + cursorPx - oldPad
+    val newC = oldC * ratio
+    val newPad = maxOf(0f, (vp - newC) / 2f)
+    return (contentCoord * ratio + newPad - cursorPx).roundToInt().coerceAtLeast(0)
+}
+
+/**
+ * Computes the new horizontal scroll offset for a scrollable column whose width is
+ * `max(viewportPx, pagePx + startPadPx + endPadPx)` with the page centered inside the padded area.
+ */
+internal fun computeCenteredColumnZoomScroll(
+    currentScrollPx: Int,
+    cursorPx: Float,
+    viewportPx: Float,
+    oldPagePx: Float,
+    startPadPx: Float,
+    endPadPx: Float,
+    ratio: Float,
+): Int {
+    val vp = viewportPx.coerceAtLeast(1f)
+    val oldColW = maxOf(vp, oldPagePx + startPadPx + endPadPx)
+    val newColW = maxOf(vp, oldPagePx * ratio + startPadPx + endPadPx)
+    val oldCenter = (oldColW + startPadPx - endPadPx) / 2f
+    val newCenter = (newColW + startPadPx - endPadPx) / 2f
+    val dxFromCenter = (currentScrollPx + cursorPx) - oldCenter
+    return (newCenter + dxFromCenter * ratio - cursorPx).roundToInt().coerceAtLeast(0)
 }
