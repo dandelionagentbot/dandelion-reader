@@ -5,6 +5,8 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.room.Room
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
 import app.dandelion.reader.reader.PdfDocumentTools
 import app.dandelion.reader.reader.PdfPrewarmer
 import app.dandelion.reader.reader.PdfRenderDiskCache
@@ -38,6 +40,13 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             .map { it.appTheme }
             .distinctUntilChanged()
             .stateIn(applicationScope, SharingStarted.Eagerly, AppTheme.GREEN)
+    }
+    val appLanguageFlow: StateFlow<AppLanguage> by lazy {
+        preferences.values
+            .map { it.appLanguage }
+            .distinctUntilChanged()
+            .onEach { AppI18n.currentLanguage = it }
+            .stateIn(applicationScope, SharingStarted.Eagerly, AppLanguage.ENGLISH)
     }
     val pdfDiskCache by lazy { PdfRenderDiskCache(this) }
     val repository by lazy {
@@ -79,6 +88,8 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // Touch eager state flows so language and theme start loading immediately.
+        appLanguageFlow
         applicationScope.launch {
             try {
                 connections.load()

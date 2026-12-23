@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import app.dandelion.reader.i18n.tr
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -736,17 +737,18 @@ class LibraryRepository(
         private const val COVER_WORKERS = 6
         fun workName(id: String) = "pdf-${stableHash(id)}"
         fun userMessage(error: Throwable): String = when (error) {
-            is AuthenticationException -> "Check your username and password."
-            is SecurityException -> "This PDF is password-protected."
-            is InsufficientStorageException -> "Not enough storage for this PDF."
-            is InvalidPdfException -> "The server returned an incomplete or invalid PDF. Try downloading it again."
-            is javax.net.ssl.SSLException -> "The server's TLS certificate could not be verified."
-            is java.net.UnknownHostException -> "Server not found. Check the address and your network."
-            is java.net.SocketTimeoutException -> "The server took too long to respond. Try again."
-            is CatalogException, is IllegalArgumentException -> error.message ?: "Could not read the catalog."
+            is AuthenticationException -> tr("Check your username and password.", "Comprueba tu nombre de usuario y contraseña.")
+            is SecurityException -> tr("This PDF is password-protected.", "Este PDF está protegido con contraseña.")
+            is InsufficientStorageException -> tr("Not enough storage for this PDF.", "No hay suficiente almacenamiento para este PDF.")
+            is InvalidPdfException -> tr("The server returned an incomplete or invalid PDF. Try downloading it again.", "El servidor ha devuelto un PDF incompleto o no válido. Prueba a descargarlo de nuevo.")
+            is javax.net.ssl.SSLException -> tr("The server's TLS certificate could not be verified.", "No se pudo verificar el certificado TLS del servidor.")
+            is java.net.UnknownHostException -> tr("Server not found. Check the address and your network.", "No se ha encontrado el servidor. Comprueba la dirección y tu conexión.")
+            is java.net.SocketTimeoutException -> tr("The server took too long to respond. Try again.", "El servidor tardó demasiado en responder. Inténtalo de nuevo.")
+            is CatalogException, is IllegalArgumentException -> error.message ?: tr("Could not read the catalog.", "No se pudo leer el catálogo.")
             is java.io.IOException -> if (error.message?.contains("space", true) == true || error.message?.contains("storage", true) == true)
-                "Not enough storage for this PDF." else "Connection interrupted. Your saved books are still available."
-            else -> "Something went wrong. Try again."
+                tr("Not enough storage for this PDF.", "No hay suficiente almacenamiento para este PDF.")
+            else tr("Connection interrupted. Your saved books are still available.", "Conexión interrumpida. Tus libros guardados siguen disponibles.")
+            else -> tr("Something went wrong. Try again.", "Algo ha salido mal. Inténtalo de nuevo.")
         }
     }
 }

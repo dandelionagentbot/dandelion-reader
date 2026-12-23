@@ -20,6 +20,7 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.R
+import app.dandelion.reader.i18n.t
 import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.RouteDraft
 
@@ -91,13 +92,13 @@ fun ConnectionScreen(
                 .padding(horizontal = 28.dp),
             horizontalAlignment = Alignment.Start,
         ) {
-            if (canGoBack) IconButton(onBack, Modifier.padding(top = 4.dp).offset(x = (-12).dp)) { Icon(Symbols.Back, "Back", tint = Ink.Text) }
+            if (canGoBack) IconButton(onBack, Modifier.padding(top = 4.dp).offset(x = (-12).dp)) { Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text) }
             else Spacer(Modifier.height(42.dp))
             Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(110.dp).offset(x = (-18).dp))
             Text("Dandelion Reader", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(12.dp))
             Text(
-                if (existing == null && isAdding) "Add another library." else "Your books. A little closer.",
+                if (existing == null && isAdding) t("Add another library.", "Añade otra biblioteca.") else t("Your books. A little closer.", "Tus libros, un poco más cerca."),
                 style = MaterialTheme.typography.bodyLarge,
                 color = Ink.Muted,
             )
@@ -112,7 +113,7 @@ fun ConnectionScreen(
                     change = { updated ->
                         routes = routes.toMutableList().also { list -> list[index] = list[index].copy(address = updated) }
                     },
-                    label = if (index == 0) "Server URL" else "Backup route ${index + 1} URL",
+                    label = if (index == 0) t("Server URL", "URL del servidor") else t("Backup route ${index + 1} URL", "URL de ruta alternativa ${index + 1}"),
                     type = KeyboardType.Uri,
                     action = ImeAction.Next,
                     enabled = !busy,
@@ -121,7 +122,7 @@ fun ConnectionScreen(
                             IconButton(
                                 onClick = { routes = routes.filterIndexed { i, _ -> i != index } },
                                 enabled = !busy,
-                            ) { Icon(Symbols.Close, "Remove route", Modifier.size(18.dp), tint = Ink.Muted) }
+                            ) { Icon(Symbols.Close, t("Remove route", "Quitar ruta"), Modifier.size(18.dp), tint = Ink.Muted) }
                         }
                     } else null,
                 )
@@ -131,7 +132,7 @@ fun ConnectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "No scheme defaults to HTTPS. Using local HTTP?",
+                            t("No scheme defaults to HTTPS. Using local HTTP?", "Sin protocolo se usa HTTPS. ¿Usas HTTP local?"),
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = Ink.Muted,
@@ -144,7 +145,7 @@ fun ConnectionScreen(
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            Text("Use http://", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                            Text(t("Use http://", "Usar http://"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                         }
                     }
                 }
@@ -162,8 +163,8 @@ fun ConnectionScreen(
                     ) {
                         Checkbox(draft.allowHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
                         Column {
-                            Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-                            Text("Credentials travel without encryption.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                            Text(t("Trust this HTTP server", "Confiar en este servidor HTTP"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                            Text(t("Credentials travel without encryption.", "Las credenciales viajan sin cifrar."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                         }
                     }
                 }
@@ -178,16 +179,16 @@ fun ConnectionScreen(
                 ) {
                     Icon(Symbols.Add, null, Modifier.size(16.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(6.dp))
-                    Text("Add backup route (LAN, Tailscale…)", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                    Text(t("Add backup route (LAN, Tailscale…)", "Añadir ruta alternativa (LAN, Tailscale…)"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                 }
             }
 
             Spacer(Modifier.height(12.dp))
-            ConnectionField(name, { name = it }, "Server name (optional)", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+            ConnectionField(name, { name = it }, t("Server name (optional)", "Nombre del servidor (opcional)"), KeyboardType.Text, ImeAction.Next, enabled = !busy)
             Spacer(Modifier.height(12.dp))
-            ConnectionField(username, { username = it }, "Username (optional for open OPDS)", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+            ConnectionField(username, { username = it }, t("Username (optional for open OPDS)", "Usuario (opcional en OPDS abierto)"), KeyboardType.Text, ImeAction.Next, enabled = !busy)
             Spacer(Modifier.height(12.dp))
-            ConnectionField(password, { password = it }, "Password", KeyboardType.Password, ImeAction.Done, true, !busy, submit)
+            ConnectionField(password, { password = it }, t("Password", "Contraseña"), KeyboardType.Password, ImeAction.Done, true, !busy, submit)
             if (error != null) Text(error, Modifier.padding(top = 16.dp), color = Ink.Error, style = MaterialTheme.typography.bodyMedium)
             if (testResult != null && error == null) {
                 Text(testResult, Modifier.padding(top = 14.dp), color = Ink.Accent, style = MaterialTheme.typography.bodyMedium)
@@ -203,9 +204,9 @@ fun ConnectionScreen(
                 if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
                 else {
                     Text(when {
-                        existing != null -> "Save connection"
-                        isAdding -> "Add server"
-                        else -> "Connect to library"
+                        existing != null -> t("Save connection", "Guardar conexión")
+                        isAdding -> t("Add server", "Añadir servidor")
+                        else -> t("Connect to library", "Conectar a la biblioteca")
                     })
                     Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
                 }
@@ -223,14 +224,14 @@ fun ConnectionScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Text),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text("Test connection", style = MaterialTheme.typography.labelLarge)
+                    Text(t("Test connection", "Probar conexión"), style = MaterialTheme.typography.labelLarge)
                 }
             }
             Spacer(Modifier.height(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(7.dp))
-                Text("Stored securely on this device.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                Text(t("Stored securely on this device.", "Guardado de forma segura en este dispositivo."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
             }
             if (existing == null && !isAdding && onOpenLocalPdf != null) {
                 Spacer(Modifier.height(20.dp))
@@ -244,7 +245,7 @@ fun ConnectionScreen(
                 ) {
                     Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(10.dp))
-                    Text("Open a local PDF", style = MaterialTheme.typography.labelLarge)
+                    Text(t("Open a local PDF", "Abrir un PDF local"), style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (existing == null && !isAdding && onConnectShelfmark != null) {
@@ -259,7 +260,7 @@ fun ConnectionScreen(
                 ) {
                     Icon(Symbols.Browse, null, Modifier.size(18.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(10.dp))
-                    Text("Connect Shelfmark (Browse Books)", style = MaterialTheme.typography.labelLarge)
+                    Text(t("Connect Shelfmark (Browse Books)", "Conectar Shelfmark (Explorar libros)"), style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (existing == null && !isAdding && onSwitchToManga != null) {
@@ -274,7 +275,7 @@ fun ConnectionScreen(
                 ) {
                     Icon(Symbols.Manga, null, Modifier.size(18.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(10.dp))
-                    Text("Connect Suwayomi (Manga)", style = MaterialTheme.typography.labelLarge)
+                    Text(t("Connect Suwayomi (Manga)", "Conectar Suwayomi (Manga)"), style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (onRemove != null) {
@@ -284,7 +285,7 @@ fun ConnectionScreen(
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                 ) {
-                    Text("Remove server", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                    Text(t("Remove server", "Eliminar servidor"), color = Ink.Error, style = MaterialTheme.typography.labelLarge)
                 }
             }
             Spacer(Modifier.height(36.dp))
@@ -294,10 +295,10 @@ fun ConnectionScreen(
     if (confirmRemove && onRemove != null) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove server?") },
-            text = { Text("Local downloads and reading progress for this server will be removed from this device.") },
-            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text("Remove", color = Ink.Error) } },
-            dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel") } },
+            title = { Text(t("Remove server?", "¿Eliminar el servidor?")) },
+            text = { Text(t("Local downloads and reading progress for this server will be removed from this device.", "Se eliminarán de este dispositivo las descargas locales y el progreso de lectura de este servidor.")) },
+            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text(t("Remove", "Eliminar"), color = Ink.Error) } },
+            dismissButton = { TextButton({ confirmRemove = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }

@@ -21,8 +21,9 @@ Installable releases for **Windows (`.exe` installer)**, **Linux (`.AppImage` & 
   - Synced Suwayomi shelves/categories (create/show/hide shelves, multi-server & backup routes, Basic/Bearer/None auth), Updates feed with optional **new-chapter notifications**, Sources & Global Search, Extensions manager, and Entry Migration.
   - Seamless multi-chapter **Webtoon** strip-tiled reader with animated tap-centered double-tap zoom, **Paged (RTL / LTR)**, and **Double Page** spreads, RTL scrubber, page-jump dialog, inline mode switcher, and **Match Theme / Dark Ink / OLED Black / Soft Gray** backgrounds.
   - Swipe-to-mark-read chapters (with toggleable haptic tick), bulk selection, device & server download queues, and **Incognito mode**.
-- **Global Comfort, Themes & Reading Stats**
+- **Global Comfort, Themes, Languages & Reading Stats**
   - **6 App Themes**: *Green*, *Purple*, *OLED Black*, *Dark*, *Ocean Dark*, and *Light*.
+  - **Language picker** in Global settings supporting **English** and **Español (España)** (Castilian Spanish) across both Android and Desktop.
   - Global toggles for **hardware volume-key page turning**, **subtle always-on mini-HUD** (page, clock, battery), **chapter-swipe haptics**, and **in-app GitHub Releases updater** with SHA-256 verification and automatic restart.
   - Unified **Reading Statistics & History** across Books and Manga (total time, 7-day chart, streaks, recent sessions), smooth animated screen transitions, and Android 14+ **Predictive Back** support.
 

@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import app.dandelion.reader.i18n.t
 import app.dandelion.reader.ui.Ink
 import java.util.Date
 
@@ -84,12 +85,13 @@ fun ReaderMiniHud(
     )
     if (alpha <= 0.01f) return
 
+    val hudDesc = t("Reading status: $label", "Estado de lectura: $label")
     Surface(
         color = Ink.Background.copy(alpha = .62f),
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
             .alpha(alpha)
-            .semantics { contentDescription = "Reading status: $label" },
+            .semantics { contentDescription = hudDesc },
     ) {
         Text(
             text = label,

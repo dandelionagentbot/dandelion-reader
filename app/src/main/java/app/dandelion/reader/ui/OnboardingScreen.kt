@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.R
+import app.dandelion.reader.i18n.t
 import kotlin.coroutines.cancellation.CancellationException
 
 @Composable
@@ -57,19 +58,25 @@ fun OnboardingScreen(
             Text("Dandelion Reader", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(10.dp))
             Text(
-                "Choose how you want to read. You can add more libraries anytime.",
+                t(
+                    "Choose how you want to read. You can add more libraries anytime.",
+                    "Elige cómo quieres leer. Puedes añadir más bibliotecas cuando quieras.",
+                ),
                 style = MaterialTheme.typography.bodyLarge,
                 color = Ink.Muted,
             )
 
             Spacer(Modifier.height(34.dp))
-            Text("GET STARTED", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
+            Text(t("GET STARTED", "PARA EMPEZAR"), style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
             Spacer(Modifier.height(14.dp))
 
             OnboardingOptionCard(
                 icon = Symbols.Library,
                 title = "Calibre-Web",
-                subtitle = "Connect your OPDS library for PDF books and offline reading",
+                subtitle = t(
+                    "Connect your OPDS library for PDF books and offline reading",
+                    "Conecta tu biblioteca OPDS para libros en PDF y lectura sin conexión",
+                ),
                 accent = true,
                 onClick = onConnectCalibre,
             )
@@ -77,15 +84,21 @@ fun OnboardingScreen(
             OnboardingOptionCard(
                 icon = Symbols.Manga,
                 title = "Suwayomi-Server",
-                subtitle = "Read manga, manhwa, and manhua with synced shelves and downloads",
+                subtitle = t(
+                    "Read manga, manhwa, and manhua with synced shelves and downloads",
+                    "Lee manga, manhwa y manhua con estanterías sincronizadas y descargas",
+                ),
                 accent = false,
                 onClick = onConnectSuwayomi,
             )
             Spacer(Modifier.height(12.dp))
             OnboardingOptionCard(
                 icon = Symbols.File,
-                title = "Local PDFs",
-                subtitle = "Open PDF files directly from this device — no server required",
+                title = t("Local PDFs", "PDF locales"),
+                subtitle = t(
+                    "Open PDF files directly from this device — no server required",
+                    "Abre archivos PDF directamente desde este dispositivo, sin servidor",
+                ),
                 accent = false,
                 onClick = onOpenLocalPdf,
             )
@@ -102,9 +115,12 @@ fun OnboardingScreen(
                 Icon(Symbols.Browse, null, Modifier.size(19.dp), tint = Ink.Accent)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Connect Shelfmark", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                    Text(t("Connect Shelfmark", "Conectar Shelfmark"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
                     Text(
-                        "Browse and send new books to Calibre-Web-Automated",
+                        t(
+                            "Browse and send new books to Calibre-Web-Automated",
+                            "Explora y envía nuevos libros a Calibre-Web-Automated",
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = Ink.Muted,
                     )
@@ -117,7 +133,10 @@ fun OnboardingScreen(
                 Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "Private by design. Credentials stay encrypted on this device.",
+                    t(
+                        "Private by design. Credentials stay encrypted on this device.",
+                        "Privado por diseño. Las credenciales permanecen cifradas en este dispositivo.",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = Ink.Muted,
                 )

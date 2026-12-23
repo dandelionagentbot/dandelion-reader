@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
+import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.LocalAppPalette
 import app.dandelion.reader.ui.Symbols
@@ -113,7 +114,7 @@ fun DesktopMangaReader(
             currentPage = activeChapter.lastPageRead.coerceIn(0, (measured.size - 1).coerceAtLeast(0))
             loading = false
         }.onFailure {
-            loadError = it.message ?: "Unable to load chapter pages."
+            loadError = it.message ?: tr("Unable to load chapter pages.", "No se han podido cargar las páginas del capítulo.")
             loading = false
         }
     }
@@ -219,11 +220,11 @@ fun DesktopMangaReader(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ReaderRailIconButton(Symbols.Back, "Back (Esc)", onClick = onClose)
+                ReaderRailIconButton(Symbols.Back, t("Back (Esc)", "Volver (Esc)"), onClick = onClose)
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
                 ReaderRailIconButton(
                     icon = Symbols.Toc,
-                    tooltip = "Chapters",
+                    tooltip = t("Chapters", "Capítulos"),
                     active = leftPanelOpen && leftTab == MangaLeftTab.CHAPTERS,
                     onClick = {
                         if (leftPanelOpen && leftTab == MangaLeftTab.CHAPTERS) leftPanelOpen = false
@@ -232,7 +233,7 @@ fun DesktopMangaReader(
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Settings,
-                    tooltip = "Manga Reader Display",
+                    tooltip = t("Manga Reader Display", "Visualización del lector de manga"),
                     active = leftPanelOpen && leftTab == MangaLeftTab.DISPLAY,
                     onClick = {
                         if (leftPanelOpen && leftTab == MangaLeftTab.DISPLAY) leftPanelOpen = false
@@ -247,7 +248,7 @@ fun DesktopMangaReader(
                 }
                 ReaderRailIconButton(
                     icon = modeIcon,
-                    tooltip = "Mode: ${mode.label}",
+                    tooltip = t("Mode: ${mode.localizedLabel()}", "Modo: ${mode.localizedLabel()}"),
                     onClick = {
                         val all = MangaReaderMode.entries
                         mode = all[(all.indexOf(mode) + 1) % all.size]
@@ -256,7 +257,7 @@ fun DesktopMangaReader(
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Contrast,
-                    tooltip = "Background: ${background.label}",
+                    tooltip = t("Background: ${background.localizedLabel()}", "Fondo: ${background.localizedLabel()}"),
                     onClick = {
                         val all = MangaBackground.entries
                         background = all[(all.indexOf(background) + 1) % all.size]
@@ -265,8 +266,8 @@ fun DesktopMangaReader(
                 )
                 Spacer(Modifier.weight(1f))
                 Text("${(zoom * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted, modifier = Modifier.clickable { zoom = 1f })
-                ReaderRailIconButton(Symbols.Add, "Zoom in", onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) })
-                ReaderRailIconButton(Symbols.Down, "Zoom out", onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
+                ReaderRailIconButton(Symbols.Add, t("Zoom in", "Acercar"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(2.5f) })
+                ReaderRailIconButton(Symbols.Down, t("Zoom out", "Alejar"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
             }
         }
         VerticalDivider(color = Ink.Line)
@@ -281,7 +282,7 @@ fun DesktopMangaReader(
                             Text(activeChapter.name, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = { leftPanelOpen = false }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Close, "Close", tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                            Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -320,7 +321,7 @@ fun DesktopMangaReader(
 
                         MangaLeftTab.DISPLAY -> {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                                Text("READER MODE", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                Text(t("READER MODE", "MODO DE LECTURA"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                 MangaReaderMode.entries.forEach { m ->
                                     val active = m == mode
                                     Row(
@@ -336,11 +337,11 @@ fun DesktopMangaReader(
                                             .padding(horizontal = 12.dp, vertical = 9.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Text(m.label, style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
+                                        Text(m.localizedLabel(), style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
                                         if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
                                     }
                                 }
-                                Text("BACKGROUND", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                Text(t("BACKGROUND", "FONDO"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                 MangaBackground.entries.forEach { b ->
                                     val active = b == background
                                     Row(
@@ -355,14 +356,14 @@ fun DesktopMangaReader(
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Text(b.label, style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
+                                        Text(b.localizedLabel(), style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
                                         if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
                                     }
                                 }
                                 if (mode == MangaReaderMode.WEBTOON) {
                                     Column {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("Webtoon side padding", style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                            Text(t("Webtoon side padding", "Margen lateral de webtoon"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                             Text("${sidePadding}dp", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                         }
                                         Slider(
@@ -377,7 +378,7 @@ fun DesktopMangaReader(
                                 }
                                 Column {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Brightness dimming", style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                         Text("${(dimming * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                     }
                                     Slider(
@@ -416,7 +417,7 @@ fun DesktopMangaReader(
             when {
                 loadError != null -> {
                     Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Could not load chapter", style = MaterialTheme.typography.titleLarge, color = Ink.Error)
+                        Text(t("Could not load chapter", "No se ha podido cargar el capítulo"), style = MaterialTheme.typography.titleLarge, color = Ink.Error)
                         Spacer(Modifier.height(6.dp))
                         Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                     }
@@ -452,7 +453,7 @@ fun DesktopMangaReader(
                                     onClick = { activeChapter = nextChapter },
                                     colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                                 ) {
-                                    Text("Next: ${nextChapter.name}")
+                                    Text("${t("Next", "Siguiente")}: ${nextChapter.name}")
                                 }
                             }
                         }
@@ -509,7 +510,7 @@ fun DesktopMangaReader(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (prevChapter != null) {
-                            TextButton(onClick = { activeChapter = prevChapter }) { Text("Prev Ch.") }
+                            TextButton(onClick = { activeChapter = prevChapter }) { Text(t("Prev Ch.", "Cap. ant.")) }
                         }
                         Text("${currentPage + 1} / ${pages.size}", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
                         Slider(
@@ -518,9 +519,9 @@ fun DesktopMangaReader(
                             modifier = Modifier.weight(1f),
                             colors = SliderDefaults.colors(thumbColor = Ink.Accent, activeTrackColor = Ink.Accent),
                         )
-                        Text(mode.label, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                        Text(mode.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                         if (nextChapter != null) {
-                            TextButton(onClick = { activeChapter = nextChapter }) { Text("Next Ch.") }
+                            TextButton(onClick = { activeChapter = nextChapter }) { Text(t("Next Ch.", "Cap. sig.")) }
                         }
                     }
                 }

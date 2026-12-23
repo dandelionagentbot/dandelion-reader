@@ -21,7 +21,7 @@ import (
 //go:embed payload.zip
 var payloadZip []byte
 
-const appVersion = "3.0.2"
+const appVersion = "3.1.0"
 
 var (
 	user32                  = syscall.NewLazyDLL("user32.dll")

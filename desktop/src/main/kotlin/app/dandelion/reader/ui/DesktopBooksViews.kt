@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
+import app.dandelion.reader.i18n.*
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -115,9 +116,9 @@ fun DesktopBooksWorkspace(
     val selectedBook = remember(allBooks, selectedBookId) { allBooks.firstOrNull { it.book.id == selectedBookId } }
 
     val heading = when (destination) {
-        DesktopDestination.BOOKS_READING -> "Reading"
-        DesktopDestination.BOOKS_DOWNLOADED -> "Downloaded"
-        else -> "Library"
+        DesktopDestination.BOOKS_READING -> t("Reading", "Leyendo")
+        DesktopDestination.BOOKS_DOWNLOADED -> t("Downloaded", "Descargados")
+        else -> t("Library", "Biblioteca")
     }
 
     Row(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
@@ -143,7 +144,7 @@ fun DesktopBooksWorkspace(
                 DesktopSearchBar(
                     value = filter.query,
                     onValueChange = { onFilterChange(filter.copy(query = it)) },
-                    placeholder = "Search your library",
+                    placeholder = t("Search your library", "Busca en tu biblioteca"),
                     modifier = Modifier.width(340.dp),
                 )
             }
@@ -166,12 +167,12 @@ fun DesktopBooksWorkspace(
                     }
                     if (syncing) {
                         CircularProgressIndicator(strokeWidth = 2.dp, color = Ink.Accent, modifier = Modifier.size(14.dp))
-                        Text("Refreshing…", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        Text(t("Refreshing…", "Actualizando…"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                     }
                     if (filter.hasActive) {
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { onFilterChange(DesktopBookFilter(query = filter.query)) }) {
-                            Text("Clear filters", style = MaterialTheme.typography.labelSmall)
+                            Text(t("Clear filters", "Limpiar filtros"), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -201,15 +202,21 @@ fun DesktopBooksWorkspace(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Symbols.Library, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(40.dp))
                         Text(
-                            text = if (allBooks.isEmpty()) "Your bookshelf is quiet" else "No matching books",
+                            text = if (allBooks.isEmpty()) t("Your bookshelf is quiet", "Tu estantería está tranquila") else t("No matching books", "Ningún libro coincide"),
                             style = MaterialTheme.typography.headlineMedium,
                             color = Ink.Text,
                         )
                         Text(
                             text = if (allBooks.isEmpty()) {
-                                "Connect a Calibre-Web server or import local PDFs from the left column."
+                                t(
+                                    "Connect a Calibre-Web server or import local PDFs from the left column.",
+                                    "Conecta un servidor Calibre-Web o importa archivos PDF locales desde la columna izquierda.",
+                                )
                             } else {
-                                "Try clearing your search or adjusting filters."
+                                t(
+                                    "Try clearing your search or adjusting filters.",
+                                    "Prueba a borrar la búsqueda o ajustar los filtros.",
+                                )
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink.Muted,
@@ -222,7 +229,7 @@ fun DesktopBooksWorkspace(
                             ) {
                                 Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Import Local PDF")
+                                Text(t("Import Local PDF", "Importar PDF local"))
                             }
                         }
                     }
@@ -345,7 +352,7 @@ private fun DesktopBookGridCard(
                     } else {
                         Icon(
                             Symbols.Downloaded,
-                            contentDescription = "Downloaded",
+                            contentDescription = t("Downloaded", "Descargado"),
                             tint = Ink.Accent,
                             modifier = Modifier.padding(5.dp).size(12.dp),
                         )
@@ -390,7 +397,7 @@ private fun DesktopBookGridCard(
         }
         if (!book.hasPdf) {
             Spacer(Modifier.height(2.dp))
-            Text("PDF unavailable", style = MaterialTheme.typography.labelSmall, color = Ink.Muted.copy(alpha = 0.7f))
+            Text(t("PDF unavailable", "PDF no disponible"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted.copy(alpha = 0.7f))
         }
     }
 }
@@ -431,10 +438,10 @@ private fun DesktopBookListRow(
             }
         }
         if (item.download?.state == DownloadEntity.READY) {
-            Icon(Symbols.Downloaded, "Downloaded", tint = Ink.Accent, modifier = Modifier.size(16.dp))
+            Icon(Symbols.Downloaded, t("Downloaded", "Descargado"), tint = Ink.Accent, modifier = Modifier.size(16.dp))
         }
         OutlinedButton(onClick = onOpen, enabled = book.hasPdf) {
-            Text(if (item.progress?.started == true) "Continue" else "Read")
+            Text(if (item.progress?.started == true) t("Continue", "Continuar") else t("Read", "Leer"))
         }
     }
 }
@@ -465,9 +472,9 @@ private fun BookDetailInspectorPanel(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Book details", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Text(t("Book details", "Detalles del libro"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(Symbols.Close, "Close", tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                 }
             }
 
@@ -491,7 +498,7 @@ private fun BookDetailInspectorPanel(
                         Text("PDF · ${formatBytes(book.pdfBytes)}", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                     }
                     if (book.isLocal) {
-                        Text("Local PDF", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        Text(t("Local PDF", "PDF local"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                     }
                 }
             }
@@ -506,7 +513,13 @@ private fun BookDetailInspectorPanel(
                 ) {
                     Icon(Symbols.Book, null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (item.progress?.started == true) "Continue reading (p. ${item.progress.page + 1})" else "Read now")
+                    Text(
+                        if (item.progress?.started == true) {
+                            t("Continue reading (p. ${item.progress.page + 1})", "Seguir leyendo (pág. ${item.progress.page + 1})")
+                        } else {
+                            t("Read now", "Leer ahora")
+                        },
+                    )
                 }
             } else if (downloading) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -514,7 +527,7 @@ private fun BookDetailInspectorPanel(
                     if (pct != null) LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth(), color = Ink.Accent)
                     else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Ink.Accent)
                     OutlinedButton(onClick = onCancelDownload, modifier = Modifier.fillMaxWidth()) {
-                        Text("Cancel download")
+                        Text(t("Cancel download", "Cancelar descarga"))
                     }
                 }
             } else if (book.hasPdf) {
@@ -526,7 +539,7 @@ private fun BookDetailInspectorPanel(
                 ) {
                     Icon(Symbols.Download, null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Download to Documents\\DandelionReader")
+                    Text(t("Download to Documents\\DandelionReader", "Descargar en Documents\\DandelionReader"))
                 }
             }
 
@@ -538,19 +551,19 @@ private fun BookDetailInspectorPanel(
             HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             Column {
                 if (downloaded && dl?.path != null) {
-                    DesktopActionRow("Reveal in Explorer", Symbols.Export, subtitle = File(dl.path).name) {
+                    DesktopActionRow(t("Reveal in Explorer", "Mostrar en el explorador"), Symbols.Export, subtitle = File(dl.path).name) {
                         WindowsPlatform.openInFileManager(File(dl.path))
                     }
                 }
                 if (item.progress != null) {
-                    DesktopActionRow("Mark unread", Symbols.Restart) { onMarkUnread() }
+                    DesktopActionRow(t("Mark unread", "Marcar como no leído"), Symbols.Restart) { onMarkUnread() }
                 }
                 if (book.isLocal) {
-                    DesktopActionRow("Edit details", Symbols.Edit) { editingMeta = true }
+                    DesktopActionRow(t("Edit details", "Editar detalles"), Symbols.Edit) { editingMeta = true }
                 }
                 if (downloaded) {
                     DesktopActionRow(
-                        if (book.isLocal) "Remove from library" else "Remove download",
+                        if (book.isLocal) t("Remove from library", "Quitar de la biblioteca") else t("Remove download", "Eliminar descarga"),
                         Symbols.Delete,
                         tint = Ink.Error,
                     ) {
@@ -561,13 +574,13 @@ private fun BookDetailInspectorPanel(
 
             if (book.tags.isNotEmpty()) {
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
-                Text("Tags", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Text(t("Tags", "Etiquetas"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 Text(book.tags.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
             }
 
             if (book.description.isNotBlank()) {
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
-                Text("Description", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Text(t("Description", "Descripción"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 Text(book.description, style = MaterialTheme.typography.bodySmall, color = Ink.Text.copy(alpha = 0.88f))
             }
         }
@@ -582,14 +595,14 @@ private fun BookDetailInspectorPanel(
         AlertDialog(
             onDismissRequest = { editingMeta = false },
             containerColor = Ink.Surface,
-            title = { Text("Edit Local Book Metadata") },
+            title = { Text(t("Edit Local Book Metadata", "Editar metadatos del libro local")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(380.dp)) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(authors, { authors = it }, label = { Text("Authors (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(series, { series = it }, label = { Text("Series") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(tags, { tags = it }, label = { Text("Tags (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(desc, { desc = it }, label = { Text("Description") }, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(title, { title = it }, label = { Text(t("Title", "Título")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(authors, { authors = it }, label = { Text(t("Authors (comma-separated)", "Autores (separados por comas)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(series, { series = it }, label = { Text(t("Series", "Serie")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(tags, { tags = it }, label = { Text(t("Tags (comma-separated)", "Etiquetas (separadas por comas)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(desc, { desc = it }, label = { Text(t("Description", "Descripción")) }, maxLines = 4, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -605,9 +618,9 @@ private fun BookDetailInspectorPanel(
                         )
                         editingMeta = false
                     },
-                ) { Text("Save") }
+                ) { Text(t("Save", "Guardar")) }
             },
-            dismissButton = { TextButton(onClick = { editingMeta = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { editingMeta = false }) { Text(t("Cancel", "Cancelar")) } },
         )
     }
 }
@@ -626,24 +639,25 @@ private fun BooksFilterInspectorPanel(
     val tags = remember(allBooks) { allBooks.flatMap { it.book.tags }.distinct().sorted().take(16) }
 
     Surface(color = Ink.Surface, modifier = Modifier.width(320.dp).fillMaxHeight()) {
+        val lang = LocalAppLanguage.current
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Display & filter", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Text(t("Display & filter", "Visualización y filtros"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(Symbols.Close, "Close", tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                 }
             }
 
-            DesktopSectionLabel("Layout", topPadding = 14.dp)
+            DesktopSectionLabel(t("Layout", "Diseño"), topPadding = 14.dp)
             CleanSegmentedTray(
                 options = listOf(0, 1, 3, 4, 5, 6),
                 selected = preferences.bookGridColumns,
                 labelOf = {
                     when (it) {
-                        0 -> "Auto"
-                        1 -> "List"
+                        0 -> tr("Auto", "Auto", lang)
+                        1 -> tr("List", "Lista", lang)
                         else -> "$it"
                     }
                 },
@@ -651,7 +665,7 @@ private fun BooksFilterInspectorPanel(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            DesktopSectionLabel("Sort by")
+            DesktopSectionLabel(t("Sort by", "Ordenar por"))
             BookSort.entries.forEach { s ->
                 val active = preferences.bookSort == s
                 Row(
@@ -664,35 +678,35 @@ private fun BooksFilterInspectorPanel(
                         .padding(vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(s.label, style = MaterialTheme.typography.bodyMedium, color = if (active) Ink.Accent else Ink.Text)
+                    Text(s.localizedLabel(), style = MaterialTheme.typography.bodyMedium, color = if (active) Ink.Accent else Ink.Text)
                     if (active) {
-                        Text(if (preferences.bookSortAscending) "Asc ↑" else "Desc ↓", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                        Text(if (preferences.bookSortAscending) t("Asc ↑", "Asc. ↑") else t("Desc ↓", "Desc. ↓"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                     }
                 }
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
             }
 
-            DesktopSectionLabel("Status")
+            DesktopSectionLabel(t("Status", "Estado"))
             CleanSegmentedTray(
                 options = BookStatusFilter.entries,
                 selected = filter.status,
-                labelOf = { it.label },
+                labelOf = { SharedLabels.bookStatusFilter(it.name, lang) },
                 onSelect = { st -> onFilterChange(filter.copy(status = st)) },
                 modifier = Modifier.fillMaxWidth(),
             )
 
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Downloaded only", style = MaterialTheme.typography.bodyMedium)
+                Text(t("Downloaded only", "Solo descargados"), style = MaterialTheme.typography.bodyMedium)
                 Switch(filter.downloadedOnly, { onFilterChange(filter.copy(downloadedOnly = it)) })
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Hide non-PDF books", style = MaterialTheme.typography.bodyMedium)
+                Text(t("Hide non-PDF books", "Ocultar libros sin PDF"), style = MaterialTheme.typography.bodyMedium)
                 Switch(preferences.bookHideNonPdf, { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } })
             }
 
             if (authors.isNotEmpty()) {
-                DesktopSectionLabel("Author")
+                DesktopSectionLabel(t("Author", "Autor"))
                 authors.forEach { a ->
                     val active = filter.author == a
                     Row(
@@ -705,7 +719,7 @@ private fun BooksFilterInspectorPanel(
                 }
             }
             if (series.isNotEmpty()) {
-                DesktopSectionLabel("Series")
+                DesktopSectionLabel(t("Series", "Serie"))
                 series.forEach { s ->
                     val active = filter.series == s
                     Row(
@@ -718,14 +732,14 @@ private fun BooksFilterInspectorPanel(
                 }
             }
             if (tags.isNotEmpty()) {
-                DesktopSectionLabel("Tag")
-                tags.forEach { t ->
-                    val active = filter.tag == t
+                DesktopSectionLabel(t("Tag", "Etiqueta"))
+                tags.forEach { tag ->
+                    val active = filter.tag == tag
                     Row(
-                        Modifier.fillMaxWidth().clickable { onFilterChange(filter.copy(tag = if (active) "" else t)) }.padding(vertical = 7.dp),
+                        Modifier.fillMaxWidth().clickable { onFilterChange(filter.copy(tag = if (active) "" else tag)) }.padding(vertical = 7.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(t, style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
+                        Text(tag, style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
                         if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
                     }
                 }
@@ -760,12 +774,12 @@ fun DesktopShelfmarkWorkspace(
     Row(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
         Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 22.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Browse", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+                Text(t("Browse", "Explorar"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     DesktopSearchBar(
                         value = query,
                         onValueChange = onQueryChange,
-                        placeholder = "Search books to download…",
+                        placeholder = t("Search books to download…", "Buscar libros para descargar…"),
                         modifier = Modifier.width(300.dp),
                     )
                     Button(
@@ -774,7 +788,7 @@ fun DesktopShelfmarkWorkspace(
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     ) {
-                        Text(if (searching) "Searching…" else "Search")
+                        Text(if (searching) t("Searching…", "Buscando…") else t("Search", "Buscar"))
                     }
                 }
             }
@@ -785,13 +799,16 @@ fun DesktopShelfmarkWorkspace(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(Symbols.Browse, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(38.dp))
-                        Text("Connect Shelfmark", style = MaterialTheme.typography.headlineMedium)
+                        Text(t("Connect Shelfmark", "Conectar Shelfmark"), style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            "Search metadata providers, pick PDF/EPUB releases, and track ingest into Calibre-Web.",
+                            t(
+                                "Search metadata providers, pick PDF/EPUB releases, and track ingest into Calibre-Web.",
+                                "Busca en proveedores de metadatos, elige versiones en PDF o EPUB y sigue su importación en Calibre-Web.",
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink.Muted,
                         )
-                        Button(onClick = onOpenServers) { Text("Configure Shelfmark Server") }
+                        Button(onClick = onOpenServers) { Text(t("Configure Shelfmark Server", "Configurar servidor Shelfmark")) }
                     }
                 }
             } else {
@@ -805,14 +822,14 @@ fun DesktopShelfmarkWorkspace(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("ACTIVE DOWNLOADS (${activeDownloads.size})", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                            Text(t("ACTIVE DOWNLOADS (${activeDownloads.size})", "DESCARGAS ACTIVAS (${activeDownloads.size})"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                             activeDownloads.forEach { item ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Column(Modifier.weight(1f)) {
                                         Text(item.title, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.label, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                        Text(item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                     }
-                                    TextButton(onClick = { onCancelDownload(item.id) }) { Text("Cancel") }
+                                    TextButton(onClick = { onCancelDownload(item.id) }) { Text(t("Cancel", "Cancelar")) }
                                 }
                             }
                         }
@@ -822,7 +839,11 @@ fun DesktopShelfmarkWorkspace(
                 if (searchResults.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            if (searching) "Searching metadata providers…" else "Search for a title or author above to browse releases.",
+                            if (searching) {
+                                t("Searching metadata providers…", "Buscando en proveedores de metadatos…")
+                            } else {
+                                t("Search for a title or author above to browse releases.", "Busca un título o autor arriba para explorar las versiones disponibles.")
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink.Muted,
                         )
@@ -849,7 +870,7 @@ fun DesktopShelfmarkWorkspace(
                                         Text(book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
                                         if (match != null) {
                                             Surface(color = Ink.Accent.copy(alpha = 0.2f), shape = RoundedCornerShape(6.dp)) {
-                                                Text("In library", style = MaterialTheme.typography.labelSmall, color = Ink.Accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                                Text(t("In library", "En la biblioteca"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                             }
                                         }
                                     }
@@ -860,9 +881,9 @@ fun DesktopShelfmarkWorkspace(
                                     }
                                 }
                                 if (match != null) {
-                                    OutlinedButton(onClick = { onOpenInLibrary(match) }) { Text("Open in Library") }
+                                    OutlinedButton(onClick = { onOpenInLibrary(match) }) { Text(t("Open in Library", "Abrir en la biblioteca")) }
                                 } else {
-                                    Text("Inspect releases →", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                                    Text(t("Inspect releases →", "Ver versiones →"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                                 }
                             }
                         }
@@ -873,15 +894,16 @@ fun DesktopShelfmarkWorkspace(
 
         // Right-hand Releases Inspector
         if (selectedBook != null) {
+            val lang = LocalAppLanguage.current
             VerticalDivider(color = Ink.Line)
             Surface(color = Ink.Surface, modifier = Modifier.width(360.dp).fillMaxHeight()) {
                 Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("RELEASES", style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.1.sp), color = Ink.Muted)
+                    Text(t("RELEASES", "VERSIONES"), style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.1.sp), color = Ink.Muted)
                     Text(selectedBook.title, style = MaterialTheme.typography.titleLarge, color = Ink.Text)
                     CleanSegmentedTray(
                         options = listOf("ALL", "PDF", "EPUB"),
                         selected = formatFilter,
-                        labelOf = { it },
+                        labelOf = { if (it == "ALL") tr("All", "Todos", lang) else it },
                         onSelect = onFormatFilterChange,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -895,7 +917,7 @@ fun DesktopShelfmarkWorkspace(
                             CircularProgressIndicator(color = Ink.Accent)
                         }
                     } else if (filtered.isEmpty()) {
-                        Text("No matching releases found.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        Text(t("No matching releases found.", "No se han encontrado versiones coincidentes."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(filtered) { rel ->
@@ -923,7 +945,7 @@ fun DesktopShelfmarkWorkspace(
                                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text("Send to Shelfmark")
+                                        Text(t("Send to Shelfmark", "Enviar a Shelfmark"))
                                     }
                                 }
                             }

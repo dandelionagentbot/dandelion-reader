@@ -131,6 +131,58 @@ class DesktopPortTest {
     }
 
     @Test
+    fun desktopLanguagePreferencePersistsAndRendersCastilianSpanishSettings() {
+        val prefsFile = File(temp.root, "lang_prefs.json")
+        val prefs = DesktopPreferences(prefsFile)
+        assertEquals(app.dandelion.reader.i18n.AppLanguage.ENGLISH, prefs.current.appLanguage)
+
+        prefs.update { it.copy(appLanguage = app.dandelion.reader.i18n.AppLanguage.SPANISH_ES) }
+        assertEquals(app.dandelion.reader.i18n.AppLanguage.SPANISH_ES, app.dandelion.reader.i18n.AppI18n.currentLanguage)
+
+        val reloaded = DesktopPreferences(prefsFile).current
+        assertEquals(app.dandelion.reader.i18n.AppLanguage.SPANISH_ES, reloaded.appLanguage)
+
+        assertEquals(
+            listOf("Biblioteca", "Leyendo", "Explorar", "Descargados"),
+            listOf(
+                SidebarItemId.NAV_BOOKS_LIBRARY,
+                SidebarItemId.NAV_BOOKS_READING,
+                SidebarItemId.NAV_BOOKS_BROWSE,
+                SidebarItemId.NAV_BOOKS_DOWNLOADED,
+            ).map { app.dandelion.reader.i18n.SharedLabels.desktopSidebarItem(it.name, app.dandelion.reader.i18n.AppLanguage.SPANISH_ES) },
+        )
+
+        val paths = DesktopPaths(File(temp.root, "AppDataLang"), File(temp.root, "Documents/DandelionReader"))
+        val scene = androidx.compose.ui.ImageComposeScene(width = 900, height = 1000, density = androidx.compose.ui.unit.Density(2f)) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(
+                theme = AppTheme.GREEN,
+                language = app.dandelion.reader.i18n.AppLanguage.SPANISH_ES,
+            ) {
+                app.dandelion.reader.ui.DesktopSettingsView(
+                    preferences = reloaded,
+                    paths = paths,
+                    activeCalibre = null,
+                    shelfmarkConnection = null,
+                    activeSuwayomi = null,
+                    onUpdatePreferences = {},
+                    onOpenLeftColumnCustomizer = {},
+                    onOpenServers = {},
+                    onImportPdf = {},
+                )
+            }
+        }
+        try {
+            val img = scene.render(0L)
+            val bytes = img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes
+            assertNotNull(bytes)
+            assertTrue(bytes!!.size > 1024)
+        } finally {
+            scene.close()
+            app.dandelion.reader.i18n.AppI18n.currentLanguage = app.dandelion.reader.i18n.AppLanguage.ENGLISH
+        }
+    }
+
+    @Test
     fun pdfEngineAndLocalImportWorkEndToEnd() = runBlocking {
         val samplePdf = File(temp.root, "Field Notes.pdf")
         createSamplePdf(samplePdf)

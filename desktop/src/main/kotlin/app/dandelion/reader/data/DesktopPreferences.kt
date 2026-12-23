@@ -1,5 +1,7 @@
 package app.dandelion.reader.data
 
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +79,7 @@ fun normalizeSidebarItems(raw: List<SidebarItemConfig>): List<SidebarItemConfig>
 
 data class DesktopAppPreferences(
     val appTheme: AppTheme = AppTheme.GREEN,
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val readerMiniHud: Boolean = false,
     val bookGridColumns: Int = 0, // 0 = auto-fit, 1 = list, 2..6 = fixed columns
     val bookSort: BookSort = BookSort.ALPHABETICAL,
@@ -126,7 +129,7 @@ data class DesktopAppPreferences(
 )
 
 class DesktopPreferences(private val file: File) {
-    private val mutable = MutableStateFlow(load())
+    private val mutable = MutableStateFlow(load().also { AppI18n.currentLanguage = it.appLanguage })
     val values: StateFlow<DesktopAppPreferences> = mutable.asStateFlow()
 
     val current: DesktopAppPreferences get() = mutable.value
@@ -135,6 +138,7 @@ class DesktopPreferences(private val file: File) {
     fun update(transform: (DesktopAppPreferences) -> DesktopAppPreferences) {
         val next = transform(mutable.value)
         val normalized = next.copy(sidebarItems = normalizeSidebarItems(next.sidebarItems))
+        AppI18n.currentLanguage = normalized.appLanguage
         mutable.value = normalized
         save(normalized)
     }
@@ -169,6 +173,7 @@ class DesktopPreferences(private val file: File) {
 
             DesktopAppPreferences(
                 appTheme = runCatching { AppTheme.valueOf(j.optString("appTheme")) }.getOrDefault(AppTheme.GREEN),
+                appLanguage = AppLanguage.fromStored(j.optString("appLanguage", "")),
                 readerMiniHud = j.optBoolean("readerMiniHud", false),
                 bookGridColumns = j.optInt("bookGridColumns", 0).coerceIn(0, 6),
                 bookSort = runCatching { BookSort.valueOf(j.optString("bookSort")) }.getOrDefault(BookSort.ALPHABETICAL),
@@ -235,6 +240,7 @@ class DesktopPreferences(private val file: File) {
         }
         val json = JSONObject()
             .put("appTheme", p.appTheme.name)
+            .put("appLanguage", p.appLanguage.code)
             .put("readerMiniHud", p.readerMiniHud)
             .put("bookGridColumns", p.bookGridColumns)
             .put("bookSort", p.bookSort.name)

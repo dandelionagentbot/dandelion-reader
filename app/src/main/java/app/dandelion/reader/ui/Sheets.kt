@@ -44,6 +44,11 @@ import androidx.compose.ui.semantics.selected
 import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.formatLocalizedRelativeDate
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.AppUpdateState
 import java.time.Instant
 import java.time.LocalDate
@@ -173,7 +178,7 @@ fun BookDetailSheet(
                     Spacer(Modifier.height(8.dp))
                     val primaryAuthor = item.book.authors.firstOrNull()?.takeIf { it.isNotBlank() }
                     Text(
-                        item.book.author.ifBlank { if (item.book.isLocal) "Local PDF" else "" },
+                        item.book.author.ifBlank { if (item.book.isLocal) t("Local PDF", "PDF local") else "" },
                         color = if (primaryAuthor != null) Ink.Accent else Ink.Muted,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = if (primaryAuthor != null) {
@@ -228,9 +233,9 @@ fun BookDetailSheet(
             item.progress?.takeIf { it.started }?.let { progress ->
                 Spacer(Modifier.height(24.dp))
                 val pageText = when {
-                    progress.finished -> "Finished"
-                    progress.pageCount > 0 -> "Page ${progress.page + 1} of ${progress.pageCount}"
-                    else -> "Page ${progress.page + 1}"
+                    progress.finished -> t("Finished", "Terminado")
+                    progress.pageCount > 0 -> t("Page ${progress.page + 1} of ${progress.pageCount}", "Página ${progress.page + 1} de ${progress.pageCount}")
+                    else -> t("Page ${progress.page + 1}", "Página ${progress.page + 1}")
                 }
                 Row { Text(pageText, color = Ink.Muted, style = MaterialTheme.typography.bodySmall); Spacer(Modifier.weight(1f)); Text("${(progress.fraction * 100).roundToInt()}%", color = Ink.Accent, style = MaterialTheme.typography.bodySmall) }
                 LinearProgressIndicator(progress = { progress.fraction }, Modifier.fillMaxWidth().padding(top = 10.dp).height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
@@ -239,7 +244,7 @@ fun BookDetailSheet(
             val local = item.download?.state == DownloadEntity.READY
             if (item.book.pdfUrl != null || local) {
                 Button({ dismiss(); vm.open(item) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(14.dp)) {
-                    Text(if (item.progress?.started == true && !item.progress.finished) "Resume reading" else "Read PDF")
+                    Text(if (item.progress?.started == true && !item.progress.finished) t("Resume reading", "Seguir leyendo") else t("Read PDF", "Leer PDF"))
                     Spacer(Modifier.width(10.dp)); Icon(Symbols.Forward, null, Modifier.size(18.dp))
                 }
                 if (local) {
@@ -249,18 +254,18 @@ fun BookDetailSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SecondarySheetButton(
-                            label = "Share PDF",
+                            label = t("Share PDF", "Compartir PDF"),
                             icon = Symbols.Share,
-                            description = "Share PDF",
+                            description = t("Share PDF", "Compartir PDF"),
                             modifier = Modifier.weight(1f),
                         ) {
                             dismiss()
                             onSharePdf(item)
                         }
                         SecondarySheetButton(
-                            label = "Export PDF",
+                            label = t("Export PDF", "Exportar PDF"),
                             icon = Symbols.Export,
-                            description = "Export PDF to Downloads",
+                            description = t("Export PDF to Downloads", "Exportar PDF a Descargas"),
                             modifier = Modifier.weight(1f),
                         ) {
                             dismiss()
@@ -270,28 +275,31 @@ fun BookDetailSheet(
                     Spacer(Modifier.height(6.dp))
                 }
                 if (item.book.isLocal) {
-                    ActionRow("Edit details", Symbols.Edit, "Title, author, series, and tags") { editingLocal = true }
-                    ActionRow("Remove from library", Symbols.Delete, formatBytes(item.book.pdfBytes)) { confirmRemoveLocal = true }
+                    ActionRow(t("Edit details", "Editar detalles"), Symbols.Edit, t("Title, author, series, and tags", "Título, autor, serie y etiquetas")) { editingLocal = true }
+                    ActionRow(t("Remove from library", "Quitar de la biblioteca"), Symbols.Delete, formatBytes(item.book.pdfBytes)) { confirmRemoveLocal = true }
                 } else if (local) {
-                    ActionRow("Remove download", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
+                    ActionRow(t("Remove download", "Eliminar descarga"), Symbols.Delete, t("Keeps your reading progress", "Conserva tu progreso de lectura")) { vm.removeDownload(item.book.id); dismiss() }
                 } else if (item.download?.active == true) {
-                    ActionRow("Cancel download", Symbols.Close) { vm.cancelDownload(item.book.id); dismiss() }
+                    ActionRow(t("Cancel download", "Cancelar descarga"), Symbols.Close) { vm.cancelDownload(item.book.id); dismiss() }
                 } else {
-                    ActionRow("Download PDF", Symbols.Download, item.book.pdfBytes.takeIf { it > 0 }?.let(::formatBytes)) { dismiss(); vm.download(item) }
+                    ActionRow(t("Download PDF", "Descargar PDF"), Symbols.Download, item.book.pdfBytes.takeIf { it > 0 }?.let(::formatBytes)) { dismiss(); vm.download(item) }
                 }
             } else {
                 val otherFormats = item.book.formats.filterNot { it.equals("PDF", ignoreCase = true) }
                 val message = if (otherFormats.isNotEmpty()) {
-                    "PDF unavailable · Available on server as ${otherFormats.joinToString(", ")}"
+                    t(
+                        "PDF unavailable · Available on server as ${otherFormats.joinToString(", ")}",
+                        "PDF no disponible · Disponible en el servidor como ${otherFormats.joinToString(", ")}",
+                    )
                 } else {
-                    "PDF unavailable"
+                    t("PDF unavailable", "PDF no disponible")
                 }
                 Text(message, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
             }
-            if (!local && !item.book.isLocal && item.download?.path != null) ActionRow("Remove local copy", Symbols.Delete, "Keeps your reading progress") { vm.removeDownload(item.book.id); dismiss() }
+            if (!local && !item.book.isLocal && item.download?.path != null) ActionRow(t("Remove local copy", "Eliminar copia local"), Symbols.Delete, t("Keeps your reading progress", "Conserva tu progreso de lectura")) { vm.removeDownload(item.book.id); dismiss() }
             if (item.progress?.started == true) {
-                ActionRow("Start again", Symbols.Restart) { dismiss(); vm.restart(item) }
-                ActionRow("Mark as unread", Symbols.Unread) { vm.unread(item.book.id); dismiss() }
+                ActionRow(t("Start again", "Empezar de nuevo"), Symbols.Restart) { dismiss(); vm.restart(item) }
+                ActionRow(t("Mark as unread", "Marcar como no leído"), Symbols.Unread) { vm.unread(item.book.id); dismiss() }
             }
             if (item.book.description.isNotBlank()) {
                 HorizontalDivider(Modifier.padding(vertical = 20.dp), color = Ink.Line)
@@ -309,16 +317,23 @@ fun BookDetailSheet(
     if (confirmRemoveLocal) {
         AlertDialog(
             onDismissRequest = { confirmRemoveLocal = false },
-            title = { Text("Remove local PDF?") },
-            text = { Text("Removes \"${item.book.title}\", its reading progress, and bookmarks from Dandelion Reader.") },
+            title = { Text(t("Remove local PDF?", "¿Quitar el PDF local?")) },
+            text = {
+                Text(
+                    t(
+                        "Removes \"${item.book.title}\", its reading progress, and bookmarks from Dandelion Reader.",
+                        "Elimina \"${item.book.title}\", su progreso de lectura y sus marcadores de Dandelion Reader.",
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton({
                     confirmRemoveLocal = false
                     vm.removeLocalBook(item.book.id)
                     dismiss()
-                }) { Text("Remove", color = Ink.Error) }
+                }) { Text(t("Remove", "Quitar"), color = Ink.Error) }
             },
-            dismissButton = { TextButton({ confirmRemoveLocal = false }) { Text("Cancel") } },
+            dismissButton = { TextButton({ confirmRemoveLocal = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -348,7 +363,7 @@ private fun EditLocalBookMetadataDialog(
     var description by rememberSaveable(book.id) { mutableStateOf(book.description) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit book details") },
+        title = { Text(t("Edit book details", "Editar detalles del libro")) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -357,35 +372,35 @@ private fun EditLocalBookMetadataDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Title") },
+                    label = { Text(t("Title", "Título")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = authors,
                     onValueChange = { authors = it },
-                    label = { Text("Author(s) (comma-separated)") },
+                    label = { Text(t("Author(s) (comma-separated)", "Autor(es) (separados por comas)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = series,
                     onValueChange = { series = it },
-                    label = { Text("Series") },
+                    label = { Text(t("Series", "Serie")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = tags,
                     onValueChange = { tags = it },
-                    label = { Text("Tags (comma-separated)") },
+                    label = { Text(t("Tags (comma-separated)", "Etiquetas (separadas por comas)")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
-                    label = { Text("Notes / description") },
+                    label = { Text(t("Notes / description", "Notas / descripción")) },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
@@ -396,9 +411,9 @@ private fun EditLocalBookMetadataDialog(
             TextButton(
                 onClick = { onSave(title, authors, series, tags, description) },
                 enabled = title.isNotBlank(),
-            ) { Text("Save", color = Ink.Accent) }
+            ) { Text(t("Save", "Guardar"), color = Ink.Accent) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel", "Cancelar")) } },
         containerColor = Ink.Surface,
     )
 }
@@ -421,21 +436,21 @@ fun SettingsSheet(
     var confirmRemoveAll by remember { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Text(t("Settings", "Ajustes"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            SectionLabel("Reading", topPadding = 16.dp)
-            Text("Default reading mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            SectionLabel(t("Reading", "Lectura"), topPadding = 16.dp)
+            Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             ModePicker(preferences.mode, vm::mode)
 
             Spacer(Modifier.height(16.dp))
-            Text("Page appearance", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             PageThemePicker(preferences.pageTheme, vm::pageTheme)
 
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                 Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
@@ -445,13 +460,13 @@ fun SettingsSheet(
             )
 
             Spacer(Modifier.height(4.dp))
-            ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", preferences.pdfTapZones, vm::pdfTapZones)
-            ReaderSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", preferences.cropMargins, vm::cropMargins)
-            ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", preferences.pdfDoublePageLandscape, vm::pdfDoublePageLandscape)
+            ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), preferences.pdfTapZones, vm::pdfTapZones)
+            ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), preferences.cropMargins, vm::cropMargins)
+            ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), preferences.pdfDoublePageLandscape, vm::pdfDoublePageLandscape)
             if (preferences.mode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageLandscape) {
-                ReaderSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", preferences.pdfDoublePageRtl, vm::pdfDoublePageRtl)
+                ReaderSettingsSwitchRow(t("Right-to-left spreads", "Doble página de derecha a izquierda"), t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"), preferences.pdfDoublePageRtl, vm::pdfDoublePageRtl)
             }
-            ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", preferences.keepAwake, vm::keepAwake)
+            ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), preferences.keepAwake, vm::keepAwake)
 
             if (stats.total > 0 || history.totalDurationMs > 0L) {
                 Spacer(Modifier.height(16.dp))
@@ -464,9 +479,9 @@ fun SettingsSheet(
                         .padding(vertical = 12.dp, horizontal = 14.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        StatCell(stats.total.toString(), "Books", Modifier.weight(1f))
-                        StatCell(stats.reading.toString(), "Reading", Modifier.weight(1f))
-                        StatCell(stats.finished.toString(), "Finished", Modifier.weight(1f))
+                        StatCell(stats.total.toString(), t("Books", "Libros"), Modifier.weight(1f))
+                        StatCell(stats.reading.toString(), t("Reading", "Leyendo"), Modifier.weight(1f))
+                        StatCell(stats.finished.toString(), t("Finished", "Terminados"), Modifier.weight(1f))
                     }
                     HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Ink.Line.copy(alpha = .7f), thickness = .5.dp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -474,22 +489,28 @@ fun SettingsSheet(
                         Spacer(Modifier.width(8.dp))
                         val historyHint = when {
                             history.totalDurationMs > 0L && history.streakDays > 0 ->
-                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak"
+                                t(
+                                    "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
+                                    "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
+                                )
                             history.totalDurationMs > 0L ->
-                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages"
-                            else -> "Reading statistics & history"
+                                t(
+                                    "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
+                                    "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
+                                )
+                            else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
                         }
                         Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Symbols.Forward, "Open reading history", Modifier.size(15.dp), tint = Ink.Accent)
+                        Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
                     }
                 }
             }
 
-            SectionLabel("Library")
+            SectionLabel(t("Library", "Biblioteca"))
             if (connection == null) {
-                Text("No Calibre-Web server connected", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(4.dp))
-                ActionRow("Connect server", Symbols.Server) { dismiss(); vm.addServer(true) }
+                ActionRow(t("Connect server", "Conectar servidor"), Symbols.Server) { dismiss(); vm.addServer(true) }
             } else {
                 if (servers.size > 1) {
                     servers.forEach { server ->
@@ -500,17 +521,17 @@ fun SettingsSheet(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val routeHint = if (server.allRoutes.size > 1) "${server.endpoint} · ${server.allRoutes.size} routes" else server.endpoint
+                                val routeHint = if (server.allRoutes.size > 1) t("${server.endpoint} · ${server.allRoutes.size} routes", "${server.endpoint} · ${server.allRoutes.size} rutas") else server.endpoint
                                 Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if (active) Icon(Symbols.Check, "Active server", Modifier.size(18.dp), tint = Ink.Accent)
+                            if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
                 } else {
                     Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
                     val endpointLine = connection?.let { c ->
-                        if (c.allRoutes.size > 1) "${c.endpoint} · ${c.allRoutes.size} routes" else c.endpoint
+                        if (c.allRoutes.size > 1) t("${c.endpoint} · ${c.allRoutes.size} routes", "${c.endpoint} · ${c.allRoutes.size} rutas") else c.endpoint
                     }.orEmpty()
                     Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                     if (!connection?.username.isNullOrBlank()) {
@@ -518,21 +539,21 @@ fun SettingsSheet(
                     }
                 }
 
-                ActionRow("Edit server", Symbols.Server) { dismiss(); vm.editConnection(true) }
-                ActionRow("Add server", Symbols.Add) { dismiss(); vm.addServer(true) }
+                ActionRow(t("Edit server", "Editar servidor"), Symbols.Server) { dismiss(); vm.editConnection(true) }
+                ActionRow(t("Add server", "Añadir servidor"), Symbols.Add) { dismiss(); vm.addServer(true) }
             }
 
-            ActionRow("Open local PDF", Symbols.File, "Import one or more PDFs from this device") { onOpenLocalPdf() }
+            ActionRow(t("Open local PDF", "Abrir PDF local"), Symbols.File, t("Import one or more PDFs from this device", "Importa uno o varios PDF desde este dispositivo")) { onOpenLocalPdf() }
             if (stats.removableDownloadsCount > 0 && connection != null) {
-                val noun = if (stats.removableDownloadsCount == 1) "book" else "books"
-                ActionRow("Remove all downloads", Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
+                val noun = if (stats.removableDownloadsCount == 1) t("book", "libro") else t("books", "libros")
+                ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
             }
 
             SectionLabel("Shelfmark")
             if (shelfmarkConnection == null) {
-                Text("Search and send books straight to Calibre-Web-Automated", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(t("Search and send books straight to Calibre-Web-Automated", "Busca y envía libros directamente a Calibre-Web-Automated"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(4.dp))
-                ActionRow("Connect Shelfmark", Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+                ActionRow(t("Connect Shelfmark", "Conectar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
             } else {
                 Text(shelfmarkConnection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
                 Text(shelfmarkConnection?.normalizedEndpoint.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -543,12 +564,13 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                ActionRow("Edit Shelfmark", Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+                ActionRow(t("Edit Shelfmark", "Editar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
             }
 
             GlobalSettingsSection(
                 prefs = preferences,
                 onSelectTheme = vm::appTheme,
+                onSelectLanguage = vm::appLanguage,
                 onVolumeKeyNav = vm::volumeKeyNavigation,
                 onReaderMiniHud = vm::readerMiniHud,
                 onHapticChapterSwipe = vm::hapticChapterSwipe,
@@ -561,14 +583,21 @@ fun SettingsSheet(
     if (confirmRemoveAll) {
         AlertDialog(
             onDismissRequest = { confirmRemoveAll = false },
-            title = { Text("Remove all downloads?") },
-            text = { Text("Frees ${formatBytes(stats.removableDownloadsBytes)} on this device. Local imported PDFs and your reading progress will be kept.") },
+            title = { Text(t("Remove all downloads?", "¿Eliminar todas las descargas?")) },
+            text = {
+                Text(
+                    t(
+                        "Frees ${formatBytes(stats.removableDownloadsBytes)} on this device. Local imported PDFs and your reading progress will be kept.",
+                        "Libera ${formatBytes(stats.removableDownloadsBytes)} en este dispositivo. Los PDF locales importados y tu progreso de lectura se conservarán.",
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton({ confirmRemoveAll = false; vm.removeAllDownloads(); dismiss() }) {
-                    Text("Remove", color = Ink.Error)
+                    Text(t("Remove", "Eliminar"), color = Ink.Error)
                 }
             },
-            dismissButton = { TextButton({ confirmRemoveAll = false }) { Text("Cancel") } },
+            dismissButton = { TextButton({ confirmRemoveAll = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -596,7 +625,7 @@ fun PageThemePicker(selected: PageTheme, onSelect: (PageTheme) -> Unit) {
                     PageThemeSwatch(theme, active)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        theme.label,
+                        theme.localizedLabel(),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (active) Ink.Accent else Ink.Muted,
                         maxLines = 1,
@@ -628,31 +657,36 @@ fun PageThemeSwatch(theme: PageTheme, active: Boolean) {
 fun GlobalSettingsSection(
     prefs: AppPreferences,
     onSelectTheme: (AppTheme) -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit = {},
     onVolumeKeyNav: (Boolean) -> Unit,
     onReaderMiniHud: (Boolean) -> Unit,
     onHapticChapterSwipe: (Boolean) -> Unit,
     updater: AndroidAppUpdater? = (LocalContext.current.applicationContext as? DandelionApplication)?.appUpdater,
 ) {
-    SectionLabel("Global settings")
-    Text("App theme", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+    SectionLabel(t("Global settings", "Ajustes globales"))
+    Text(t("App theme", "Tema de la aplicación"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(10.dp))
     AppThemePicker(prefs.appTheme, onSelectTheme)
+    Spacer(Modifier.height(14.dp))
+    Text(t("Language", "Idioma"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(10.dp))
+    AppLanguagePicker(prefs.appLanguage, onSelectLanguage)
     Spacer(Modifier.height(12.dp))
     ReaderSettingsSwitchRow(
-        title = "Volume-key page turning",
-        subtitle = "Turn pages or scroll with hardware volume buttons",
+        title = t("Volume-key page turning", "Pasar página con los botones de volumen"),
+        subtitle = t("Turn pages or scroll with hardware volume buttons", "Pasa página o desplázate con los botones físicos de volumen"),
         checked = prefs.volumeKeyNavigation,
         onCheckedChange = onVolumeKeyNav,
     )
     ReaderSettingsSwitchRow(
-        title = "Always-on mini-HUD",
-        subtitle = "Show subtle page, clock, and battery strip while reading",
+        title = t("Always-on mini-HUD", "Mini-HUD siempre visible"),
+        subtitle = t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con página, hora y batería al leer"),
         checked = prefs.readerMiniHud,
         onCheckedChange = onReaderMiniHud,
     )
     ReaderSettingsSwitchRow(
-        title = "Haptic feedback on chapter swipe",
-        subtitle = "Subtle vibration when swiping a chapter to mark read",
+        title = t("Haptic feedback on chapter swipe", "Vibración al deslizar capítulos"),
+        subtitle = t("Subtle vibration when swiping a chapter to mark read", "Vibración sutil al deslizar un capítulo para marcarlo como leído"),
         checked = prefs.hapticChapterSwipe,
         onCheckedChange = onHapticChapterSwipe,
     )
@@ -668,6 +702,44 @@ fun GlobalSettingsSection(
 }
 
 @Composable
+fun AppLanguagePicker(selected: AppLanguage, onSelect: (AppLanguage) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Ink.Raised, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        AppLanguage.entries.forEach { lang ->
+            val active = lang == selected
+            Surface(
+                onClick = { onSelect(lang) },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .semantics { this.selected = active },
+                shape = RoundedCornerShape(9.dp),
+                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        lang.nativeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun CheckForUpdatesRow(
     state: AppUpdateState,
     currentVersion: String,
@@ -675,11 +747,11 @@ fun CheckForUpdatesRow(
     onInstall: () -> Unit,
 ) {
     val subtitle = when (state) {
-        AppUpdateState.Idle -> "Version $currentVersion · Tap to check"
-        AppUpdateState.Checking -> "Checking GitHub releases…"
-        is AppUpdateState.UpToDate -> "Up to date (v${state.currentVersion})"
-        is AppUpdateState.UpdateAvailable -> "v${state.release.version} available · Tap cloud to update"
-        is AppUpdateState.Downloading -> "Downloading v${state.release.version}… ${(state.progress * 100f).roundToInt()}%"
+        AppUpdateState.Idle -> t("Version $currentVersion · Tap to check", "Versión $currentVersion · Pulsa para comprobar")
+        AppUpdateState.Checking -> t("Checking GitHub releases…", "Comprobando versiones en GitHub…")
+        is AppUpdateState.UpToDate -> t("Up to date (v${state.currentVersion})", "Actualizado (v${state.currentVersion})")
+        is AppUpdateState.UpdateAvailable -> t("v${state.release.version} available · Tap cloud to update", "v${state.release.version} disponible · Pulsa la nube para actualizar")
+        is AppUpdateState.Downloading -> t("Downloading v${state.release.version}… ${(state.progress * 100f).roundToInt()}%", "Descargando v${state.release.version}… ${(state.progress * 100f).roundToInt()}%")
         is AppUpdateState.Installing -> state.status
         is AppUpdateState.NeedsPermission -> state.message
         is AppUpdateState.Error -> state.message
@@ -708,7 +780,7 @@ fun CheckForUpdatesRow(
                 .padding(vertical = 4.dp)
                 .padding(end = 12.dp),
         ) {
-            Text("Check for updates", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+            Text(t("Check for updates", "Buscar actualizaciones"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -762,10 +834,10 @@ fun UpdateCloudButton(
         else -> muted.copy(alpha = 0.42f)
     }
     val description = when {
-        canClick -> "Download and install update"
-        ringProgress != null -> "Updating application"
-        state is AppUpdateState.Checking -> "Checking for updates"
-        else -> "No update available"
+        canClick -> t("Download and install update", "Descargar e instalar actualización")
+        ringProgress != null -> t("Updating application", "Actualizando la aplicación")
+        state is AppUpdateState.Checking -> t("Checking for updates", "Buscando actualizaciones")
+        else -> t("No update available", "No hay actualizaciones disponibles")
     }
 
     Box(
@@ -868,9 +940,9 @@ fun UpdateCloudButton(
 
 @Composable
 fun AboutSettingsSection() {
-    SectionLabel("About")
+    SectionLabel(t("About", "Acerca de"))
     Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
-    Text("Version ${BuildConfig.VERSION_NAME}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+    Text(t("Version ${BuildConfig.VERSION_NAME}", "Versión ${BuildConfig.VERSION_NAME}"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -898,7 +970,7 @@ fun AppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
                             AppThemeSwatch(theme, active)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                theme.label,
+                                theme.localizedLabel(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 maxLines = 1,
@@ -967,21 +1039,29 @@ fun ReadingStatsSheet(
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var filterMode by rememberSaveable { mutableStateOf("all") } // "all", "books", "manga"
+    val lang = LocalAppLanguage.current
     val rawSessions = allSessions ?: history.recentSessions
     val hasMangaSessions = remember(rawSessions) { rawSessions.any { it.bookId.startsWith("manga:") } }
     val hasBookSessions = remember(rawSessions) { rawSessions.any { !it.bookId.startsWith("manga:") } }
-    val activeSummary = remember(history, allSessions, filterMode) {
-        if (allSessions == null || filterMode == "all") history
-        else {
-            val filtered = allSessions.filter { s ->
+    val activeSummary = remember(history, allSessions, filterMode, lang) {
+        if (allSessions == null && filterMode == "all") {
+            summarizeReadingHistory(history.recentSessions, lang = lang).copy(
+                totalDurationMs = history.totalDurationMs,
+                weekDurationMs = history.weekDurationMs,
+                totalPagesRead = history.totalPagesRead,
+                streakDays = history.streakDays,
+            )
+        } else {
+            val base = allSessions ?: history.recentSessions
+            val filtered = if (filterMode == "all") base else base.filter { s ->
                 val isManga = s.bookId.startsWith("manga:")
                 if (filterMode == "manga") isManga else !isManga
             }
-            summarizeReadingHistory(filtered)
+            summarizeReadingHistory(filtered, lang = lang)
         }
     }
     val booksById = remember(books) { books.associateBy { it.book.id } }
-    val fallbackDaily = remember { summarizeReadingHistory(emptyList()).daily }
+    val fallbackDaily = remember(lang) { summarizeReadingHistory(emptyList(), lang = lang).daily }
     val chartDays = remember(activeSummary.daily, fallbackDaily) {
         if (activeSummary.daily.size == 7) activeSummary.daily else fallbackDaily
     }
@@ -989,11 +1069,11 @@ fun ReadingStatsSheet(
     val todayKey = remember { localDayKey(System.currentTimeMillis()) }
 
     ReaderSheet(dismiss = dismiss, fixedHeight = true) {
-        Text("Reading history", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
+        Text(t("Reading history", "Historial de lectura"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
         if (allSessions != null && (hasMangaSessions || hasBookSessions)) {
             Row(Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = filterMode == "all", onClick = { filterMode = "all" }, label = { Text("All") })
-                FilterChip(selected = filterMode == "books", onClick = { filterMode = "books" }, label = { Text("Books") })
+                FilterChip(selected = filterMode == "all", onClick = { filterMode = "all" }, label = { Text(t("All", "Todo")) })
+                FilterChip(selected = filterMode == "books", onClick = { filterMode = "books" }, label = { Text(t("Books", "Libros")) })
                 FilterChip(selected = filterMode == "manga", onClick = { filterMode = "manga" }, label = { Text("Manga") })
             }
         }
@@ -1002,17 +1082,17 @@ fun ReadingStatsSheet(
                 Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(vertical = 14.dp, horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                StatCell(formatReadingDuration(activeSummary.totalDurationMs), "Total time", Modifier.weight(1f))
-                StatCell(if (activeSummary.streakDays > 0) "${activeSummary.streakDays}d" else "0d", "Streak", Modifier.weight(1f))
-                StatCell(activeSummary.totalPagesRead.toString(), "Pages", Modifier.weight(1f))
+                StatCell(formatReadingDuration(activeSummary.totalDurationMs), t("Total time", "Tiempo total"), Modifier.weight(1f))
+                StatCell(if (activeSummary.streakDays > 0) "${activeSummary.streakDays}d" else "0d", t("Streak", "Racha"), Modifier.weight(1f))
+                StatCell(activeSummary.totalPagesRead.toString(), t("Pages", "Páginas"), Modifier.weight(1f))
             }
 
-            SectionLabel("Last 7 days")
+            SectionLabel(t("Last 7 days", "Últimos 7 días"))
             Column(
                 Modifier.fillMaxWidth().background(Ink.Raised.copy(alpha = .55f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
                 Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("This week", color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text(t("This week", "Esta semana"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Text(formatReadingDuration(activeSummary.weekDurationMs), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.height(14.dp))
@@ -1056,9 +1136,16 @@ fun ReadingStatsSheet(
                 }
             }
 
-            SectionLabel("Recent sessions")
+            SectionLabel(t("Recent sessions", "Sesiones recientes"))
             if (activeSummary.recentSessions.isEmpty()) {
-                Text("No reading sessions recorded yet. Open a PDF or manga chapter and read for a bit to start tracking your history.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    t(
+                        "No reading sessions recorded yet. Open a PDF or manga chapter and read for a bit to start tracking your history.",
+                        "Todavía no hay sesiones de lectura registradas. Abre un PDF o un capítulo de manga y lee un rato para empezar a registrar tu historial.",
+                    ),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             } else {
                 activeSummary.recentSessions.forEachIndexed { index, session ->
                     val isManga = session.bookId.startsWith("manga:")
@@ -1076,16 +1163,17 @@ fun ReadingStatsSheet(
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(session.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(2.dp))
+                            val pageUnit = if (session.pagesRead == 1) t("page", "página") else t("pages", "páginas")
                             val range = when {
                                 isManga && (session.endPage < session.startPage || session.pagesRead > (session.endPage - session.startPage + 1)) ->
-                                    "${session.pagesRead} ${if (session.pagesRead == 1) "page" else "pages"}"
-                                session.startPage == session.endPage -> "Page ${session.endPage + 1}"
-                                session.endPage < session.startPage -> "${session.pagesRead} ${if (session.pagesRead == 1) "page" else "pages"}"
-                                else -> "Pages ${session.startPage + 1}–${session.endPage + 1}"
+                                    "${session.pagesRead} $pageUnit"
+                                session.startPage == session.endPage -> t("Page ${session.endPage + 1}", "Página ${session.endPage + 1}")
+                                session.endPage < session.startPage -> "${session.pagesRead} $pageUnit"
+                                else -> t("Pages ${session.startPage + 1}–${session.endPage + 1}", "Páginas ${session.startPage + 1}–${session.endPage + 1}")
                             }
                             Text("$range · ${formatReadingDuration(session.durationMs)}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        Text(formatSessionDate(session.endedAt), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                        Text(formatSessionDate(session.endedAt, lang), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                     }
                     if (index < activeSummary.recentSessions.lastIndex) {
                         HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
@@ -1096,7 +1184,7 @@ fun ReadingStatsSheet(
                     onClick = { confirmClear = true },
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                 ) {
-                    Text("Clear reading history", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                    Text(t("Clear reading history", "Borrar historial de lectura"), color = Ink.Error, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -1105,27 +1193,26 @@ fun ReadingStatsSheet(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear reading history?") },
-            text = { Text("Removes recorded reading sessions and streaks. Your current page in each book will be kept.") },
-            confirmButton = {
-                TextButton({ confirmClear = false; onClearHistory() }) { Text("Clear", color = Ink.Error) }
+            title = { Text(t("Clear reading history?", "¿Borrar el historial de lectura?")) },
+            text = {
+                Text(
+                    t(
+                        "Removes recorded reading sessions and streaks. Your current page in each book will be kept.",
+                        "Elimina las sesiones de lectura y las rachas registradas. Se conservará tu página actual en cada libro.",
+                    ),
+                )
             },
-            dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton({ confirmClear = false; onClearHistory() }) { Text(t("Clear", "Borrar"), color = Ink.Error) }
+            },
+            dismissButton = { TextButton({ confirmClear = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
 }
 
-private fun formatSessionDate(epochMs: Long): String {
-    val zone = ZoneId.systemDefault()
-    val date = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
-    val today = LocalDate.now(zone)
-    return when (date) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
-        else -> date.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
-    }
-}
+private fun formatSessionDate(epochMs: Long, lang: AppLanguage): String =
+    formatLocalizedRelativeDate(epochMs, includeYear = false, lang = lang)
 
 @Composable
 private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
@@ -1172,7 +1259,7 @@ fun ModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
                             Icon(icon, null, Modifier.size(17.dp), tint = if (active) Ink.Accent else Ink.Muted)
                             Spacer(Modifier.width(7.dp))
                             Text(
-                                mode.label,
+                                mode.localizedLabel(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 maxLines = 1,
@@ -1187,9 +1274,9 @@ fun ModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
 }
 
 fun statusFilterLabel(value: String): String = when (value) {
-    "finished" -> "Finished"
-    "reading" -> "Reading"
-    "unread" -> "Unread"
+    "finished" -> tr("Finished", "Terminados")
+    "reading" -> tr("Reading", "Leyendo")
+    "unread" -> tr("Unread", "Sin leer")
     else -> value
 }
 
@@ -1222,12 +1309,12 @@ fun FilterSheet(
     }
 
     ReaderSheet(dismiss) {
-        Text("Display, sort & filter", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Text(t("Display, sort & filter", "Vista, orden y filtros"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text("Layout", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+            Text(t("Layout", "Diseño"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
+                    listOf(0 to t("List", "Lista"), 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
                         FilterChip(
                             selected = ui.gridColumns == cols,
                             onClick = { vm.setBookGridColumns(cols) },
@@ -1238,13 +1325,13 @@ fun FilterSheet(
             }
 
             ReaderSettingsSwitchRow(
-                title = "Group by series",
-                subtitle = "Organize library books under series headers",
+                title = t("Group by series", "Agrupar por serie"),
+                subtitle = t("Organize library books under series headers", "Organiza los libros de la biblioteca bajo cabeceras de serie"),
                 checked = currentQuery.groupBySeries,
                 onCheckedChange = vm::setBookGroupBySeries,
             )
 
-            Text("Sort by", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+            Text(t("Sort by", "Ordenar por"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
             BookSort.entries.forEach { sort ->
                 val active = currentQuery.sort == sort
                 Row(
@@ -1260,7 +1347,7 @@ fun FilterSheet(
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(sort.label, Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    Text(sort.localizedLabel(), Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
                     if (active) {
                         Text(if (currentQuery.ascending) "Asc" else "Desc", color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 6.dp))
                         Icon(if (currentQuery.ascending) Symbols.Up else Symbols.Down, null, Modifier.size(16.dp), tint = Ink.Accent)
@@ -1268,44 +1355,44 @@ fun FilterSheet(
                 }
             }
 
-            Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+            Text(t("Filter", "Filtrar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
             CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                 BookStatusFilter.entries.filter { it != BookStatusFilter.ALL }.forEach { status ->
                     FilterChip(
                         selected = currentQuery.effectiveStatus == status,
                         onClick = { vm.setStatusFilter(if (currentQuery.effectiveStatus == status) BookStatusFilter.ALL else status) },
-                        label = { Text(status.label) },
+                        label = { Text(status.localizedLabel()) },
                     )
                 }
                 FilterChip(
                     selected = currentQuery.downloadedOnly,
                     onClick = { vm.setDownloadedOnly(!currentQuery.downloadedOnly) },
-                    label = { Text("Downloaded only") },
+                    label = { Text(t("Downloaded only", "Solo descargados")) },
                 )
                 FilterChip(
                     selected = currentQuery.hideNonPdf,
                     onClick = { vm.setBookHideNonPdf(!currentQuery.hideNonPdf) },
-                    label = { Text("PDF only") },
+                    label = { Text(t("PDF only", "Solo PDF")) },
                 )
             }
 
-            Text("By facet", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+            Text(t("By facet", "Por categoría"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = facet == "author",
                         onClick = { facet = "author"; queryState.clearText() },
-                        label = { Text(if (currentQuery.effectiveAuthor.isNotBlank()) "Authors •" else "Authors") },
+                        label = { Text(if (currentQuery.effectiveAuthor.isNotBlank()) t("Authors •", "Autores •") else t("Authors", "Autores")) },
                     )
                     FilterChip(
                         selected = facet == "series",
                         onClick = { facet = "series"; queryState.clearText() },
-                        label = { Text(if (currentQuery.effectiveSeries.isNotBlank()) "Series •" else "Series") },
+                        label = { Text(if (currentQuery.effectiveSeries.isNotBlank()) t("Series •", "Series •") else t("Series", "Series")) },
                     )
                     FilterChip(
                         selected = facet == "tag",
                         onClick = { facet = "tag"; queryState.clearText() },
-                        label = { Text(if (currentQuery.effectiveTag.isNotBlank()) "Tags •" else "Tags") },
+                        label = { Text(if (currentQuery.effectiveTag.isNotBlank()) t("Tags •", "Etiquetas •") else t("Tags", "Etiquetas")) },
                     )
                 }
             }
@@ -1313,9 +1400,9 @@ fun FilterSheet(
             SearchField(
                 state = queryState,
                 placeholder = when (facet) {
-                    "author" -> "Find an author"
-                    "series" -> "Find a series"
-                    else -> "Find a tag"
+                    "author" -> t("Find an author", "Buscar un autor")
+                    "series" -> t("Find a series", "Buscar una serie")
+                    else -> t("Find a tag", "Buscar una etiqueta")
                 },
                 containerColor = Ink.Raised.copy(alpha = .65f),
             )
@@ -1337,9 +1424,9 @@ fun FilterSheet(
                     ) {
                         Text(
                             when (facet) {
-                                "author" -> "No matching authors"
-                                "series" -> "No series found in this library"
-                                else -> "No matching tags"
+                                "author" -> t("No matching authors", "No hay autores que coincidan")
+                                "series" -> t("No series found in this library", "No hay series en esta biblioteca")
+                                else -> t("No matching tags", "No hay etiquetas que coincidan")
                             },
                             color = Ink.Muted,
                             style = MaterialTheme.typography.bodySmall,
@@ -1365,7 +1452,7 @@ fun FilterSheet(
                             ) {
                                 Text(value, Modifier.weight(1f), color = if (isSelected) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(count.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 8.dp))
-                                if (isSelected) Icon(Symbols.Check, "Selected", Modifier.size(17.dp), tint = Ink.Accent)
+                                if (isSelected) Icon(Symbols.Check, t("Selected", "Seleccionado"), Modifier.size(17.dp), tint = Ink.Accent)
                             }
                         }
                     }
@@ -1375,7 +1462,7 @@ fun FilterSheet(
             if (currentQuery.hasActiveFilters) {
                 Spacer(Modifier.height(14.dp))
                 HorizontalDivider(color = Ink.Line)
-                TextButton(vm::clearFilters) { Text("Reset all filters", color = Ink.Error) }
+                TextButton(vm::clearFilters) { Text(t("Reset all filters", "Restablecer todos los filtros"), color = Ink.Error) }
             }
         }
     }
@@ -1392,24 +1479,24 @@ fun DownloadSheet(item: LibraryBook, vm: LibraryViewModel, dismiss: () -> Unit) 
             Text(item.book.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
             Text(when {
-                download == null -> "Download not active."
-                download.state == DownloadEntity.FAILED -> download.error ?: "Download interrupted. Try again."
-                download.state == DownloadEntity.READY -> "Available offline"
-                download.state == DownloadEntity.QUEUED -> if (download.error == null) "Preparing download…" else "Waiting to retry…"
-                else -> "Saving for offline reading…"
+                download == null -> t("Download not active.", "Descarga inactiva.")
+                download.state == DownloadEntity.FAILED -> download.error ?: t("Download interrupted. Try again.", "Descarga interrumpida. Inténtalo de nuevo.")
+                download.state == DownloadEntity.READY -> t("Available offline", "Disponible sin conexión")
+                download.state == DownloadEntity.QUEUED -> if (download.error == null) t("Preparing download…", "Preparando descarga…") else t("Waiting to retry…", "Esperando para reintentar…")
+                else -> t("Saving for offline reading…", "Guardando para lectura sin conexión…")
             }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(22.dp))
             if (active) {
                 val dl = download!!
                 if (dl.total > 0) {
                     LinearProgressIndicator(progress = { (dl.bytes.toFloat() / dl.total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line, drawStopIndicator = {})
-                    val summary = if (dl.bytes <= dl.total) "${formatBytes(dl.bytes)} of ${formatBytes(dl.total)}" else formatBytes(dl.bytes)
+                    val summary = if (dl.bytes <= dl.total) t("${formatBytes(dl.bytes)} of ${formatBytes(dl.total)}", "${formatBytes(dl.bytes)} de ${formatBytes(dl.total)}") else formatBytes(dl.bytes)
                     Text(summary, Modifier.padding(top = 10.dp), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line)
-                TextButton({ vm.cancelDownload(item.book.id) }, Modifier.padding(top = 14.dp)) { Text("Cancel download") }
+                TextButton({ vm.cancelDownload(item.book.id) }, Modifier.padding(top = 14.dp)) { Text(t("Cancel download", "Cancelar descarga")) }
             } else if (download == null || download.state == DownloadEntity.FAILED) {
-                Button({ vm.download(item) }, shape = RoundedCornerShape(14.dp)) { Text(if (download == null) "Download PDF" else "Try again") }
-            } else TextButton(dismiss) { Text("Done") }
+                Button({ vm.download(item) }, shape = RoundedCornerShape(14.dp)) { Text(if (download == null) t("Download PDF", "Descargar PDF") else t("Try again", "Reintentar")) }
+            } else TextButton(dismiss) { Text(t("Done", "Hecho")) }
         }
     }
 }

@@ -3,10 +3,15 @@ package app.dandelion.reader.ui
 import android.app.Application
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.ShelfmarkRepository
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.SharedLabels
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -38,6 +43,11 @@ enum class ShelfmarkReleaseSort(val label: String) {
     SIZE_ASC("Smallest"),
     SIZE_DESC("Largest"),
 }
+
+@Composable
+@ReadOnlyComposable
+fun ShelfmarkReleaseSort.localizedLabel(): String =
+    SharedLabels.shelfmarkReleaseSort(name, LocalAppLanguage.current)
 
 data class ShelfmarkReleasesUi(
     val book: ShelfmarkBook,
@@ -276,7 +286,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
                 repository.connect(routes, apiKey, name)
                 releaseCache.clear()
                 editingConnection.value = false
-                message.value = "Connected to Shelfmark"
+                message.value = tr("Connected to Shelfmark", "Conectado a Shelfmark")
                 onConnected()
             } catch (e: CancellationException) {
                 throw e
@@ -299,7 +309,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
         _releasesUi.value = null
         _activitySheetOpen.value = false
         editingConnection.value = false
-        message.value = "Disconnected from Shelfmark"
+        message.value = tr("Disconnected from Shelfmark", "Desconectado de Shelfmark")
     }
 
     fun submitSearch(explicitQuery: String? = null) {
@@ -438,7 +448,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             try {
                 repository.dismissTerminalItems()
-                message.value = "Cleared finished activity"
+                message.value = tr("Cleared finished activity", "Actividad completada borrada")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -472,7 +482,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 repository.queueDownload(current.book, release)
                 val sourceLabel = sources.value.firstOrNull { it.name == release.source }?.displayName ?: release.source
-                message.value = "Queued via $sourceLabel"
+                message.value = tr("Queued via $sourceLabel", "En cola mediante $sourceLabel")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -501,13 +511,13 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun cancelDownload(downloadId: String) {
-        runDownloadAction(downloadId, "Cancelled download") {
+        runDownloadAction(downloadId, tr("Cancelled download", "Descarga cancelada")) {
             repository.cancelDownload(downloadId)
         }
     }
 
     fun retryDownload(downloadId: String) {
-        runDownloadAction(downloadId, "Retrying download") {
+        runDownloadAction(downloadId, tr("Retrying download", "Reintentando descarga")) {
             repository.retryDownload(downloadId)
         }
     }
@@ -553,7 +563,7 @@ class ShelfmarkViewModel(application: Application) : AndroidViewModel(applicatio
                     _activitySheetOpen.value = false
                     submitSearch(item.title)
                     onFallbackToSearch()
-                    message.value = "Showing search results for \"${item.title}\""
+                    message.value = tr("Showing search results for \"${item.title}\"", "Mostrando resultados para \"${item.title}\"")
                 }
             } catch (e: CancellationException) {
                 throw e

@@ -19,6 +19,9 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.R
+import app.dandelion.reader.i18n.localizedHelper
+import app.dandelion.reader.i18n.localizedLabel
+import app.dandelion.reader.i18n.t
 import app.dandelion.reader.network.RouteDraft
 import app.dandelion.reader.network.SuwayomiAuthMode
 import app.dandelion.reader.network.SuwayomiConnection
@@ -105,7 +108,7 @@ fun SuwayomiConnectionScreen(
             ) {
                 if (canGoBack) {
                     IconButton(onBack, Modifier.offset(x = (-12).dp)) {
-                        Icon(Symbols.Back, "Back", tint = Ink.Text)
+                        Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text)
                     }
                 } else {
                     Spacer(Modifier.height(38.dp))
@@ -115,16 +118,16 @@ fun SuwayomiConnectionScreen(
                     TextButton(onSwitchToBooks) {
                         Icon(Symbols.Book, null, Modifier.size(16.dp), tint = Ink.Accent)
                         Spacer(Modifier.width(6.dp))
-                        Text("Books mode", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                        Text(t("Books mode", "Modo libros"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
             Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(96.dp).offset(x = (-14).dp))
-            Text("Manga & Manhwa", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+            Text(t("Manga & Manhwa", "Manga y Manhwa"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(10.dp))
             Text(
-                if (existing != null) "Update your Suwayomi-Server routes and login."
-                else "Connect your self-hosted Suwayomi-Server.",
+                if (existing != null) t("Update your Suwayomi-Server routes and login.", "Actualiza las rutas y credenciales de tu Suwayomi-Server.")
+                else t("Connect your self-hosted Suwayomi-Server.", "Conecta tu servidor propio de Suwayomi-Server."),
                 style = MaterialTheme.typography.bodyLarge,
                 color = Ink.Muted,
             )
@@ -139,7 +142,7 @@ fun SuwayomiConnectionScreen(
                     change = { updated ->
                         routes = routes.toMutableList().also { list -> list[index] = list[index].copy(address = updated) }
                     },
-                    label = if (index == 0) "Server URL (e.g. https://manga.example.com)" else "Backup route ${index + 1} URL",
+                    label = if (index == 0) t("Server URL (e.g. https://manga.example.com)", "URL del servidor (p. ej. https://manga.ejemplo.com)") else t("Backup route ${index + 1} URL", "URL de ruta alternativa ${index + 1}"),
                     type = KeyboardType.Uri,
                     action = ImeAction.Next,
                     enabled = !busy,
@@ -148,13 +151,16 @@ fun SuwayomiConnectionScreen(
                             IconButton(
                                 onClick = { routes = routes.filterIndexed { i, _ -> i != index } },
                                 enabled = !busy,
-                            ) { Icon(Symbols.Close, "Remove route", Modifier.size(18.dp), tint = Ink.Muted) }
+                            ) { Icon(Symbols.Close, t("Remove route", "Quitar ruta"), Modifier.size(18.dp), tint = Ink.Muted) }
                         }
                     } else null,
                 )
                 if (looksLikeBareLanAddress(draft.address)) {
                     Text(
-                        "Local IP/port addresses usually use http:// (prefix http:// to allow unencrypted LAN access).",
+                        t(
+                            "Local IP/port addresses usually use http:// (prefix http:// to allow unencrypted LAN access).",
+                            "Las direcciones IP/puerto locales suelen usar http:// (añade http:// para permitir acceso local sin cifrar).",
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = Ink.Muted,
                         modifier = Modifier.padding(top = 6.dp),
@@ -174,8 +180,8 @@ fun SuwayomiConnectionScreen(
                     ) {
                         Checkbox(draft.allowHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
                         Column {
-                            Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-                            Text("Traffic on this route is not TLS-encrypted.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                            Text(t("Trust this HTTP server", "Confiar en este servidor HTTP"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                            Text(t("Traffic on this route is not TLS-encrypted.", "El tráfico de esta ruta no está cifrado con TLS."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                         }
                     }
                 }
@@ -190,27 +196,27 @@ fun SuwayomiConnectionScreen(
                 ) {
                     Icon(Symbols.Add, null, Modifier.size(16.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(6.dp))
-                    Text("Add backup route (LAN, Tailscale…)", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                    Text(t("Add backup route (LAN, Tailscale…)", "Añadir ruta alternativa (LAN, Tailscale…)"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                 }
             }
 
             Spacer(Modifier.height(12.dp))
-            SuwayomiField(name, { name = it }, "Server name (optional)", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+            SuwayomiField(name, { name = it }, t("Server name (optional)", "Nombre del servidor (opcional)"), KeyboardType.Text, ImeAction.Next, enabled = !busy)
 
             Spacer(Modifier.height(18.dp))
-            Text("Authentication", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+            Text(t("Authentication", "Autenticación"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
             Spacer(Modifier.height(8.dp))
             CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                 SuwayomiAuthMode.entries.forEach { mode ->
                     FilterChip(
                         selected = authMode == mode,
                         onClick = { if (!busy) authMode = mode },
-                        label = { Text(mode.label) },
+                        label = { Text(mode.localizedLabel()) },
                     )
                 }
             }
             Text(
-                authMode.helper,
+                authMode.localizedHelper(),
                 style = MaterialTheme.typography.bodySmall,
                 color = Ink.Muted,
                 modifier = Modifier.padding(top = 6.dp),
@@ -218,12 +224,12 @@ fun SuwayomiConnectionScreen(
 
             if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN || authMode == SuwayomiAuthMode.COOKIE_LOGIN) {
                 Spacer(Modifier.height(12.dp))
-                SuwayomiField(username, { username = it }, "Username", KeyboardType.Text, ImeAction.Next, enabled = !busy)
+                SuwayomiField(username, { username = it }, t("Username", "Usuario"), KeyboardType.Text, ImeAction.Next, enabled = !busy)
                 Spacer(Modifier.height(12.dp))
-                SuwayomiField(password, { password = it }, "Password", KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
+                SuwayomiField(password, { password = it }, t("Password", "Contraseña"), KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
             } else if (authMode == SuwayomiAuthMode.BEARER) {
                 Spacer(Modifier.height(12.dp))
-                SuwayomiField(bearerToken, { bearerToken = it }, "Bearer access token", KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
+                SuwayomiField(bearerToken, { bearerToken = it }, t("Bearer access token", "Token de acceso Bearer"), KeyboardType.Password, ImeAction.Done, password = true, enabled = !busy, submit = submit)
             }
 
             if (testResult != null) {
@@ -247,7 +253,7 @@ fun SuwayomiConnectionScreen(
                     border = BorderStroke(.5.dp, Ink.Line),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text("Test connection", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                    Text(t("Test connection", "Probar conexión"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
                 }
                 Spacer(Modifier.height(10.dp))
             }
@@ -263,9 +269,9 @@ fun SuwayomiConnectionScreen(
                 } else {
                     Text(
                         when {
-                            existing != null -> "Save Suwayomi server"
-                            isAdding -> "Add Suwayomi server"
-                            else -> "Connect Suwayomi"
+                            existing != null -> t("Save Suwayomi server", "Guardar servidor Suwayomi")
+                            isAdding -> t("Add Suwayomi server", "Añadir servidor Suwayomi")
+                            else -> t("Connect Suwayomi", "Conectar Suwayomi")
                         },
                     )
                     Spacer(Modifier.width(10.dp))
@@ -277,7 +283,7 @@ fun SuwayomiConnectionScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(7.dp))
-                Text("Credentials and tokens stay encrypted in Android Keystore.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                Text(t("Credentials and tokens stay encrypted in Android Keystore.", "Las credenciales y los tokens permanecen cifrados en Android Keystore."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
             }
 
             if (onRemove != null) {
@@ -287,7 +293,7 @@ fun SuwayomiConnectionScreen(
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                 ) {
-                    Text("Remove Suwayomi server", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                    Text(t("Remove Suwayomi server", "Eliminar servidor Suwayomi"), color = Ink.Error, style = MaterialTheme.typography.labelLarge)
                 }
             }
             Spacer(Modifier.height(36.dp))
@@ -297,10 +303,17 @@ fun SuwayomiConnectionScreen(
     if (confirmRemove && onRemove != null) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove Suwayomi server?") },
-            text = { Text("Cached covers, offline chapter downloads, and queued updates for this server will be removed from this device.") },
-            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text("Remove", color = Ink.Error) } },
-            dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel") } },
+            title = { Text(t("Remove Suwayomi server?", "¿Eliminar el servidor Suwayomi?")) },
+            text = {
+                Text(
+                    t(
+                        "Cached covers, offline chapter downloads, and queued updates for this server will be removed from this device.",
+                        "Se eliminarán de este dispositivo las portadas en caché, los capítulos descargados sin conexión y las actualizaciones en cola de este servidor.",
+                    ),
+                )
+            },
+            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text(t("Remove", "Eliminar"), color = Ink.Error) } },
+            dismissButton = { TextButton({ confirmRemove = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -332,7 +345,7 @@ private fun SuwayomiField(
                 IconButton(onClick = { revealed = !revealed }, enabled = enabled) {
                     Icon(
                         if (revealed) Symbols.EyeOff else Symbols.Eye,
-                        if (revealed) "Hide secret" else "Show secret",
+                        if (revealed) t("Hide secret", "Ocultar clave") else t("Show secret", "Mostrar clave"),
                         Modifier.size(18.dp),
                         tint = Ink.Muted,
                     )

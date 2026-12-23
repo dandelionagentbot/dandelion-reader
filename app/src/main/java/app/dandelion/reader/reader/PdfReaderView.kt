@@ -209,7 +209,7 @@ class PdfReaderView(context: Context) : View(context) {
         rtl = isRtl
         bookPage = anchor.page
         bookSlot = anchor.page
-        contentDescription = "Page ${anchor.page + 1} of ${document.pages.size}"
+        contentDescription = app.dandelion.reader.i18n.tr("Page ${anchor.page + 1} of ${document.pages.size}", "Página ${anchor.page + 1} de ${document.pages.size}")
         rebuild()
     }
 
@@ -434,7 +434,7 @@ class PdfReaderView(context: Context) : View(context) {
         bookPage = if (mode.isPaged) g.spreads[bookSlot].primaryPage else clamped
         zoom = 1f
         restoreAnchor()
-        contentDescription = "Page ${clamped + 1} of ${g.rects.size}"
+        contentDescription = app.dandelion.reader.i18n.tr("Page ${clamped + 1} of ${g.rects.size}", "Página ${clamped + 1} de ${g.rects.size}")
         onVisiblePagesChanged?.invoke(visiblePages())
         invalidate()
     }
@@ -943,7 +943,12 @@ class PdfReaderView(context: Context) : View(context) {
                     }
                 }
             }
-            if (document.pageFailed(page)) canvas.drawText("Unable to render page ${page + 1}", left + w / 2, top + min(h / 2, height / 2f), errorPaint)
+            if (document.pageFailed(page)) canvas.drawText(
+                app.dandelion.reader.i18n.tr("Unable to render page ${page + 1}", "No se ha podido renderizar la página ${page + 1}"),
+                left + w / 2,
+                top + min(h / 2, height / 2f),
+                errorPaint,
+            )
             // Draw search highlights for this page via O(1) per-page lookup.
             val pageMatches = searchMatchesByPage[page]
             if (pageMatches != null) {
@@ -1510,7 +1515,7 @@ class PdfReaderView(context: Context) : View(context) {
             onPosition?.invoke(position, g.rects.size, finished)
         }
         onVisiblePagesChanged?.invoke(visiblePages())
-        contentDescription = "Page ${position.page + 1} of ${g.rects.size}"
+        contentDescription = app.dandelion.reader.i18n.tr("Page ${position.page + 1} of ${g.rects.size}", "Página ${position.page + 1} de ${g.rects.size}")
     }
 
     override fun performClick(): Boolean { super.performClick(); onTap?.invoke(); return true }

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.LruCache
 import androidx.work.*
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -106,7 +107,7 @@ class MangaRepository(
         name: String = "",
     ): SuwayomiConnection = withContext(Dispatchers.IO) {
         val cleaned = routes.filter { it.address.isNotBlank() }
-        require(cleaned.isNotEmpty()) { "Enter your Suwayomi server address." }
+        require(cleaned.isNotEmpty()) { tr("Enter your Suwayomi server address.", "Introduce la dirección de tu servidor Suwayomi.") }
         val planned = cleaned.map { draft ->
             val url = SuwayomiAddress.normalize(draft.address, draft.allowHttp)
             Triple(draft, url, draft.allowHttp && url.scheme == "http")
@@ -188,7 +189,7 @@ class MangaRepository(
         bearerToken: String,
     ): String = withContext(Dispatchers.IO) {
         val cleaned = routes.filter { it.address.isNotBlank() }
-        require(cleaned.isNotEmpty()) { "Enter your Suwayomi server address." }
+        require(cleaned.isNotEmpty()) { tr("Enter your Suwayomi server address.", "Introduce la dirección de tu servidor Suwayomi.") }
         val normalizedRoutes = cleaned.map { draft ->
             val url = SuwayomiAddress.normalize(draft.address, draft.allowHttp)
             ServerRoute(url.toString().trimEnd('/'), draft.allowHttp && !url.isHttps)
