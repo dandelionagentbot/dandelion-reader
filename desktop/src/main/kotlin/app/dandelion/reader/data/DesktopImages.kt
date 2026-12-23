@@ -14,7 +14,10 @@ import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.rendering.ImageType
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.FilterMipmap
+import org.jetbrains.skia.FilterMode
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.MipmapMode
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Surface
@@ -83,7 +86,7 @@ internal fun Image.decodeRows(top: Int = 0, rows: Int = height, maxWidth: Int = 
             return Surface.makeRasterN32Premul(dstW, dstH).use { surface ->
                 val src = Rect.makeXYWH(0f, top.toFloat(), width.toFloat(), rows.toFloat())
                 val dst = Rect.makeWH(dstW.toFloat(), dstH.toFloat())
-                surface.canvas.drawImageRect(this, src, dst, SamplingMode.LINEAR, null, true)
+                surface.canvas.drawImageRect(this, src, dst, FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR), null, true)
                 surface.makeImageSnapshot().use { it.decodeRows() }
             }
         }
@@ -110,7 +113,7 @@ private fun File.coverBitmap(): ImageBitmap = openImage().use { image ->
     Surface.makeRasterN32Premul(w, h).use { surface ->
         val src = Rect.makeWH(image.width.toFloat(), image.height.toFloat())
         val dst = Rect.makeWH(w.toFloat(), h.toFloat())
-        surface.canvas.drawImageRect(image, src, dst, SamplingMode.LINEAR, null, true)
+        surface.canvas.drawImageRect(image, src, dst, FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR), null, true)
         surface.makeImageSnapshot().use { it.decodeRows() }
     }
 }

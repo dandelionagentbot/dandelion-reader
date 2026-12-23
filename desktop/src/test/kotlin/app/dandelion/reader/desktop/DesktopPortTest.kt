@@ -571,6 +571,422 @@ class DesktopPortTest {
         assertEquals(0L, cache.cachedBytes)
     }
 
+    @Test
+    fun resizablePanelWidthsAndProgressBarPositionPersistAndReset() {
+        val prefsFile = File(temp.root, "panel_prefs.json")
+        val prefs = DesktopPreferences(prefsFile)
+        assertFalse(prefs.current.hasCustomPanelSizes)
+        assertEquals(ReaderProgressBarPosition.BOTTOM, prefs.current.readerProgressBarPosition)
+
+        prefs.update {
+            it.copy(
+                leftSidebarWidthDp = 310,
+                bookDetailWidthDp = 420,
+                shelfmarkPanelWidthDp = 460,
+                mangaDetailWidthDp = 440,
+                filterPanelWidthDp = 360,
+                readerPanelWidthDp = 340,
+                readerProgressBarPosition = ReaderProgressBarPosition.TOP,
+            )
+        }
+        assertTrue(prefs.current.hasCustomPanelSizes)
+
+        val reloaded = DesktopPreferences(prefsFile).current
+        assertEquals(310, reloaded.leftSidebarWidthDp)
+        assertEquals(420, reloaded.bookDetailWidthDp)
+        assertEquals(460, reloaded.shelfmarkPanelWidthDp)
+        assertEquals(440, reloaded.mangaDetailWidthDp)
+        assertEquals(360, reloaded.filterPanelWidthDp)
+        assertEquals(340, reloaded.readerPanelWidthDp)
+        assertEquals(ReaderProgressBarPosition.TOP, reloaded.readerProgressBarPosition)
+
+        prefs.update { it.withDefaultPanelSizes() }
+        val reset = DesktopPreferences(prefsFile).current
+        assertFalse(reset.hasCustomPanelSizes)
+        assertNull(reset.leftSidebarWidthDp)
+        assertNull(reset.bookDetailWidthDp)
+        assertNull(reset.shelfmarkPanelWidthDp)
+        assertNull(reset.mangaDetailWidthDp)
+        assertNull(reset.filterPanelWidthDp)
+        assertNull(reset.readerPanelWidthDp)
+        assertEquals(SidebarWidthPreset.STANDARD, reset.sidebarWidthPreset)
+        assertEquals(ReaderProgressBarPosition.TOP, reset.readerProgressBarPosition)
+    }
+
+    @Test
+    fun shelfmarkRepositoryLoadsEnabledEbookSourcesAndFiltersReleasesByProviderAndFormat(): Unit = runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("").toString().trimEnd('/')
+            // 1. /api/config
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "release_version": "1.5.0",
+                      "search_mode": "universal",
+                      "default_release_source": "prowlarr",
+                      "default_language": ["en"],
+                      "metadata_sort_options": [
+                        {"label": "Most relevant", "value": "relevance"},
+                        {"label": "Highest rated", "value": "rating"}
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            // 2. /api/release-sources (includes disabled + audiobook-only sources that must be filtered out)
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody(
+                    """
+                    [
+                      {"name": "prowlarr", "display_name": "Prowlarr", "enabled": true, "supported_content_types": ["ebook"]},
+                      {"name": "libgen", "display_name": "LibGen", "enabled": true, "supported_content_types": ["ebook"]},
+                      {"name": "audiobooks", "display_name": "AudioOnly", "enabled": true, "supported_content_types": ["audiobook"]},
+                      {"name": "disabled_src", "display_name": "Disabled", "enabled": false, "supported_content_types": ["ebook"]}
+                    ]
+                    """.trimIndent(),
+                ),
+            )
+            // 3. /api/metadata/search
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "books": [
+                        {
+                          "provider": "hardcover",
+                          "provider_display_name": "Hardcover",
+                          "provider_id": "hc-42",
+                          "title": "Dune",
+                          "authors": ["Frank Herbert"],
+                          "publish_year": 1965
+                        }
+                      ],
+                      "page": 1,
+                      "has_more": false,
+                      "total_found": 1
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            // 4. /api/releases?source=prowlarr
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "releases": [
+                        {
+                          "source": "prowlarr",
+                          "source_id": "rel-1",
+                          "title": "Dune (1965) [EPUB]",
+                          "size": "2.4 MB",
+                          "size_bytes": 2516582,
+                          "indexer": "MyAnonamouse",
+                          "seeders": 42
+                        },
+                        {
+                          "source": "prowlarr",
+                          "source_id": "rel-2",
+                          "title": "Dune Illustrated Edition",
+                          "format": "pdf",
+                          "size": "18.0 MB",
+                          "size_bytes": 18874368,
+                          "indexer": "Z-Library",
+                          "seeders": 12
+                        },
+                        {
+                          "source": "prowlarr",
+                          "source_id": "rel-3",
+                          "title": "Dune Kindle",
+                          "format": "azw3",
+                          "size": "3.1 MB",
+                          "size_bytes": 3250585,
+                          "indexer": "MyAnonamouse",
+                          "seeders": 8
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+
+            val vault = DesktopSecretVault(File(temp.root, "sm_secrets"))
+            val store = DesktopShelfmarkStore(vault).apply {
+                save(ShelfmarkConnection(baseUrl, "test-key", allowHttp = true, name = "Test Shelfmark"))
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val repo = DesktopShelfmarkRepository(store, scope) {}
+
+            val (cfg, srcs) = repo.loadConfigAndSources().getOrThrow()
+            assertEquals("prowlarr", cfg?.defaultReleaseSource)
+            assertEquals(listOf("prowlarr", "libgen"), srcs.map { it.name })
+
+            val page = repo.search("Dune", sort = "relevance").getOrThrow()
+            assertEquals(1, page.books.size)
+            val book = page.books.first()
+
+            val relResult = repo.fetchReleases(book, source = "prowlarr").getOrThrow()
+            val relUi = app.dandelion.reader.ui.DesktopShelfmarkReleasesUi(
+                book = book,
+                selectedSource = "prowlarr",
+                releases = relResult.releases,
+            )
+            assertEquals(listOf("PDF", "EPUB", "AZW3"), relUi.availableFormats)
+            assertEquals(listOf("MyAnonamouse", "Z-Library"), relUi.availableIndexers)
+            // PDF_FIRST puts PDF first
+            assertEquals("rel-2", relUi.filteredReleases.first().sourceId)
+            // Filter by EPUB (inferred from title via displayFormat even though format field was null)
+            val epubOnly = relUi.copy(formatFilter = "EPUB")
+            assertEquals(listOf("rel-1"), epubOnly.filteredReleases.map { it.sourceId })
+            // Filter by indexer
+            val mamOnly = relUi.copy(indexerFilter = "MyAnonamouse")
+            assertEquals(setOf("rel-1", "rel-3"), mamOnly.filteredReleases.map { it.sourceId }.toSet())
+
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun pdfDisplayDpiSupersamplesForSharpDesktopText() = runBlocking {
+        val samplePdf = File(temp.root, "SharpText.pdf")
+        createSamplePdf(samplePdf)
+        DesktopPdfEngine.open("sharp-book", samplePdf, null).use { engine ->
+            val doublePageDpi = engine.displayDpi(0, 550, false)
+            val singlePageDpi = engine.displayDpi(0, 900, false)
+            val hiDpi = engine.displayDpi(0, 1500, false)
+            assertTrue("Expected supersampled DPI >= 144 for desktop double-page slot, got $doublePageDpi", doublePageDpi >= 144)
+            assertTrue("Expected monotonic DPI increase ($doublePageDpi < $singlePageDpi < $hiDpi)", doublePageDpi < singlePageDpi && singlePageDpi < hiDpi)
+            val preview = engine.previewDpi(0, false)
+            assertTrue("Preview DPI ($preview) should stay fast and lower than sharp display DPI ($doublePageDpi)", preview < doublePageDpi)
+        }
+    }
+
+    @Test
+    fun newDesktopBrowseAndReaderViewsRenderCleanlyHeadless() {
+        val samplePdf = File(temp.root, "RenderPreview.pdf")
+        createSamplePdf(samplePdf)
+        val previewDir = System.getenv("DANDELION_UI_CHECK_DIR")?.takeIf { it.isNotBlank() }?.let { File(it).apply { mkdirs() } }
+
+        // 1. Shelfmark Browse with multiple providers (Prowlarr, LibGen) & dynamic formats/indexers
+        val smBook = app.dandelion.reader.network.ShelfmarkBook(
+            provider = "hardcover",
+            providerDisplayName = "Hardcover",
+            providerId = "1",
+            title = "The Left Hand of Darkness",
+            authors = listOf("Ursula K. Le Guin"),
+            publishYear = 1969,
+            description = "A lone human emissary is sent to Winter, an alien world whose inhabitants can choose their gender.",
+        )
+        val smSources = listOf(
+            app.dandelion.reader.network.ShelfmarkReleaseSource("prowlarr", "Prowlarr", enabled = true),
+            app.dandelion.reader.network.ShelfmarkReleaseSource("libgen", "LibGen", enabled = true),
+            app.dandelion.reader.network.ShelfmarkReleaseSource("direct_download", "Direct Download", enabled = true),
+        )
+        val smReleases = listOf(
+            app.dandelion.reader.network.ShelfmarkRelease("prowlarr", "r1", "The Left Hand of Darkness (50th Anniv) [PDF]", format = "pdf", displayFormat = "PDF", size = "12.4 MB", sizeBytes = 12_400_000, indexer = "MyAnonamouse", seeders = 34, freeleech = true),
+            app.dandelion.reader.network.ShelfmarkRelease("prowlarr", "r2", "The Left Hand of Darkness [EPUB]", format = "epub", displayFormat = "EPUB", size = "1.8 MB", sizeBytes = 1_800_000, indexer = "Z-Library", seeders = 19),
+            app.dandelion.reader.network.ShelfmarkRelease("prowlarr", "r3", "The Left Hand of Darkness [AZW3]", format = "azw3", displayFormat = "AZW3", size = "2.2 MB", sizeBytes = 2_200_000, indexer = "MyAnonamouse", seeders = 7),
+        )
+        renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-shelfmark.png") }) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                app.dandelion.reader.ui.DesktopShelfmarkWorkspace(
+                    connected = true,
+                    libraryBooks = emptyList(),
+                    librarySyncing = false,
+                    config = app.dandelion.reader.network.ShelfmarkConfig(defaultReleaseSource = "prowlarr"),
+                    status = app.dandelion.reader.network.ShelfmarkStatusSnapshot(),
+                    statusError = null,
+                    sources = smSources,
+                    searchUi = app.dandelion.reader.ui.DesktopShelfmarkSearchUi(
+                        query = "Left Hand",
+                        books = listOf(smBook),
+                        totalFound = 1,
+                        hasSearched = true,
+                    ),
+                    releasesUi = app.dandelion.reader.ui.DesktopShelfmarkReleasesUi(
+                        book = smBook,
+                        selectedSource = "prowlarr",
+                        releases = smReleases,
+                    ),
+                    activityPanelOpen = false,
+                    recentQueries = emptyList(),
+                    query = "Left Hand",
+                    preferences = DesktopAppPreferences(),
+                    onUpdatePreferences = {},
+                    onQueryChange = {},
+                    onSearch = {},
+                    onClearSearch = {},
+                    onSelectSort = {},
+                    onLoadMore = {},
+                    onRemoveRecentQuery = {},
+                    onClearRecentQueries = {},
+                    onSelectBook = {},
+                    onCloseReleases = {},
+                    onSelectReleaseSource = {},
+                    onReloadReleases = {},
+                    onExpandReleaseSearch = {},
+                    onFormatFilterChange = {},
+                    onIndexerFilterChange = {},
+                    onReleaseSortChange = {},
+                    onQueueRelease = { _, _ -> },
+                    onOpenActivityPanel = {},
+                    onCloseActivityPanel = {},
+                    onRefreshStatus = {},
+                    onCancelDownload = {},
+                    onRetryDownload = {},
+                    onDismissActivity = {},
+                    onClearFinishedActivity = {},
+                    onTryAnotherRelease = {},
+                    onRefreshLibrary = {},
+                    onOpenInLibrary = {},
+                    onOpenServers = {},
+                )
+            }
+        }
+
+        // 2. Manga Browse Global Search results grouped by source (Android-style)
+        val src1 = app.dandelion.reader.network.RemoteMangaSource(id = "s1", name = "MangaDex", displayName = "MangaDex", lang = "en", iconUrl = null, supportsLatest = true)
+        val src2 = app.dandelion.reader.network.RemoteMangaSource(id = "s2", name = "Asura Scans", displayName = "Asura Scans", lang = "en", iconUrl = null, supportsLatest = true)
+        val gsResults = listOf(
+            app.dandelion.reader.ui.DesktopGlobalSearchSourceResult(
+                source = src1,
+                items = listOf(
+                    app.dandelion.reader.network.RemoteMangaSeries(1, "Witch Hat Atelier", "Kamome Shirahama", "", "", "ONGOING", emptyList(), "s1", "MangaDex", null, true, 0, 0, 80, 0, 0, emptyList()),
+                    app.dandelion.reader.network.RemoteMangaSeries(2, "Witch Watch", "Kenta Shinohara", "", "", "ONGOING", emptyList(), "s1", "MangaDex", null, false, 0, 0, 150, 0, 0, emptyList()),
+                ),
+            ),
+            app.dandelion.reader.ui.DesktopGlobalSearchSourceResult(
+                source = src2,
+                items = listOf(
+                    app.dandelion.reader.network.RemoteMangaSeries(3, "The Witch's Servant", "Author", "", "", "ONGOING", emptyList(), "s2", "Asura Scans", null, false, 0, 0, 42, 0, 0, emptyList()),
+                ),
+            ),
+        )
+        renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-manga-global.png") }) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    app.dandelion.reader.ui.ConfigurableLeftColumn(
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA, leftSidebarWidthDp = 260),
+                        destination = app.dandelion.reader.ui.DesktopDestination.MANGA_BROWSE,
+                        badges = app.dandelion.reader.ui.LeftColumnBadges(mangaTotal = 12),
+                        activeServerLabel = "Home Suwayomi",
+                        onSwitchMode = {},
+                        onSelectDestination = {},
+                        onTriggerAction = {},
+                        onToggleCollapsed = {},
+                        onOpenCustomizer = {},
+                        onResetPanelSizes = {},
+                    )
+                    app.dandelion.reader.ui.DesktopMangaWorkspace(
+                        destination = app.dandelion.reader.ui.DesktopDestination.MANGA_BROWSE,
+                        connected = true,
+                        categories = emptyList(),
+                        library = emptyList(),
+                        updates = emptyList(),
+                        filter = MangaLibraryFilter(),
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA),
+                        syncing = false,
+                        syncError = null,
+                        selectedSeriesId = null,
+                        selectedSeries = null,
+                        selectedChapters = emptyList(),
+                        sources = listOf(src1, src2),
+                        extensions = emptyList(),
+                        globalSearchQuery = "Witch",
+                        globalSearchActive = true,
+                        globalSearchResults = gsResults,
+                        sourceBrowse = null,
+                        showFilterInspector = false,
+                        downloadsDirLabel = "/tmp",
+                        onFilterChange = {},
+                        onUpdatePreferences = {},
+                        onSelectSeries = {},
+                        onCloseFilterInspector = {},
+                        onOpenChapter = { _, _, _ -> },
+                        onDownloadChapter = { _, _ -> },
+                        onMarkChapterRead = { _, _ -> },
+                        onToggleChapterBookmark = {},
+                        onSetSeriesReaderMode = { _, _ -> },
+                        onRefreshSeriesChapters = {},
+                        onToggleSeriesInLibrary = {},
+                        onRunGlobalSearch = {},
+                        onClearGlobalSearch = {},
+                        onOpenSource = { _, _ -> },
+                        onCloseSource = {},
+                        onSwitchSourceMode = { _, _ -> },
+                        onLoadMoreSourcePage = {},
+                        onTogglePinSource = {},
+                        onOpenRemoteSeries = {},
+                        onExtensionAction = { _, _, _, _ -> },
+                        onOpenServers = {},
+                    )
+                }
+            }
+        }
+
+        // 3. PDF Reader with pill-free Display settings & sleek fixed-width progress bar (no arrows)
+        val bookEntity = BookEntity(
+            id = "render-check",
+            libraryKey = LOCAL_LIBRARY_KEY,
+            remoteId = "render-check",
+            title = "A Very Long Chapter And Document Title That Should Never Push Or Shrink The Reading Progress Bar",
+            authors = listOf("Émilie Laurent"),
+        )
+        renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-pdf-reader.png") }, warmupFrames = 6) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                app.dandelion.reader.reader.DesktopPdfReader(
+                    book = bookEntity,
+                    pdfFile = samplePdf,
+                    initialProgress = ReadingProgress("render-check", page = 1, pageCount = 4, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = DesktopAppPreferences(
+                        mode = ReadingMode.DOUBLE_PAGE,
+                        pageTheme = PageTheme.SEPIA,
+                        readerProgressBarPosition = ReaderProgressBarPosition.BOTTOM,
+                    ),
+                    db = null,
+                    onUpdatePreferences = {},
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = app.dandelion.reader.reader.ReaderLeftTab.DISPLAY,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+    }
+
+    private fun renderHeadlessCheck(
+        width: Int,
+        height: Int,
+        outFile: File? = null,
+        warmupFrames: Int = 3,
+        content: @androidx.compose.runtime.Composable () -> Unit,
+    ) {
+        val scene = androidx.compose.ui.ImageComposeScene(width = width, height = height, density = androidx.compose.ui.unit.Density(1f), content = content)
+        try {
+            var nano = 0L
+            runBlocking {
+                repeat(warmupFrames) {
+                    scene.render(nano)
+                    nano += 16_666_666L
+                    kotlinx.coroutines.delay(40L)
+                }
+            }
+            val img = scene.render(nano)
+            val bytes = img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)?.bytes
+            assertNotNull(bytes)
+            assertTrue(bytes!!.size > 2048)
+            outFile?.writeBytes(bytes)
+        } finally {
+            scene.close()
+        }
+    }
+
     private fun createSamplePdf(file: File) {
         PDDocument().use { doc ->
             val outline = PDDocumentOutline()

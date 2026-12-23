@@ -41,7 +41,9 @@ import androidx.compose.ui.unit.sp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
+import app.dandelion.reader.ui.DesktopActionRow
 import app.dandelion.reader.ui.Ink
+import app.dandelion.reader.ui.ResizablePanelDivider
 import app.dandelion.reader.ui.Symbols
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -100,6 +102,7 @@ fun DesktopPdfReader(
     var dimming by remember { mutableStateOf(preferences.pdfDimming) }
     var doublePageRtl by remember { mutableStateOf(preferences.pdfDoublePageRtl) }
     var miniHud by remember { mutableStateOf(preferences.readerMiniHud) }
+    var progressBarPosition by remember { mutableStateOf(preferences.readerProgressBarPosition) }
 
     var currentPage by remember { mutableStateOf((initialProgress?.page ?: 0).coerceAtLeast(0)) }
     var zoom by remember { mutableStateOf(1f) }
@@ -441,7 +444,7 @@ fun DesktopPdfReader(
                     modifier = Modifier.clickable { zoom = 1f }.padding(vertical = 2.dp),
                 )
                 ReaderRailIconButton(Symbols.Add, t("Zoom in (Ctrl++)", "Acercar (Ctrl++)"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(3f) })
-                ReaderRailIconButton(Symbols.Down, t("Zoom out (Ctrl+-)", "Alejar (Ctrl+-)"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
+                ReaderRailIconButton(Symbols.Minus, t("Zoom out (Ctrl+-)", "Alejar (Ctrl+-)"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
                 ReaderRailIconButton(Symbols.Export, t("Reveal PDF in Explorer", "Mostrar PDF en el explorador"), onClick = { WindowsPlatform.openInFileManager(pdfFile) })
             }
@@ -449,12 +452,15 @@ fun DesktopPdfReader(
         VerticalDivider(color = Ink.Line)
 
         // =====================================================================
-        // Docked Left Panel (TOC / Bookmarks / Search / Display)
+        // Docked Left Panel (TOC / Bookmarks / Search / Display) — resizable
         // =====================================================================
         if (leftPanelOpen) {
+            var leftPanelWidthDp by remember(preferences.readerPanelWidthDp) {
+                mutableStateOf(preferences.effectiveReaderPanelWidthDp.toFloat())
+            }
             Surface(
                 color = Ink.Background,
-                modifier = Modifier.width(292.dp).fillMaxHeight(),
+                modifier = Modifier.width(leftPanelWidthDp.dp).fillMaxHeight(),
             ) {
                 Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                     Row(
@@ -636,133 +642,101 @@ fun DesktopPdfReader(
                         ReaderLeftTab.DISPLAY -> {
                             Column(
                                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(t("READING MODE", "MODO DE LECTURA"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    ReadingMode.entries.forEach { m ->
-                                        val active = m == mode
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (active) Ink.Raised else Ink.Surface)
-                                                .border(1.dp, if (active) Ink.Accent else Ink.Line, RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    mode = m
-                                                    onUpdatePreferences { it.copy(mode = m) }
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(m.localizedLabel(), style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
-                                            if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
+                                Text(t("Reading mode", "Modo de lectura"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                ReaderModeSegmentedGrid(
+                                    selected = mode,
+                                    onSelect = { m ->
+                                        mode = m
+                                        onUpdatePreferences { it.copy(mode = m) }
+                                    },
+                                )
 
-                                Text(t("PAGE THEME", "TEMA DE PÁGINA"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PageTheme.entries.forEach { pt ->
-                                        val active = pt == pageTheme
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (active) Ink.Raised else Ink.Surface)
-                                                .border(1.dp, if (active) Ink.Accent else Ink.Line, RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    pageTheme = pt
-                                                    onUpdatePreferences { it.copy(pageTheme = pt) }
-                                                }
-                                                .padding(vertical = 8.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(DesktopPageThemeFilter.pageFillColor(pt))
-                                                    .border(1.dp, Ink.Line, CircleShape),
-                                            )
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(pt.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Text)
-                                        }
-                                    }
-                                }
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(t("Crop white margins", "Recortar márgenes blancos"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                                    Switch(
-                                        checked = cropMargins,
-                                        onCheckedChange = {
-                                            cropMargins = it
-                                            onUpdatePreferences { p -> p.copy(cropMargins = it) }
-                                        },
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(t("RTL double-page spreads", "Páginas dobles D→I"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                                    Switch(
-                                        checked = doublePageRtl,
-                                        onCheckedChange = {
-                                            doublePageRtl = it
-                                            onUpdatePreferences { p -> p.copy(pdfDoublePageRtl = it) }
-                                        },
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(t("Always-on Mini-HUD", "Mini-HUD siempre visible"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                                    Switch(
-                                        checked = miniHud,
-                                        onCheckedChange = {
-                                            miniHud = it
-                                            onUpdatePreferences { p -> p.copy(readerMiniHud = it) }
-                                        },
-                                    )
-                                }
+                                Text(t("Page appearance", "Aspecto de página"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                ReaderPageThemeTray(
+                                    selected = pageTheme,
+                                    onSelect = { pt ->
+                                        pageTheme = pt
+                                        onUpdatePreferences { it.copy(pageTheme = pt) }
+                                    },
+                                )
 
-                                Column {
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                Text(t("Progress bar position", "Posición de la barra de progreso"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                ReaderProgressBarPositionPicker(
+                                    selected = progressBarPosition,
+                                    onSelect = { pos ->
+                                        progressBarPosition = pos
+                                        onUpdatePreferences { it.copy(readerProgressBarPosition = pos) }
+                                    },
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                         Text("${(dimming * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                     }
-                                    Slider(
+                                    ReaderSlimSlider(
                                         value = dimming,
+                                        valueRange = 0f..0.65f,
                                         onValueChange = {
                                             dimming = it
                                             onUpdatePreferences { p -> p.copy(pdfDimming = it) }
                                         },
-                                        valueRange = 0f..0.65f,
                                     )
                                 }
 
-                                OutlinedButton(
+                                ReaderFlatSwitchRow(
+                                    title = t("Crop white margins", "Recortar márgenes blancos"),
+                                    checked = cropMargins,
+                                    onCheckedChange = {
+                                        cropMargins = it
+                                        onUpdatePreferences { p -> p.copy(cropMargins = it) }
+                                    },
+                                )
+                                ReaderFlatSwitchRow(
+                                    title = t("RTL double-page spreads", "Páginas dobles D→I"),
+                                    checked = doublePageRtl,
+                                    onCheckedChange = {
+                                        doublePageRtl = it
+                                        onUpdatePreferences { p -> p.copy(pdfDoublePageRtl = it) }
+                                    },
+                                )
+                                ReaderFlatSwitchRow(
+                                    title = t("Always-on Mini-HUD", "Mini-HUD siempre visible"),
+                                    checked = miniHud,
+                                    onCheckedChange = {
+                                        miniHud = it
+                                        onUpdatePreferences { p -> p.copy(readerMiniHud = it) }
+                                    },
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                DesktopActionRow(
+                                    label = t("Jump to page…", "Ir a la página…"),
+                                    icon = Symbols.Forward,
                                     onClick = { showJumpDialog = true },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(t("Jump to page…", "Ir a la página…"))
-                                }
+                                )
                             }
                         }
                     }
                 }
             }
-            VerticalDivider(color = Ink.Line)
+            ResizablePanelDivider(
+                currentWidthDp = leftPanelWidthDp,
+                minWidthDp = DesktopAppPreferences.MIN_READER_PANEL_DP.toFloat(),
+                maxWidthDp = DesktopAppPreferences.MAX_READER_PANEL_DP.toFloat(),
+                dragDirection = 1f,
+                onWidthPreview = { leftPanelWidthDp = it },
+                onWidthCommit = { committed -> onUpdatePreferences { it.copy(readerPanelWidthDp = committed) } },
+            )
         }
 
         // =====================================================================
@@ -779,9 +753,7 @@ fun DesktopPdfReader(
                     val deltaY = change.scrollDelta.y
                     if (ev.keyboardModifiers.isCtrlPressed) {
                         zoom = (zoom - deltaY * 0.12f).coerceIn(0.5f, 3.0f)
-                    } else if (mode != ReadingMode.CONTINUOUS) {
-                        if (deltaY > 0.2f) stepPage(if (isRtlMode) -1 else 1)
-                        else if (deltaY < -0.2f) stepPage(if (isRtlMode) 1 else -1)
+                        change.consume()
                     }
                 },
         ) {
@@ -813,11 +785,15 @@ fun DesktopPdfReader(
                             currentPage = listState.firstVisibleItemIndex
                         }
                     }
+                    val contTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 24.dp
+                    val contBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76.dp else 24.dp
+                    val contStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 36.dp
+                    val contEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 36.dp
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 36.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = contStartPad, end = contEndPad),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        contentPadding = PaddingValues(top = 24.dp, bottom = 72.dp),
+                        contentPadding = PaddingValues(top = contTopPad, bottom = contBotPad),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         items(eng.pageCount) { p ->
@@ -852,8 +828,12 @@ fun DesktopPdfReader(
                     } else {
                         spread.pageIndices
                     }
+                    val pagedTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 74.dp else 22.dp
+                    val pagedBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76.dp else 22.dp
+                    val pagedStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 32.dp
+                    val pagedEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 32.dp
                     BoxWithConstraints(
-                        modifier = Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 22.dp, bottom = 74.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = pagedStartPad, end = pagedEndPad, top = pagedTopPad, bottom = pagedBotPad),
                         contentAlignment = Alignment.Center,
                     ) {
                         val availW = maxWidth
@@ -968,58 +948,16 @@ fun DesktopPdfReader(
                 }
             }
 
-            // Subtle compact scrubber bar along bottom of reading canvas
-            if (pageCount > 0) {
-                Surface(
-                    color = Ink.Surface.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Ink.Line),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                        .widthIn(max = 760.dp)
-                        .fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        IconButton(onClick = { stepPage(if (isRtlMode) 1 else -1) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Back, t("Previous", "Anterior"), tint = Ink.Text, modifier = Modifier.size(16.dp))
-                        }
-                        Text(
-                            text = "${currentPage + 1} / $pageCount",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Ink.Text,
-                            modifier = Modifier.clickable { showJumpDialog = true },
-                        )
-                        if (!activeTocTitle.isNullOrBlank()) {
-                            Text(
-                                text = "· $activeTocTitle",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Ink.Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 180.dp),
-                            )
-                        }
-                        Slider(
-                            value = if (pageCount <= 1) 0f else currentPage.toFloat() / (pageCount - 1),
-                            onValueChange = { frac ->
-                                val target = (frac * (pageCount - 1)).roundToInt()
-                                jumpToPage(target)
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = SliderDefaults.colors(thumbColor = Ink.Accent, activeTrackColor = Ink.Accent),
-                        )
-                        Text(mode.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                        IconButton(onClick = { stepPage(if (isRtlMode) -1 else 1) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Forward, t("Next", "Siguiente"), tint = Ink.Text, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
+            // Sleek, fixed-width customizable reading progress bar (no next/prev arrows; title never resizes track)
+            DesktopReaderProgressBar(
+                position = progressBarPosition,
+                currentPage = currentPage,
+                pageCount = pageCount,
+                title = activeTocTitle ?: book.title,
+                rtl = isRtlMode,
+                onScrubToPage = { target -> jumpToPage(target) },
+                onPageCounterClick = { showJumpDialog = true },
+            )
 
             // Optional Always-On Mini-HUD (top-left of canvas)
             if (miniHud && pageCount > 0) {
@@ -1134,7 +1072,7 @@ private fun PdfPageSurface(
             if (bitmap != null) {
                 delay(90L)
             } else {
-                val previewDpi = engine.displayDpi(pageIndex, 360, cropMargins)
+                val previewDpi = engine.previewDpi(pageIndex, cropMargins)
                 if (targetDpi > previewDpi) {
                     runCatching {
                         engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
@@ -1220,7 +1158,7 @@ private fun PdfPageSurface(
                 bitmap = img,
                 contentDescription = t("Page ${pageIndex + 1}", "Página ${pageIndex + 1}"),
                 contentScale = ContentScale.FillBounds,
-                filterQuality = FilterQuality.High,
+                filterQuality = FilterQuality.Medium,
                 colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )

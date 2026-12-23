@@ -123,14 +123,23 @@ class DesktopPdfEngine private constructor(
     }
 
     internal fun displayDpi(page: Int, widthPx: Int, cropEnabled: Boolean): Int {
+        if (widthPx <= 0) return 72
         val width = effectivePageSize(page, cropEnabled).width.coerceAtLeast(1f)
-        return quantizeDpi(ceil(72f * 1.05f * widthPx / width).toInt())
+        // Supersample PDF vector typography (~2x for typical desktop page slots, tapering smoothly
+        // for 4K/zoomed views) so small serif/math glyphs render sharp rather than soft 72-96 DPI.
+        val oversampledPx = min(widthPx * 2.0f, widthPx * 1.5f + 500f)
+        return quantizeDpi(ceil(72f * oversampledPx / width).toInt().coerceAtLeast(144))
+    }
+
+    internal fun previewDpi(page: Int, cropEnabled: Boolean): Int {
+        val width = effectivePageSize(page, cropEnabled).width.coerceAtLeast(1f)
+        return quantizeDpi(ceil(72f * 420f / width).toInt()).coerceAtMost(96)
     }
 
     private fun computeRenderScale(pageIndex: Int, dpiBucket: Int): Float {
         val (width, height) = pages[pageIndex]
         val maxEdge = max(width, height).coerceAtLeast(1f)
-        val maxScale = min(4096f / maxEdge, sqrt(12_000_000f / (width * height).coerceAtLeast(1f)))
+        val maxScale = min(4096f / maxEdge, sqrt(16_000_000f / (width * height).coerceAtLeast(1f)))
         return min(dpiBucket / 72f, maxScale)
     }
 
@@ -585,7 +594,7 @@ class DesktopPdfEngine private constructor(
 
         internal fun createFastRenderer(document: PDDocument): PDFRenderer =
             PDFRenderer(document).apply {
-                isSubsamplingAllowed = true
+                isSubsamplingAllowed = false
                 defaultDestination = RenderDestination.VIEW
                 renderingHints = RenderingHints(
                     mapOf(
@@ -596,6 +605,7 @@ class DesktopPdfEngine private constructor(
                         RenderingHints.KEY_ANTIALIASING to RenderingHints.VALUE_ANTIALIAS_ON,
                         RenderingHints.KEY_TEXT_ANTIALIASING to RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
                         RenderingHints.KEY_FRACTIONALMETRICS to RenderingHints.VALUE_FRACTIONALMETRICS_ON,
+                        RenderingHints.KEY_STROKE_CONTROL to RenderingHints.VALUE_STROKE_PURE,
                     ),
                 )
             }
