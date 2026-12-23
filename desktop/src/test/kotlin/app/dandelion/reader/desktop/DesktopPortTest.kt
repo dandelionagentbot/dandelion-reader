@@ -1,0 +1,217 @@
+package app.dandelion.reader.desktop
+
+import app.dandelion.reader.data.*
+import app.dandelion.reader.network.Connection
+import app.dandelion.reader.network.ShelfmarkConnection
+import app.dandelion.reader.network.SuwayomiAuthMode
+import app.dandelion.reader.network.SuwayomiConnection
+import app.dandelion.reader.reader.DesktopPdfEngine
+import app.dandelion.reader.reader.DesktopReadingGeometry
+import app.dandelion.reader.reader.DesktopTilingMath
+import app.dandelion.reader.reader.PageSize
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.PDPageContentStream
+import org.apache.pdfbox.pdmodel.common.PDRectangle
+import org.apache.pdfbox.pdmodel.font.PDType1Font
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class DesktopPortTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    @Test
+    fun downloadsRootLivesUnderUserDocumentsDandelionReader() {
+        val defaultDownloads = DesktopPaths.defaultDownloadsRootDir()
+        assertEquals("DandelionReader", defaultDownloads.name)
+        assertTrue(
+            "Expected Downloads parent to be user Documents folder, got: ${defaultDownloads.parentFile}",
+            defaultDownloads.parentFile?.name.equals("Documents", ignoreCase = true) ||
+                defaultDownloads.parentFile == DesktopPaths.resolveUserDocumentsDir(),
+        )
+
+        val customRoot = File(temp.root, "Documents/DandelionReader")
+        val paths = DesktopPaths(appDataDir = File(temp.root, "AppData"), downloadsRootDir = customRoot)
+        paths.ensureDirectories()
+        assertEquals(File(customRoot, "Books"), paths.booksDownloadDir)
+        assertEquals(File(customRoot, "Manga"), paths.mangaDownloadDir)
+
+        val pdfDest = paths.bookDownloadFile("b1", "Field Notes: Volume 1?")
+        assertEquals("Field Notes Volume 1.pdf", pdfDest.name)
+        assertEquals(paths.booksDownloadDir.canonicalFile, pdfDest.parentFile.canonicalFile)
+
+        val mangaDir = paths.mangaChapterDownloadDir("Witch Hat Atelier", "Ch. 12: Starlight", 12)
+        assertTrue(mangaDir.isDirectory)
+        assertTrue(mangaDir.canonicalPath.startsWith(paths.mangaDownloadDir.canonicalPath))
+    }
+
+    @Test
+    fun secretVaultEncryptsCredentialsWithoutPlaintextLeak() {
+        val vault = DesktopSecretVault(File(temp.root, "secrets"))
+        val calStore = DesktopConnectionStore(vault)
+        calStore.save(Connection("https://books.example.com/opds", "alice", "super-secret-pass-42", allowHttp = false, name = "Home Calibre"))
+
+        val sealedFile = File(temp.root, "secrets/calibre_connections.sealed")
+        assertTrue(sealedFile.isFile)
+        val rawDisk = sealedFile.readText()
+        assertFalse("Password must never appear in plaintext on disk", rawDisk.contains("super-secret-pass-42"))
+        assertFalse("Username must never appear in plaintext on disk", rawDisk.contains("alice"))
+
+        val reloaded = DesktopConnectionStore(vault).apply { load() }
+        assertEquals("super-secret-pass-42", reloaded.connection.value?.password)
+        assertEquals("Home Calibre", reloaded.connection.value?.name)
+
+        val shelfStore = DesktopShelfmarkStore(vault)
+        shelfStore.save(ShelfmarkConnection("https://shelf.example.com", "api-key-999", false, "Shelfmark"))
+        val shelfReloaded = DesktopShelfmarkStore(vault).apply { load() }
+        assertEquals("api-key-999", shelfReloaded.connection.value?.apiKey)
+
+        val suwStore = DesktopSuwayomiStore(vault)
+        suwStore.save(SuwayomiConnection("http://192.168.1.50:4567", SuwayomiAuthMode.BEARER, bearerToken = "tok-abc", allowHttp = true, name = "NAS"))
+        val suwReloaded = DesktopSuwayomiStore(vault).apply { load() }
+        assertEquals("tok-abc", suwReloaded.connection.value?.bearerToken)
+    }
+
+    @Test
+    fun configurableLeftColumnPreferencesPersistOrderVisibilityAndWidth() {
+        // Verify default navigation order & labels match Android Destination / MangaDestination exactly
+        val defaultBooksNav = defaultSidebarItems()
+            .filter { it.id.section == SidebarSection.NAVIGATION && it.id.booksOnly }
+            .map { it.id.defaultLabel }
+        assertEquals(listOf("Library", "Reading", "Browse", "Downloaded"), defaultBooksNav)
+
+        val defaultMangaNav = defaultSidebarItems()
+            .filter { it.id.section == SidebarSection.NAVIGATION && it.id.mangaOnly }
+            .map { it.id.defaultLabel }
+        assertEquals(listOf("Library", "Updates", "Browse", "Downloaded"), defaultMangaNav)
+
+        val prefsFile = File(temp.root, "prefs.json")
+        val prefs = DesktopPreferences(prefsFile)
+        val customOrder = defaultSidebarItems().toMutableList().apply {
+            val idx = indexOfFirst { it.id == SidebarItemId.ACTION_IMPORT_PDF }
+            val moved = removeAt(idx)
+            add(0, moved)
+        }.map {
+            if (it.id == SidebarItemId.NAV_BOOKS_BROWSE) it.copy(visible = false) else it
+        }
+
+        prefs.update {
+            it.copy(
+                sidebarCollapsed = true,
+                sidebarWidthPreset = SidebarWidthPreset.WIDE,
+                sidebarShowSectionLabels = false,
+                sidebarShowBadges = false,
+                sidebarItems = customOrder,
+            )
+        }
+
+        val reloaded = DesktopPreferences(prefsFile).current
+        assertTrue(reloaded.sidebarCollapsed)
+        assertEquals(SidebarWidthPreset.WIDE, reloaded.sidebarWidthPreset)
+        assertFalse(reloaded.sidebarShowSectionLabels)
+        assertFalse(reloaded.sidebarShowBadges)
+        assertEquals(SidebarItemId.ACTION_IMPORT_PDF, reloaded.sidebarItems.first().id)
+        assertFalse(reloaded.sidebarItems.first { it.id == SidebarItemId.NAV_BOOKS_BROWSE }.visible)
+    }
+
+    @Test
+    fun pdfEngineAndLocalImportWorkEndToEnd() = runBlocking {
+        val samplePdf = File(temp.root, "Field Notes.pdf")
+        createSamplePdf(samplePdf)
+
+        val paths = DesktopPaths(
+            appDataDir = File(temp.root, "appdata"),
+            downloadsRootDir = File(temp.root, "Documents/DandelionReader"),
+        ).apply { ensureDirectories() }
+        val db = DesktopDatabase(paths.databaseFile)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = DesktopLibraryRepository(
+            paths = paths,
+            db = db,
+            connections = DesktopConnectionStore(DesktopSecretVault(paths.secretsDir)),
+            preferences = DesktopPreferences(paths.preferencesFile),
+            scope = scope,
+        )
+
+        val imported = repo.importLocalPdf(samplePdf).getOrThrow()
+        assertEquals("Field Notes", imported.book.title)
+        val savedPath = requireNotNull(imported.download?.path)
+        assertTrue(
+            "Imported PDF must be stored in Documents/DandelionReader/Books",
+            File(savedPath).canonicalPath.startsWith(paths.booksDownloadDir.canonicalPath),
+        )
+
+        DesktopPdfEngine.open(imported.book.id, File(savedPath), db).use { engine ->
+            assertEquals(4, engine.pageCount)
+            val toc = engine.extractToc()
+            assertEquals(2, toc.size)
+            assertEquals("Chapter 1: Quiet Beginnings", toc[0].title)
+            val matches = engine.searchText("dandelion")
+            assertTrue("Expected search matches for 'dandelion'", matches.isNotEmpty())
+            val bmp = engine.renderPage(0, targetDpi = 96, cropEnabled = true)
+            assertTrue(bmp.width > 0 && bmp.height > 0)
+        }
+
+        val geom = DesktopReadingGeometry(
+            pages = listOf(PageSize(600f, 900f), PageSize(600f, 900f), PageSize(1200f, 800f), PageSize(600f, 900f)),
+            width = 1400f,
+            height = 900f,
+            mode = ReadingMode.DOUBLE_PAGE,
+        )
+        assertEquals(3, geom.spreads.size) // [0,1], [2] (wide splash kept solo), [3]
+        assertEquals(listOf(0, 1), geom.spreads[0].pageIndices)
+        assertEquals(listOf(2), geom.spreads[1].pageIndices)
+        assertEquals(3, DesktopTilingMath.computeStripSlices(0, 800, 5200).size)
+
+        db.close()
+    }
+
+    private fun createSamplePdf(file: File) {
+        PDDocument().use { doc ->
+            val outline = PDDocumentOutline()
+            doc.documentCatalog.documentOutline = outline
+            doc.documentInformation.title = "Field Notes"
+            doc.documentInformation.author = "Émilie Laurent"
+            val font = PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN)
+
+            val pages = List(4) { idx ->
+                val p = PDPage(PDRectangle.A5)
+                doc.addPage(p)
+                PDPageContentStream(doc, p).use { cs ->
+                    cs.beginText()
+                    cs.setFont(font, 16f)
+                    cs.newLineAtOffset(48f, 520f)
+                    cs.showText("Chapter ${idx + 1}")
+                    cs.setFont(font, 11f)
+                    cs.newLineAtOffset(0f, -26f)
+                    cs.showText("A dandelion seed travels lightly, carried by the morning air.")
+                    cs.endText()
+                }
+                p
+            }
+
+            fun addToc(title: String, page: PDPage) {
+                val item = PDOutlineItem().apply {
+                    this.title = title
+                    destination = PDPageFitDestination().apply { this.page = page }
+                }
+                outline.addLast(item)
+            }
+            addToc("Chapter 1: Quiet Beginnings", pages[0])
+            addToc("Chapter 3: Meadow Atlas", pages[2])
+            doc.save(file)
+        }
+    }
+}

@@ -1,0 +1,291 @@
+package app.dandelion.reader.data
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Every top-bar and bottom-bar button from Android is represented as a configurable item
+ * in the desktop app's Left Column, allowing users to reorder, show/hide, and switch
+ * between expanded sidebar and compact icon rail.
+ */
+enum class SidebarItemId(
+    val defaultLabel: String,
+    val section: SidebarSection,
+    val defaultVisible: Boolean = true,
+    val booksOnly: Boolean = false,
+    val mangaOnly: Boolean = false,
+) {
+    // Primary Navigation — exact names & default order from Android Destination / MangaDestination
+    NAV_BOOKS_LIBRARY("Library", SidebarSection.NAVIGATION, booksOnly = true),
+    NAV_BOOKS_READING("Reading", SidebarSection.NAVIGATION, booksOnly = true),
+    NAV_BOOKS_BROWSE("Browse", SidebarSection.NAVIGATION, booksOnly = true),
+    NAV_BOOKS_DOWNLOADED("Downloaded", SidebarSection.NAVIGATION, booksOnly = true),
+    NAV_MANGA_LIBRARY("Library", SidebarSection.NAVIGATION, mangaOnly = true),
+    NAV_MANGA_UPDATES("Updates", SidebarSection.NAVIGATION, mangaOnly = true),
+    NAV_MANGA_BROWSE("Browse", SidebarSection.NAVIGATION, mangaOnly = true),
+    NAV_MANGA_DOWNLOADED("Downloaded", SidebarSection.NAVIGATION, mangaOnly = true),
+
+    // Quick Actions (formerly Top Bar buttons, using exact Android wording)
+    ACTION_SYNC("Refresh", SidebarSection.ACTIONS),
+    ACTION_IMPORT_PDF("Open local PDF", SidebarSection.ACTIONS, booksOnly = true),
+    ACTION_FILTERS("Filter", SidebarSection.ACTIONS),
+    ACTION_MANAGE_SHELVES("Shelves", SidebarSection.ACTIONS, mangaOnly = true),
+    ACTION_INCOGNITO("Incognito", SidebarSection.ACTIONS, mangaOnly = true),
+    ACTION_OPEN_DOWNLOADS("Downloads folder", SidebarSection.ACTIONS),
+
+    // Workspace Utilities
+    UTIL_STATS("Reading history", SidebarSection.UTILITIES),
+    UTIL_SERVERS("Servers", SidebarSection.UTILITIES),
+    UTIL_SETTINGS("Settings", SidebarSection.UTILITIES),
+}
+
+enum class SidebarSection(val label: String) {
+    NAVIGATION("Browse"),
+    ACTIONS("Actions"),
+    UTILITIES("Workspace"),
+}
+
+data class SidebarItemConfig(
+    val id: SidebarItemId,
+    val visible: Boolean = id.defaultVisible,
+)
+
+enum class SidebarWidthPreset(val label: String, val widthDp: Int) {
+    COMPACT("Compact", 200),
+    STANDARD("Standard", 236),
+    WIDE("Wide", 276),
+}
+
+fun defaultSidebarItems(): List<SidebarItemConfig> =
+    SidebarItemId.entries.map { SidebarItemConfig(it, it.defaultVisible) }
+
+fun normalizeSidebarItems(raw: List<SidebarItemConfig>): List<SidebarItemConfig> {
+    val seen = LinkedHashSet<SidebarItemId>()
+    val result = ArrayList<SidebarItemConfig>(SidebarItemId.entries.size)
+    for (item in raw) {
+        if (seen.add(item.id)) result += item
+    }
+    for (id in SidebarItemId.entries) {
+        if (seen.add(id)) result += SidebarItemConfig(id, id.defaultVisible)
+    }
+    return result
+}
+
+data class DesktopAppPreferences(
+    val appTheme: AppTheme = AppTheme.GREEN,
+    val readerMiniHud: Boolean = false,
+    val bookGridColumns: Int = 0, // 0 = auto-fit, 1 = list, 2..6 = fixed columns
+    val bookSort: BookSort = BookSort.ALPHABETICAL,
+    val bookSortAscending: Boolean = true,
+    val bookGroupBySeries: Boolean = false,
+    val bookHideNonPdf: Boolean = false,
+    val mode: ReadingMode = ReadingMode.DOUBLE_PAGE,
+    val pageTheme: PageTheme = PageTheme.ORIGINAL,
+    val keepAwake: Boolean = true,
+    val cropMargins: Boolean = true,
+    val pdfDimming: Float = 0f,
+    val pdfDoublePageAutoWide: Boolean = true,
+    val pdfDoublePageRtl: Boolean = false,
+    val syncKey: String = "",
+    val lastSync: Long = 0L,
+    val syncValidators: Map<String, SyncValidator> = emptyMap(),
+    val appMode: AppMode = AppMode.BOOKS,
+    val mangaIncognito: Boolean = false,
+    val mangaShowAllShelf: Boolean = true,
+    val mangaGridColumns: Int = 0, // 0 = auto-fit, 1 = list, 2..6 = fixed columns
+    val mangaSort: MangaSort = MangaSort.LAST_READ,
+    val mangaSortAscending: Boolean = false,
+    val mangaPushCaughtUpToBottom: Boolean = true,
+    val mangaReaderMode: MangaReaderMode = MangaReaderMode.PAGED_RTL,
+    val mangaReaderBackground: MangaBackground = MangaBackground.INK,
+    val mangaWebtoonSidePadding: Int = 140,
+    val mangaCropBorders: Boolean = false,
+    val mangaDimming: Float = 0f,
+    val mangaPreloadPages: Int = 4,
+    val mangaDoublePageAutoWide: Boolean = true,
+    val mangaDoublePageRtl: Boolean = true,
+    val mangaPinnedSources: Set<String> = emptySet(),
+    val mangaLastSync: Long = 0L,
+    val mangaSyncKey: String = "",
+    val mangaNotifyNewChapters: Boolean = false,
+    val mangaSelectedCategoryId: Int? = null,
+    val shelfmarkFormatFilter: String = "ALL",
+    val shelfmarkReleaseSort: String = "PDF_FIRST",
+    val shelfmarkRecentQueries: List<String> = emptyList(),
+    // Configurable Left Column settings
+    val sidebarCollapsed: Boolean = false,
+    val sidebarWidthPreset: SidebarWidthPreset = SidebarWidthPreset.STANDARD,
+    val sidebarShowSectionLabels: Boolean = true,
+    val sidebarShowBadges: Boolean = true,
+    val sidebarItems: List<SidebarItemConfig> = defaultSidebarItems(),
+    val readerLeftPanelOpen: Boolean = true,
+)
+
+class DesktopPreferences(private val file: File) {
+    private val mutable = MutableStateFlow(load())
+    val values: StateFlow<DesktopAppPreferences> = mutable.asStateFlow()
+
+    val current: DesktopAppPreferences get() = mutable.value
+
+    @Synchronized
+    fun update(transform: (DesktopAppPreferences) -> DesktopAppPreferences) {
+        val next = transform(mutable.value)
+        val normalized = next.copy(sidebarItems = normalizeSidebarItems(next.sidebarItems))
+        mutable.value = normalized
+        save(normalized)
+    }
+
+    private fun load(): DesktopAppPreferences {
+        if (!file.isFile) return DesktopAppPreferences()
+        return runCatching {
+            val j = JSONObject(file.readText(Charsets.UTF_8))
+            val validators = HashMap<String, SyncValidator>()
+            j.optJSONObject("syncValidators")?.let { vObj ->
+                for (key in vObj.keys()) {
+                    val item = vObj.optJSONObject(key) ?: continue
+                    validators[key] = SyncValidator(
+                        etag = item.optString("etag").takeIf { it.isNotBlank() },
+                        lastModified = item.optString("lastModified").takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+            val pinned = j.optJSONArray("mangaPinnedSources")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }.toSet()
+            } ?: emptySet()
+            val recent = j.optJSONArray("shelfmarkRecentQueries")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            } ?: emptyList()
+            val sidebarItems = j.optJSONArray("sidebarItems")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val id = runCatching { SidebarItemId.valueOf(o.optString("id")) }.getOrNull() ?: return@mapNotNull null
+                    SidebarItemConfig(id, o.optBoolean("visible", id.defaultVisible))
+                }
+            }?.let(::normalizeSidebarItems) ?: defaultSidebarItems()
+
+            DesktopAppPreferences(
+                appTheme = runCatching { AppTheme.valueOf(j.optString("appTheme")) }.getOrDefault(AppTheme.GREEN),
+                readerMiniHud = j.optBoolean("readerMiniHud", false),
+                bookGridColumns = j.optInt("bookGridColumns", 0).coerceIn(0, 6),
+                bookSort = runCatching { BookSort.valueOf(j.optString("bookSort")) }.getOrDefault(BookSort.ALPHABETICAL),
+                bookSortAscending = j.optBoolean("bookSortAscending", true),
+                bookGroupBySeries = j.optBoolean("bookGroupBySeries", false),
+                bookHideNonPdf = j.optBoolean("bookHideNonPdf", false),
+                mode = runCatching { ReadingMode.valueOf(j.optString("mode")) }.getOrDefault(ReadingMode.DOUBLE_PAGE),
+                pageTheme = runCatching { PageTheme.valueOf(j.optString("pageTheme")) }.getOrDefault(PageTheme.ORIGINAL),
+                keepAwake = j.optBoolean("keepAwake", true),
+                cropMargins = j.optBoolean("cropMargins", true),
+                pdfDimming = j.optDouble("pdfDimming", 0.0).toFloat().coerceIn(0f, 0.7f),
+                pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", true),
+                pdfDoublePageRtl = j.optBoolean("pdfDoublePageRtl", false),
+                syncKey = j.optString("syncKey", ""),
+                lastSync = j.optLong("lastSync", 0L),
+                syncValidators = validators,
+                appMode = runCatching { AppMode.valueOf(j.optString("appMode")) }.getOrDefault(AppMode.BOOKS),
+                mangaIncognito = j.optBoolean("mangaIncognito", false),
+                mangaShowAllShelf = j.optBoolean("mangaShowAllShelf", true),
+                mangaGridColumns = j.optInt("mangaGridColumns", 0).coerceIn(0, 6),
+                mangaSort = runCatching { MangaSort.valueOf(j.optString("mangaSort")) }.getOrDefault(MangaSort.LAST_READ),
+                mangaSortAscending = j.optBoolean("mangaSortAscending", false),
+                mangaPushCaughtUpToBottom = j.optBoolean("mangaPushCaughtUpToBottom", true),
+                mangaReaderMode = runCatching { MangaReaderMode.valueOf(j.optString("mangaReaderMode")) }.getOrDefault(MangaReaderMode.PAGED_RTL),
+                mangaReaderBackground = runCatching { MangaBackground.valueOf(j.optString("mangaReaderBackground")) }.getOrDefault(MangaBackground.INK),
+                mangaWebtoonSidePadding = j.optInt("mangaWebtoonSidePadding", 140).coerceIn(0, 420),
+                mangaCropBorders = j.optBoolean("mangaCropBorders", false),
+                mangaDimming = j.optDouble("mangaDimming", 0.0).toFloat().coerceIn(0f, 0.7f),
+                mangaPreloadPages = j.optInt("mangaPreloadPages", 4).coerceIn(1, 10),
+                mangaDoublePageAutoWide = j.optBoolean("mangaDoublePageAutoWide", true),
+                mangaDoublePageRtl = j.optBoolean("mangaDoublePageRtl", true),
+                mangaPinnedSources = pinned,
+                mangaLastSync = j.optLong("mangaLastSync", 0L),
+                mangaSyncKey = j.optString("mangaSyncKey", ""),
+                mangaNotifyNewChapters = j.optBoolean("mangaNotifyNewChapters", false),
+                mangaSelectedCategoryId = if (j.has("mangaSelectedCategoryId") && !j.isNull("mangaSelectedCategoryId")) j.optInt("mangaSelectedCategoryId") else null,
+                shelfmarkFormatFilter = j.optString("shelfmarkFormatFilter", "ALL"),
+                shelfmarkReleaseSort = j.optString("shelfmarkReleaseSort", "PDF_FIRST"),
+                shelfmarkRecentQueries = recent,
+                sidebarCollapsed = j.optBoolean("sidebarCollapsed", false),
+                sidebarWidthPreset = runCatching { SidebarWidthPreset.valueOf(j.optString("sidebarWidthPreset")) }.getOrDefault(SidebarWidthPreset.STANDARD),
+                sidebarShowSectionLabels = j.optBoolean("sidebarShowSectionLabels", true),
+                sidebarShowBadges = j.optBoolean("sidebarShowBadges", true),
+                sidebarItems = sidebarItems,
+                readerLeftPanelOpen = j.optBoolean("readerLeftPanelOpen", true),
+            )
+        }.getOrDefault(DesktopAppPreferences())
+    }
+
+    private fun save(p: DesktopAppPreferences) {
+        file.parentFile?.mkdirs()
+        val validatorsObj = JSONObject()
+        for ((k, v) in p.syncValidators) {
+            validatorsObj.put(
+                k,
+                JSONObject()
+                    .put("etag", v.etag.orEmpty())
+                    .put("lastModified", v.lastModified.orEmpty()),
+            )
+        }
+        val sidebarArr = JSONArray()
+        for (item in p.sidebarItems) {
+            sidebarArr.put(JSONObject().put("id", item.id.name).put("visible", item.visible))
+        }
+        val json = JSONObject()
+            .put("appTheme", p.appTheme.name)
+            .put("readerMiniHud", p.readerMiniHud)
+            .put("bookGridColumns", p.bookGridColumns)
+            .put("bookSort", p.bookSort.name)
+            .put("bookSortAscending", p.bookSortAscending)
+            .put("bookGroupBySeries", p.bookGroupBySeries)
+            .put("bookHideNonPdf", p.bookHideNonPdf)
+            .put("mode", p.mode.name)
+            .put("pageTheme", p.pageTheme.name)
+            .put("keepAwake", p.keepAwake)
+            .put("cropMargins", p.cropMargins)
+            .put("pdfDimming", p.pdfDimming.toDouble())
+            .put("pdfDoublePageAutoWide", p.pdfDoublePageAutoWide)
+            .put("pdfDoublePageRtl", p.pdfDoublePageRtl)
+            .put("syncKey", p.syncKey)
+            .put("lastSync", p.lastSync)
+            .put("syncValidators", validatorsObj)
+            .put("appMode", p.appMode.name)
+            .put("mangaIncognito", p.mangaIncognito)
+            .put("mangaShowAllShelf", p.mangaShowAllShelf)
+            .put("mangaGridColumns", p.mangaGridColumns)
+            .put("mangaSort", p.mangaSort.name)
+            .put("mangaSortAscending", p.mangaSortAscending)
+            .put("mangaPushCaughtUpToBottom", p.mangaPushCaughtUpToBottom)
+            .put("mangaReaderMode", p.mangaReaderMode.name)
+            .put("mangaReaderBackground", p.mangaReaderBackground.name)
+            .put("mangaWebtoonSidePadding", p.mangaWebtoonSidePadding)
+            .put("mangaCropBorders", p.mangaCropBorders)
+            .put("mangaDimming", p.mangaDimming.toDouble())
+            .put("mangaPreloadPages", p.mangaPreloadPages)
+            .put("mangaDoublePageAutoWide", p.mangaDoublePageAutoWide)
+            .put("mangaDoublePageRtl", p.mangaDoublePageRtl)
+            .put("mangaPinnedSources", JSONArray(p.mangaPinnedSources.toList()))
+            .put("mangaLastSync", p.mangaLastSync)
+            .put("mangaSyncKey", p.mangaSyncKey)
+            .put("mangaNotifyNewChapters", p.mangaNotifyNewChapters)
+            .put("mangaSelectedCategoryId", p.mangaSelectedCategoryId ?: JSONObject.NULL)
+            .put("shelfmarkFormatFilter", p.shelfmarkFormatFilter)
+            .put("shelfmarkReleaseSort", p.shelfmarkReleaseSort)
+            .put("shelfmarkRecentQueries", JSONArray(p.shelfmarkRecentQueries))
+            .put("sidebarCollapsed", p.sidebarCollapsed)
+            .put("sidebarWidthPreset", p.sidebarWidthPreset.name)
+            .put("sidebarShowSectionLabels", p.sidebarShowSectionLabels)
+            .put("sidebarShowBadges", p.sidebarShowBadges)
+            .put("sidebarItems", sidebarArr)
+            .put("readerLeftPanelOpen", p.readerLeftPanelOpen)
+
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(json.toString(2), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(json.toString(2), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+}
