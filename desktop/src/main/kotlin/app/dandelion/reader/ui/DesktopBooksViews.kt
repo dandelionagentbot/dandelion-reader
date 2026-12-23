@@ -17,7 +17,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -28,10 +27,7 @@ import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.network.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
-import javax.imageio.ImageIO
 
 data class DesktopBookFilter(
     val query: String = "",
@@ -329,13 +325,7 @@ private fun DesktopBookGridCard(
                 .clip(RoundedCornerShape(6.dp))
                 .border(1.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
         ) {
-            DesktopCoverArtwork(
-                coverPath = book.coverPath,
-                title = book.title,
-                author = book.author,
-                seedKey = book.id,
-                modifier = Modifier.fillMaxSize(),
-            )
+            DesktopCoverArtwork(book, Modifier.fillMaxSize())
             // Downloaded / Progress pill in top-right
             if (downloaded || downloading) {
                 Surface(
@@ -421,13 +411,7 @@ private fun DesktopBookListRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        DesktopCoverArtwork(
-            coverPath = book.coverPath,
-            title = book.title,
-            author = book.author,
-            seedKey = book.id,
-            modifier = Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)),
-        )
+        DesktopCoverArtwork(book, Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)))
         Column(modifier = Modifier.weight(1f)) {
             Text(book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (book.author.isNotBlank()) {
@@ -479,13 +463,7 @@ private fun BookDetailInspectorPanel(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                DesktopCoverArtwork(
-                    coverPath = book.coverPath,
-                    title = book.title,
-                    author = book.author,
-                    seedKey = book.id,
-                    modifier = Modifier.size(92.dp, 134.dp).clip(RoundedCornerShape(6.dp)),
-                )
+                DesktopCoverArtwork(book, Modifier.size(92.dp, 134.dp).clip(RoundedCornerShape(6.dp)))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(book.title, style = MaterialTheme.typography.titleLarge, color = Ink.Text)
                     if (book.author.isNotBlank()) {
@@ -523,7 +501,7 @@ private fun BookDetailInspectorPanel(
                 }
             } else if (downloading) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val pct = if (dl != null && dl.total > 0L) (dl.bytes.toFloat() / dl.total).coerceIn(0f, 1f) else null
+                    val pct = if (dl.total > 0L) (dl.bytes.toFloat() / dl.total).coerceIn(0f, 1f) else null
                     if (pct != null) LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth(), color = Ink.Accent)
                     else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Ink.Accent)
                     OutlinedButton(onClick = onCancelDownload, modifier = Modifier.fillMaxWidth()) {
@@ -551,7 +529,7 @@ private fun BookDetailInspectorPanel(
             HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             Column {
                 if (downloaded && dl?.path != null) {
-                    DesktopActionRow(t("Reveal in Explorer", "Mostrar en el explorador"), Symbols.Export, subtitle = File(dl.path).name) {
+                    DesktopActionRow(t("Show in folder", "Mostrar en carpeta"), Symbols.Export, subtitle = File(dl.path).name) {
                         WindowsPlatform.openInFileManager(File(dl.path))
                     }
                 }
@@ -864,7 +842,7 @@ fun DesktopShelfmarkWorkspace(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                DesktopCoverArtwork(null, book.title, book.authors.joinToString(", "), book.stableKey, Modifier.size(48.dp, 68.dp).clip(RoundedCornerShape(4.dp)))
+                                DesktopCoverArtwork(book, Modifier.size(48.dp, 68.dp).clip(RoundedCornerShape(4.dp)))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
@@ -985,30 +963,57 @@ internal fun InspectorActionRow(
     }
 }
 
-/**
- * Loads a cached local cover bitmap or draws a Dandelion-styled book cover placeholder
- * matching the warm botanical aesthetic from the Android screenshots.
- */
+internal class DesktopArtwork(
+    val cache: DesktopCovers,
+    val calibre: Connection?,
+    val suwayomi: SuwayomiClient?,
+    val shelfmark: ShelfmarkClient?,
+)
+
+internal val LocalArtwork = staticCompositionLocalOf<DesktopArtwork?> { null }
+
 @Composable
-fun DesktopCoverArtwork(
-    coverPath: String?,
+internal fun DesktopCoverArtwork(book: BookEntity, modifier: Modifier) {
+    CoverImage(book.title, book.author, book.id, Triple(book.coverUrl, book.revision, book.coverPath), modifier) { cache.book(book, calibre) }
+}
+
+@Composable
+internal fun DesktopCoverArtwork(series: MangaSeriesEntity, modifier: Modifier) {
+    CoverImage(series.title, series.author, series.id, series.thumbnailUrl to series.coverPath, modifier) { cache.manga(series, suwayomi) }
+}
+
+@Composable
+internal fun DesktopCoverArtwork(series: RemoteMangaSeries, modifier: Modifier) {
+    val url = series.thumbnailUrl ?: "/api/v1/manga/${series.remoteId}/thumbnail"
+    CoverImage(series.title, series.author, series.remoteId.toString(), url, modifier) {
+        suwayomi?.let { cache.browse(url, it) }
+    }
+}
+
+@Composable
+private fun DesktopCoverArtwork(book: ShelfmarkBook, modifier: Modifier) {
+    CoverImage(book.title, book.authorText, book.stableKey, book.coverUrl, modifier) {
+        shelfmark?.let { client -> book.coverUrl?.let { cache.shelfmark(it, client) } }
+    }
+}
+
+@Composable
+private fun CoverImage(
     title: String,
     author: String,
     seedKey: String,
-    modifier: Modifier = Modifier,
+    revision: Any?,
+    modifier: Modifier,
+    load: suspend DesktopArtwork.() -> ImageBitmap?,
 ) {
-    var loaded by remember(coverPath) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(coverPath) {
-        loaded = if (coverPath.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                val f = File(coverPath)
-                if (f.isFile && f.length() > 0L) ImageIO.read(f)?.toComposeImageBitmap() else null
-            }.getOrNull()
-        }
+    val artwork = LocalArtwork.current
+    var loaded by remember(artwork, seedKey) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(artwork, seedKey, revision) {
+        loaded = artwork?.load()
     }
     val bmp = loaded
     if (bmp != null) {
-        Image(bmp, contentDescription = title, contentScale = ContentScale.Crop, modifier = modifier)
+        Image(bmp, contentDescription = title, contentScale = ContentScale.Crop, modifier = modifier, filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
     } else {
         // Refined editorial cover card matching Dandelion Editions aesthetic
         val toneIdx = (seedKey.hashCode() and 0x7FFFFFFF) % 5

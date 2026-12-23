@@ -32,6 +32,11 @@ data class PageCrop(
     val widthFraction: Float get() = (right - left).coerceAtLeast(0.1f)
     val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.1f)
     val isCropped: Boolean get() = left > 0.001f || top > 0.001f || right < 0.999f || bottom < 0.999f
+
+    fun project(bounds: NormalizedRect) = NormalizedRect(
+        (bounds.left - left) / widthFraction, (bounds.top - top) / heightFraction,
+        (bounds.right - left) / widthFraction, (bounds.bottom - top) / heightFraction,
+    )
 }
 
 data class TocEntry(val title: String, val page: Int, val depth: Int)

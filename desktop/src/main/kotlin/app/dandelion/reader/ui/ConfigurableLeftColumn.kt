@@ -61,7 +61,6 @@ fun sidebarIconFor(id: SidebarItemId): ImageVector = when (id) {
     SidebarItemId.ACTION_SYNC -> Symbols.Refresh
     SidebarItemId.ACTION_IMPORT_PDF -> Symbols.File
     SidebarItemId.ACTION_FILTERS -> Symbols.Filter
-    SidebarItemId.ACTION_MANAGE_SHELVES -> Symbols.Shelf
     SidebarItemId.ACTION_INCOGNITO -> Symbols.Incognito
     SidebarItemId.ACTION_OPEN_DOWNLOADS -> Symbols.Export
     SidebarItemId.UTIL_STATS -> Symbols.History

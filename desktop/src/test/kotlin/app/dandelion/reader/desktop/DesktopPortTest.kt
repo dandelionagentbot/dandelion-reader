@@ -13,6 +13,8 @@ import app.dandelion.reader.reader.DesktopPdfEngine
 import app.dandelion.reader.reader.DesktopReadingGeometry
 import app.dandelion.reader.reader.DesktopTilingMath
 import app.dandelion.reader.reader.PageSize
+import app.dandelion.reader.reader.PageCrop
+import app.dandelion.reader.reader.NormalizedRect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -203,6 +205,13 @@ class DesktopPortTest {
 
         val imported = repo.importLocalPdf(samplePdf).getOrThrow()
         assertEquals("Field Notes", imported.book.title)
+        val cover = File(requireNotNull(imported.book.coverPath))
+        val firstPage = cover.readBytes()
+        assertTrue(cover.delete())
+        val restored = requireNotNull(DesktopCovers(paths, db).book(imported.book, null))
+        assertEquals(720, restored.height)
+        val restoredPath = requireNotNull(db.getLibraryBook(imported.book.id)?.book?.coverPath)
+        assertArrayEquals(firstPage, File(restoredPath).readBytes())
         val savedPath = requireNotNull(imported.download?.path)
         assertTrue(
             "Imported PDF must be stored in Documents/DandelionReader/Books",
@@ -218,6 +227,14 @@ class DesktopPortTest {
             assertTrue("Expected search matches for 'dandelion'", matches.isNotEmpty())
             val bmp = engine.renderPage(0, targetDpi = 96, cropEnabled = true)
             assertTrue(bmp.width > 0 && bmp.height > 0)
+            val dpi = engine.displayDpi(0, 1200, true)
+            assertTrue(dpi > engine.displayDpi(0, 600, true))
+            val sharp = engine.renderPage(0, targetDpi = dpi, cropEnabled = true)
+            assertTrue(sharp.width >= 1200)
+            val size = engine.effectivePageSize(0, true)
+            assertEquals(size.width / size.height, sharp.width.toFloat() / sharp.height, 0.01f)
+            val crop = PageCrop(.1f, .2f, .9f, .8f)
+            assertEquals(NormalizedRect(0f, 0f, 1f, 1f), crop.project(NormalizedRect(.1f, .2f, .9f, .8f)))
         }
 
         val geom = DesktopReadingGeometry(

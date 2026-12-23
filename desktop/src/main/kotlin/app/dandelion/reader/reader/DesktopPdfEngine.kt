@@ -1,6 +1,7 @@
 package app.dandelion.reader.reader
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.dandelion.reader.data.DesktopDatabase
@@ -42,6 +43,8 @@ import javax.imageio.ImageIO
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.ceil
+import kotlin.math.sqrt
 
 /**
  * High-resolution desktop PDF engine backed by Apache PDFBox 3.0 with:
@@ -61,7 +64,9 @@ class DesktopPdfEngine private constructor(
 
     private val renderLock = Any()
     private val renderer = createFastRenderer(document)
-    private val crops = ConcurrentHashMap<Int, PageCrop>(initialCrops)
+    // The first preview can discover a new aspect ratio. Invalidate both the page
+    // surface and the spread layout as soon as that crop is known.
+    private val crops = mutableStateMapOf<Int, PageCrop>().apply { putAll(initialCrops) }
     private val wordsCache = ConcurrentHashMap<Int, List<PdfWord>>()
     private val linksCache = ConcurrentHashMap<Int, List<PdfLink>>()
     private var tocCache: List<TocEntry>? = null
@@ -71,15 +76,7 @@ class DesktopPdfEngine private constructor(
     private val cacheLock = Any()
     private val maxCacheBytes = 192L * 1024L * 1024L
     private var currentCacheBytes = 0L
-    private val bitmapCache = object : LinkedHashMap<CacheKey, Pair<ImageBitmap, Long>>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, Pair<ImageBitmap, Long>>?): Boolean {
-            if (currentCacheBytes > maxCacheBytes && eldest != null) {
-                currentCacheBytes -= eldest.value.second
-                return true
-            }
-            return false
-        }
-    }
+    private val bitmapCache = LinkedHashMap<CacheKey, Pair<ImageBitmap, Long>>(32, 0.75f, true)
 
     val pageCount: Int get() = pages.size
 
@@ -110,21 +107,16 @@ class DesktopPdfEngine private constructor(
         }
     }
 
+    internal fun displayDpi(page: Int, widthPx: Int, cropEnabled: Boolean): Int {
+        val width = effectivePageSize(page, cropEnabled).width.coerceAtLeast(1f)
+        return quantizeDpi(ceil(72f * 1.5f * widthPx / width).toInt())
+    }
+
     private fun computeRenderScale(pageIndex: Int, dpiBucket: Int): Float {
-        val base = pages.getOrElse(pageIndex) { PageSize(612f, 792f) }
-        val maxPt = max(base.width, base.height).coerceAtLeast(1f)
-        val rawScale = dpiBucket / 72f
-        // Cap pixel dimensions so giant-MediaBox scanned PDFs (e.g. 2400x3500 pt) render
-        // cleanly without allocating 100+ MB single-page bitmaps.
-        val maxLongEdgePx = when {
-            dpiBucket <= 72 -> 900f
-            dpiBucket <= 96 -> 1250f
-            dpiBucket <= 144 -> 1850f
-            dpiBucket <= 192 -> 2400f
-            dpiBucket <= 256 -> 3000f
-            else -> 3600f
-        }
-        return min(rawScale, maxLongEdgePx / maxPt).coerceAtLeast(0.15f)
+        val (width, height) = pages[pageIndex]
+        val maxEdge = max(width, height).coerceAtLeast(1f)
+        val maxScale = min(5120f / maxEdge, sqrt(16_000_000f / (width * height).coerceAtLeast(1f)))
+        return min(dpiBucket / 72f, maxScale)
     }
 
     suspend fun renderPage(page: Int, targetDpi: Int = 144, cropEnabled: Boolean = false): ImageBitmap =
@@ -136,6 +128,7 @@ class DesktopPdfEngine private constructor(
                 bitmapCache[key]?.let { return@withContext it.first }
             }
             val scale = computeRenderScale(safePage, bucket)
+            var cacheKey = key
             val raw: BufferedImage = try {
                 synchronized(renderLock) {
                     renderer.renderImage(safePage, scale, ImageType.RGB)
@@ -145,14 +138,17 @@ class DesktopPdfEngine private constructor(
                     bitmapCache.clear()
                     currentCacheBytes = 0L
                 }
-                val fallbackScale = computeRenderScale(safePage, 72)
+                cacheKey = key.copy(dpiBucket = 0)
+                val fallbackScale = scale / 2f
                 synchronized(renderLock) {
                     renderer.renderImage(safePage, fallbackScale, ImageType.RGB)
                 }
             }
             val finalImage = if (cropEnabled) {
-                val crop = crops.computeIfAbsent(safePage) { detectWhiteMarginCrop(raw) }
-                persistCrops()
+                val crop = crops[safePage] ?: detectWhiteMarginCrop(raw).also {
+                    crops[safePage] = it
+                    persistCrops()
+                }
                 if (crop.isCropped) {
                     val x = (crop.left * raw.width).roundToInt().coerceIn(0, raw.width - 1)
                     val y = (crop.top * raw.height).roundToInt().coerceIn(0, raw.height - 1)
@@ -165,8 +161,11 @@ class DesktopPdfEngine private constructor(
             val composeBitmap = bufferedImageToComposeBitmapFast(finalImage)
             val bytes = finalImage.width.toLong() * finalImage.height.toLong() * 4L
             synchronized(cacheLock) {
-                bitmapCache.put(key, composeBitmap to bytes)?.let { old -> currentCacheBytes -= old.second }
+                bitmapCache.put(cacheKey, composeBitmap to bytes)?.let { old -> currentCacheBytes -= old.second }
                 currentCacheBytes += bytes
+                while (currentCacheBytes > maxCacheBytes && bitmapCache.isNotEmpty()) {
+                    currentCacheBytes -= bitmapCache.remove(bitmapCache.keys.first())!!.second
+                }
             }
             composeBitmap
         }
@@ -432,12 +431,18 @@ class DesktopPdfEngine private constructor(
     }
 
     private fun quantizeDpi(dpi: Int): Int = when {
+        dpi <= 24 -> 24
+        dpi <= 48 -> 48
         dpi <= 72 -> 72
         dpi <= 96 -> 96
         dpi <= 144 -> 144
         dpi <= 192 -> 192
         dpi <= 256 -> 256
-        else -> 320
+        dpi <= 320 -> 320
+        dpi <= 400 -> 400
+        dpi <= 512 -> 512
+        dpi <= 720 -> 720
+        else -> 1024
     }
 
     override fun close() {
@@ -462,13 +467,13 @@ class DesktopPdfEngine private constructor(
                 defaultDestination = RenderDestination.VIEW
                 renderingHints = RenderingHints(
                     mapOf(
-                        RenderingHints.KEY_INTERPOLATION to RenderingHints.VALUE_INTERPOLATION_BILINEAR,
-                        RenderingHints.KEY_RENDERING to RenderingHints.VALUE_RENDER_SPEED,
-                        RenderingHints.KEY_COLOR_RENDERING to RenderingHints.VALUE_COLOR_RENDER_SPEED,
-                        RenderingHints.KEY_ALPHA_INTERPOLATION to RenderingHints.VALUE_ALPHA_INTERPOLATION_SPEED,
+                        RenderingHints.KEY_INTERPOLATION to RenderingHints.VALUE_INTERPOLATION_BICUBIC,
+                        RenderingHints.KEY_RENDERING to RenderingHints.VALUE_RENDER_QUALITY,
+                        RenderingHints.KEY_COLOR_RENDERING to RenderingHints.VALUE_COLOR_RENDER_QUALITY,
+                        RenderingHints.KEY_ALPHA_INTERPOLATION to RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY,
                         RenderingHints.KEY_ANTIALIASING to RenderingHints.VALUE_ANTIALIAS_ON,
                         RenderingHints.KEY_TEXT_ANTIALIASING to RenderingHints.VALUE_TEXT_ANTIALIAS_ON,
-                        RenderingHints.KEY_FRACTIONALMETRICS to RenderingHints.VALUE_FRACTIONALMETRICS_OFF,
+                        RenderingHints.KEY_FRACTIONALMETRICS to RenderingHints.VALUE_FRACTIONALMETRICS_ON,
                     ),
                 )
             }
@@ -486,6 +491,11 @@ class DesktopPdfEngine private constructor(
                     val w = img.width
                     val h = img.height
                     val src = dataBuf.data
+                    // TYPE_INT_RGB leaves the high byte unspecified. Skia expects
+                    // opaque BGRA samples even when filtering or applying a theme.
+                    if (type == BufferedImage.TYPE_INT_RGB) {
+                        for (i in src.indices) src[i] = src[i] or 0xff000000.toInt()
+                    }
                     val stride = sampleModel.scanlineStride
                     val baseOffset = dataBuf.offset - img.raster.sampleModelTranslateY * stride - img.raster.sampleModelTranslateX
                     val bytes = ByteArray(w * h * 4)

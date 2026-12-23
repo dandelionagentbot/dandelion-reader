@@ -52,11 +52,12 @@ def build_linux(out_dir: Path, appimagetool: str | None, linux_jdk: Path | None)
 
     # Copy .deb
     deb_dir = DESKTOP / "build/compose/binaries/main/deb"
-    debs = sorted(deb_dir.glob("*.deb"))
-    if not debs:
-        raise RuntimeError(f"No .deb produced in {deb_dir}")
+    # Older packages may still be present after a version bump.
+    deb = deb_dir / f"dandelion-reader_{read_version()}_amd64.deb"
+    if not deb.is_file():
+        raise RuntimeError(f"Expected release package missing: {deb}")
     deb_out = out_dir / "DandelionReader-Linux-x64.deb"
-    shutil.copy2(debs[0], deb_out)
+    shutil.copy2(deb, deb_out)
     print(f"Built {deb_out} ({deb_out.stat().st_size} bytes)")
 
     # Assemble AppDir

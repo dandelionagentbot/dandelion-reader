@@ -21,6 +21,7 @@ class DesktopAppContainer(
 ) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> })
     val db: DesktopDatabase
+    val covers: DesktopCovers
     val preferences: DesktopPreferences
     val vault: DesktopSecretVault
     val calibreStore: DesktopConnectionStore
@@ -39,11 +40,12 @@ class DesktopAppContainer(
         calibreStore = DesktopConnectionStore(vault).apply { load() }
         shelfmarkStore = DesktopShelfmarkStore(vault).apply { load() }
         suwayomiStore = DesktopSuwayomiStore(vault).apply { load() }
-        libraryRepo = DesktopLibraryRepository(paths, db, calibreStore, preferences, scope)
+        covers = DesktopCovers(paths, db)
+        libraryRepo = DesktopLibraryRepository(paths, db, calibreStore, preferences, scope, covers)
         shelfmarkRepo = DesktopShelfmarkRepository(shelfmarkStore, scope) {
             scope.launch { libraryRepo.refresh(forceFull = true) }
         }
-        mangaRepo = DesktopMangaRepository(paths, db, suwayomiStore, preferences, scope)
+        mangaRepo = DesktopMangaRepository(paths, db, suwayomiStore, preferences, scope, covers)
         appUpdater = DesktopAppUpdater(paths, scope)
         libraryRepo.reconcileDownloads()
         mangaRepo.startPeriodicUpdateChecker()
@@ -88,6 +90,9 @@ fun DandelionDesktopApp(
 
     val suwayomiServers by container.suwayomiStore.servers.collectAsState()
     val activeSuwayomi by container.suwayomiStore.connection.collectAsState()
+    val artwork = remember(activeCalibre, activeSuwayomi, shelfmarkConn) {
+        DesktopArtwork(container.covers, activeCalibre, activeSuwayomi?.let(::SuwayomiClient), shelfmarkConn?.let(::ShelfmarkClient))
+    }
     val mangaCategories by container.mangaRepo.categories.collectAsState(initial = emptyList())
     val mangaLibrary by container.mangaRepo.library.collectAsState(initial = emptyList())
     val mangaUpdates by container.mangaRepo.updates.collectAsState(initial = emptyList())
@@ -104,6 +109,7 @@ fun DandelionDesktopApp(
     var activeReader by remember { mutableStateOf<ActiveReaderSession?>(initialActiveReader) }
     var showLeftCustomizer by remember { mutableStateOf(initialShowLeftCustomizer) }
     var showFilterInspector by remember { mutableStateOf(false) }
+    var serversTab by remember { mutableStateOf<String?>(null) }
 
     // Books state
     var bookFilter by remember { mutableStateOf(DesktopBookFilter()) }
@@ -118,7 +124,7 @@ fun DandelionDesktopApp(
     var shelfmarkLoadingRel by remember { mutableStateOf(false) }
 
     // Manga state
-    var mangaFilter by remember {
+    var mangaFilter by remember(activeSuwayomi?.id) {
         mutableStateOf(
             MangaLibraryFilter(
                 categoryId = prefs.mangaSelectedCategoryId,
@@ -128,6 +134,9 @@ fun DandelionDesktopApp(
             ),
         )
     }
+    val serverCategories = mangaCategories.filter { it.serverId == activeSuwayomi?.id }
+    val effectiveShelf = effectiveMangaShelf(serverCategories, mangaLibrary, mangaFilter.categoryId, prefs.mangaShowAllShelf)
+    val effectiveFilter = mangaFilter.copy(categoryId = effectiveShelf)
     var selectedSeriesId by remember { mutableStateOf<String?>(initialSelectedSeriesId) }
     val selectedSeriesChapters by remember(selectedSeriesId) {
         if (selectedSeriesId == null) flowOf(emptyList())
@@ -176,7 +185,10 @@ fun DandelionDesktopApp(
                     chapters = reader.chapters,
                     initialChapter = reader.chapter,
                     preferences = prefs,
-                    loadPages = container.mangaRepo::loadChapterPageFiles,
+                    shelfNames = serverCategories.filter { category ->
+                        mangaLibrary.firstOrNull { it.series.id == reader.series.id }?.categoryIds?.contains(category.id) == true
+                    }.map { it.name },
+                    loadPages = container.mangaRepo::loadChapterPages,
                     onUpdatePreferences = container.preferences::update,
                     onUpdateChapterProgress = { ch, read, page ->
                         scope.launch { container.mangaRepo.updateChapterState(ch, isRead = read, lastPageRead = page) }
@@ -236,9 +248,12 @@ fun DandelionDesktopApp(
                 onSwitchMode = { mode ->
                     container.preferences.update { it.copy(appMode = mode) }
                     showFilterInspector = false
-                    destination = if (mode == AppMode.BOOKS) DesktopDestination.BOOKS_LIBRARY else DesktopDestination.MANGA_LIBRARY
+                    if (destination != DesktopDestination.SETTINGS) {
+                        destination = if (mode == AppMode.BOOKS) DesktopDestination.BOOKS_LIBRARY else DesktopDestination.MANGA_LIBRARY
+                    }
                 },
                 onSelectDestination = { dest ->
+                    serversTab = null
                     destination = dest
                     if (dest != DesktopDestination.BOOKS_LIBRARY && dest != DesktopDestination.MANGA_LIBRARY) {
                         showFilterInspector = false
@@ -257,7 +272,6 @@ fun DandelionDesktopApp(
                         SidebarItemId.ACTION_FILTERS -> showFilterInspector = !showFilterInspector
                         SidebarItemId.ACTION_INCOGNITO -> container.preferences.update { it.copy(mangaIncognito = !it.mangaIncognito) }
                         SidebarItemId.ACTION_OPEN_DOWNLOADS -> WindowsPlatform.openInFileManager(container.paths.downloadsRootDir)
-                        SidebarItemId.ACTION_MANAGE_SHELVES -> destination = DesktopDestination.MANGA_LIBRARY
                         else -> {}
                     }
                 },
@@ -271,7 +285,8 @@ fun DandelionDesktopApp(
 
             // Main Content Area
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                when (destination) {
+                CompositionLocalProvider(LocalArtwork provides artwork) {
+                    when (destination) {
                     DesktopDestination.BOOKS_LIBRARY,
                     DesktopDestination.BOOKS_READING,
                     DesktopDestination.BOOKS_DOWNLOADED,
@@ -347,7 +362,7 @@ fun DandelionDesktopApp(
                             selectedBookId = match.book.id
                             destination = DesktopDestination.BOOKS_LIBRARY
                         },
-                        onOpenServers = { destination = DesktopDestination.SERVERS },
+                        onOpenServers = { serversTab = "Shelfmark"; destination = DesktopDestination.SERVERS },
                     )
 
                     DesktopDestination.MANGA_LIBRARY,
@@ -357,15 +372,15 @@ fun DandelionDesktopApp(
                     -> DesktopMangaWorkspace(
                         destination = destination,
                         connected = activeSuwayomi != null,
-                        categories = mangaCategories,
+                        categories = displayMangaShelves(serverCategories, mangaLibrary),
                         library = mangaLibrary,
                         updates = mangaUpdates,
-                        filter = mangaFilter,
+                        filter = effectiveFilter,
                         preferences = prefs,
                         syncing = mangaSyncing,
                         syncError = mangaSyncError,
                         selectedSeriesId = selectedSeriesId,
-                        selectedChapters = selectedSeriesChapters,
+                        selectedChapters = selectedSeriesChapters.filter { it.seriesId == selectedSeriesId },
                         sources = mangaSources,
                         extensions = mangaExtensions,
                         browseResults = browseResults,
@@ -403,7 +418,7 @@ fun DandelionDesktopApp(
                                 container.mangaRepo.fetchExtensions(true).onSuccess { mangaExtensions = it }
                             }
                         },
-                        onOpenServers = { destination = DesktopDestination.SERVERS },
+                        onOpenServers = { serversTab = "Suwayomi-Server"; destination = DesktopDestination.SERVERS },
                     )
 
                     DesktopDestination.STATS -> DesktopStatsView(
@@ -412,6 +427,7 @@ fun DandelionDesktopApp(
                     )
 
                     DesktopDestination.SERVERS -> DesktopServersView(
+                        initialTab = serversTab ?: if (prefs.appMode == AppMode.MANGA) "Suwayomi-Server" else "Calibre-Web",
                         calibreServers = calibreServers,
                         activeCalibre = activeCalibre,
                         shelfmarkConnection = shelfmarkConn,
@@ -487,7 +503,15 @@ fun DandelionDesktopApp(
                         onInstallUpdate = { container.appUpdater.downloadAndInstall(onRequestAppExit) },
                         onUpdatePreferences = container.preferences::update,
                         onOpenLeftColumnCustomizer = { showLeftCustomizer = true },
-                        onOpenServers = { destination = DesktopDestination.SERVERS },
+                        onOpenServers = { serversTab = null; destination = DesktopDestination.SERVERS },
+                        onOpenShelfmark = { serversTab = "Shelfmark"; destination = DesktopDestination.SERVERS },
+                        onOpenHistory = { destination = DesktopDestination.STATS },
+                        categories = serverCategories,
+                        mangaLibrary = mangaLibrary,
+                        selectedShelf = effectiveShelf,
+                        mangaRepo = container.mangaRepo,
+                        removableBooks = books.filter { !it.book.isLocal && it.download?.state == DownloadEntity.READY },
+                        onRemoveBooks = { list -> list.forEach { container.libraryRepo.removeDownload(it.book) } },
                         onImportPdf = {
                             scope.launch {
                                 val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickPdfFiles() }
@@ -495,6 +519,7 @@ fun DandelionDesktopApp(
                             }
                         },
                     )
+                    }
                 }
             }
         }
