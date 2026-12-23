@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "Dandelion Reader"
-include(":app")
+include(":app", ":desktop")

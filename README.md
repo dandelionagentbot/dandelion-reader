@@ -1,8 +1,8 @@
 # Dandelion Reader
 
-A quiet, native Android reader for **Books (Calibre-Web OPDS, local PDFs & Shelfmark)** and **Manga / Manhwa / Manhua (Suwayomi-Server)**—built with Kotlin, Jetpack Compose, Room, and Android's platform `PdfRenderer`.
+A quiet, native **Android & Windows Desktop** reader for **Books (Calibre-Web OPDS, local PDFs & Shelfmark)** and **Manga / Manhwa / Manhua (Suwayomi-Server)**—built with Kotlin, Jetpack Compose / Compose Multiplatform, SQLite/Room, and native PDF rendering.
 
-Installable signed APKs are available in [GitHub Releases](https://github.com/dandelionagentbot/dandelion-reader/releases).
+Installable releases for **Android (signed APK)** and **Windows (x64 portable desktop bundle)** are available in [GitHub Releases](https://github.com/dandelionagentbot/dandelion-reader/releases).
 
 ## Highlights
 
@@ -28,16 +28,30 @@ Installable signed APKs are available in [GitHub Releases](https://github.com/da
 
 ## Build and install
 
-Open this folder in Android Studio with **JDK 17**, **Android SDK 36**, and **Build Tools 36.0.0** installed. The Gradle wrapper is included.
+### Android
+Open this folder in Android Studio with **JDK 17+**, **Android SDK 36**, and **Build Tools 36.0.0** installed. The Gradle wrapper is included.
 
 ```sh
-./gradlew assembleDebug
+./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release builds use R8 minification and resource shrinking; provide signing credentials via `signing.properties` or `DANDELION_*` environment variables when building a signed release APK (`./gradlew assembleRelease`).
+Release builds use R8 minification and resource shrinking; provide signing credentials via `signing.properties` or `DANDELION_*` environment variables when building a signed release APK (`./gradlew :app:assembleRelease`).
 
 Use the same signing key for updates to retain local data.
+
+### Windows Desktop (and native Linux)
+The `:desktop` module shares the networking stack and vector symbols with Android, moves all navigation and action controls into a **configurable left column** (width presets, icon rail, show/hide & reorder buttons), encrypts credentials with **Windows DPAPI**, and saves all Book & Manga downloads under **`Documents\DandelionReader`**.
+
+- **Prebuilt Windows Release:** Download `DandelionReader-Windows-x64.zip` from Releases, extract it, and double-click `Dandelion Reader.vbs` (or run `Create-Desktop-Shortcut.vbs` to create Desktop & Start Menu shortcuts). No separate Java installation is needed.
+- **Run from source (Windows / Linux / macOS, JDK 21):**
+  ```sh
+  ./gradlew :desktop:run
+  ```
+- **Build a native Windows MSI installer (on Windows):**
+  ```sh
+  ./gradlew :desktop:packageMsi
+  ```
 
 ## Connect
 
