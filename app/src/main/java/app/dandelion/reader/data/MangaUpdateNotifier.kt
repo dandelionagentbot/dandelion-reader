@@ -14,6 +14,9 @@ import androidx.work.*
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.MainActivity
 import app.dandelion.reader.R
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.tr
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -43,7 +46,10 @@ object MangaUpdateNotifier {
             PackageManager.PERMISSION_GRANTED
     }
 
-    fun formatNotification(items: List<NewChapterNotificationItem>): ChapterNotificationContent? {
+    fun formatNotification(
+        items: List<NewChapterNotificationItem>,
+        lang: AppLanguage = AppI18n.currentLanguage,
+    ): ChapterNotificationContent? {
         if (items.isEmpty()) return null
         val bySeries = items.groupBy { it.seriesId }
         if (bySeries.size == 1) {
@@ -51,14 +57,18 @@ object MangaUpdateNotifier {
             return if (items.size == 1) {
                 ChapterNotificationContent(
                     title = single.seriesTitle,
-                    body = "New chapter · ${single.chapterName}",
+                    body = tr("New chapter · ${single.chapterName}", "Nuevo capítulo · ${single.chapterName}", lang),
                     lines = listOf("${single.seriesTitle} — ${single.chapterName}"),
                     targetSeriesId = single.seriesId,
                 )
             } else {
                 ChapterNotificationContent(
                     title = single.seriesTitle,
-                    body = "${items.size} new chapters · Latest: ${single.chapterName}",
+                    body = tr(
+                        "${items.size} new chapters · Latest: ${single.chapterName}",
+                        "${items.size} capítulos nuevos · Último: ${single.chapterName}",
+                        lang,
+                    ),
                     lines = items.take(6).map { it.chapterName },
                     targetSeriesId = single.seriesId,
                 )
@@ -67,11 +77,15 @@ object MangaUpdateNotifier {
         val lines = bySeries.values.take(6).map { group ->
             val first = group.first()
             if (group.size == 1) "${first.seriesTitle} — ${first.chapterName}"
-            else "${first.seriesTitle} — ${group.size} new chapters"
+            else tr(
+                "${first.seriesTitle} — ${group.size} new chapters",
+                "${first.seriesTitle} — ${group.size} capítulos nuevos",
+                lang,
+            )
         }
         return ChapterNotificationContent(
-            title = "${items.size} new chapters",
-            body = "Across ${bySeries.size} series",
+            title = tr("${items.size} new chapters", "${items.size} capítulos nuevos", lang),
+            body = tr("Across ${bySeries.size} series", "En ${bySeries.size} series", lang),
             lines = lines,
             targetSeriesId = null,
         )
@@ -109,7 +123,7 @@ object MangaUpdateNotifier {
             val style = NotificationCompat.InboxStyle().setBigContentTitle(content.title)
             content.lines.forEach { style.addLine(it) }
             if (items.size > content.lines.size) {
-                style.setSummaryText("+${items.size - content.lines.size} more")
+                style.setSummaryText(tr("+${items.size - content.lines.size} more", "+${items.size - content.lines.size} más"))
             }
             builder.setStyle(style)
         }
@@ -122,10 +136,13 @@ object MangaUpdateNotifier {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "New manga chapters",
+                tr("New manga chapters", "Nuevos capítulos de manga"),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "Alerts when Suwayomi library updates find new chapter releases"
+                description = tr(
+                    "Alerts when Suwayomi library updates find new chapter releases",
+                    "Avisos cuando las actualizaciones de Suwayomi encuentran capítulos nuevos",
+                )
             },
         )
     }

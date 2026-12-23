@@ -1,6 +1,7 @@
 package app.dandelion.reader.data
 
 import android.content.Context
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -353,9 +354,9 @@ class ShelfmarkRepository(
         const val STATUS_CACHE_TTL_MS = 15L * 60L * 1000L
 
         fun userMessage(error: Throwable): String = when (error) {
-            is AuthenticationException -> "Shelfmark rejected the API key. Check your SHELFMARK_API_KEY."
-            is CatalogException -> error.message ?: "Shelfmark returned an unexpected error."
-            is IllegalArgumentException -> error.message ?: "Check the Shelfmark address and API key."
+            is AuthenticationException -> tr("Shelfmark rejected the API key. Check your SHELFMARK_API_KEY.", "Shelfmark ha rechazado la clave API. Comprueba tu SHELFMARK_API_KEY.")
+            is CatalogException -> error.message ?: tr("Shelfmark returned an unexpected error.", "Shelfmark devolvió un error inesperado.")
+            is IllegalArgumentException -> error.message ?: tr("Check the Shelfmark address and API key.", "Comprueba la dirección y la clave API de Shelfmark.")
             else -> LibraryRepository.userMessage(error)
         }
     }

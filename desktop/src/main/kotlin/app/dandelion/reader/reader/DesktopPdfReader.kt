@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
+import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.Symbols
 import kotlinx.coroutines.delay
@@ -56,6 +57,14 @@ enum class ReaderLeftTab(val label: String) {
     BOOKMARKS("Bookmarks"),
     SEARCH("Search"),
     DISPLAY("Display"),
+}
+
+@Composable
+private fun ReaderLeftTab.localizedLabel(): String = when (this) {
+    ReaderLeftTab.TOC -> t("Contents", "Índice")
+    ReaderLeftTab.BOOKMARKS -> t("Bookmarks", "Marcadores")
+    ReaderLeftTab.SEARCH -> t("Search", "Buscar")
+    ReaderLeftTab.DISPLAY -> t("Display", "Visualización")
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -122,7 +131,7 @@ fun DesktopPdfReader(
                 searchResults = opened.searchText(initialSearchQuery)
                 activeSearchIdx = if (searchResults.isNotEmpty()) 0 else -1
             }
-        }.onFailure { loadError = it.message ?: "Unable to open PDF." }
+        }.onFailure { loadError = it.message ?: tr("Unable to open PDF.", "No se puede abrir el PDF.") }
     }
 
     LaunchedEffect(preferences.keepAwake) {
@@ -230,11 +239,11 @@ fun DesktopPdfReader(
         val exists = bookmarks.any { it.page == currentPage }
         if (exists) {
             db.deleteBookmark(book.id, currentPage)
-            toastMessage = "Removed bookmark on page ${currentPage + 1}"
+            toastMessage = tr("Removed bookmark on page ${currentPage + 1}", "Marcador eliminado en la página ${currentPage + 1}")
         } else {
             val activeToc = toc.lastOrNull { it.page <= currentPage }?.title.orEmpty()
-            db.putBookmark(PdfBookmarkEntity(book.id, currentPage, activeToc.ifBlank { "Page ${currentPage + 1}" }))
-            toastMessage = "Bookmarked page ${currentPage + 1}"
+            db.putBookmark(PdfBookmarkEntity(book.id, currentPage, activeToc.ifBlank { tr("Page ${currentPage + 1}", "Página ${currentPage + 1}") }))
+            toastMessage = tr("Bookmarked page ${currentPage + 1}", "Página ${currentPage + 1} marcada")
         }
         bookmarks = db.queryBookmarks(book.id)
     }
@@ -260,7 +269,7 @@ fun DesktopPdfReader(
                     }
                     ev.isCtrlPressed && ev.key == Key.C && !selectedText.isNullOrBlank() -> {
                         clipboard.setText(AnnotatedString(selectedText!!))
-                        toastMessage = "Copied selection"
+                        toastMessage = tr("Copied selection", "Selección copiada")
                         true
                     }
                     ev.isCtrlPressed && (ev.key == Key.Equals || ev.key == Key.NumPadAdd) -> {
@@ -311,11 +320,11 @@ fun DesktopPdfReader(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ReaderRailIconButton(Symbols.Back, "Back to library (Esc)", onClick = onClose)
+                ReaderRailIconButton(Symbols.Back, t("Back to library (Esc)", "Volver a la biblioteca (Esc)"), onClick = onClose)
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
                 ReaderRailIconButton(
                     icon = Symbols.Toc,
-                    tooltip = "Table of Contents",
+                    tooltip = t("Table of Contents", "Índice"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.TOC,
                     onClick = {
                         if (leftPanelOpen && leftTab == ReaderLeftTab.TOC) leftPanelOpen = false
@@ -324,7 +333,7 @@ fun DesktopPdfReader(
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Bookmark,
-                    tooltip = "Bookmarks",
+                    tooltip = t("Bookmarks", "Marcadores"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.BOOKMARKS,
                     onClick = {
                         if (leftPanelOpen && leftTab == ReaderLeftTab.BOOKMARKS) leftPanelOpen = false
@@ -333,7 +342,7 @@ fun DesktopPdfReader(
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Search,
-                    tooltip = "Search in book (Ctrl+F)",
+                    tooltip = t("Search in book (Ctrl+F)", "Buscar en el libro (Ctrl+F)"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.SEARCH,
                     onClick = {
                         if (leftPanelOpen && leftTab == ReaderLeftTab.SEARCH) leftPanelOpen = false
@@ -342,7 +351,7 @@ fun DesktopPdfReader(
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Settings,
-                    tooltip = "Reading & Display settings",
+                    tooltip = t("Reading & Display settings", "Ajustes de lectura y visualización"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY,
                     onClick = {
                         if (leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY) leftPanelOpen = false
@@ -360,27 +369,29 @@ fun DesktopPdfReader(
                 }
                 ReaderRailIconButton(
                     icon = modeIcon,
-                    tooltip = "Mode: ${mode.label}",
+                    tooltip = t("Mode: ${mode.localizedLabel()}", "Modo: ${mode.localizedLabel()}"),
                     onClick = {
                         val values = ReadingMode.entries
                         mode = values[(values.indexOf(mode) + 1) % values.size]
                         onUpdatePreferences { it.copy(mode = mode) }
-                        toastMessage = "Mode: ${mode.label}"
+                        val modeLabel = SharedLabels.readingMode(mode.name)
+                        toastMessage = tr("Mode: $modeLabel", "Modo: $modeLabel")
                     },
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Contrast,
-                    tooltip = "Page theme: ${pageTheme.label}",
+                    tooltip = t("Page theme: ${pageTheme.localizedLabel()}", "Tema de página: ${pageTheme.localizedLabel()}"),
                     onClick = {
                         val values = PageTheme.entries
                         pageTheme = values[(values.indexOf(pageTheme) + 1) % values.size]
                         onUpdatePreferences { it.copy(pageTheme = pageTheme) }
-                        toastMessage = "Page theme: ${pageTheme.label}"
+                        val themeLabel = SharedLabels.pageTheme(pageTheme.name)
+                        toastMessage = tr("Page theme: $themeLabel", "Tema de página: $themeLabel")
                     },
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Crop,
-                    tooltip = if (cropMargins) "Margin crop: On" else "Margin crop: Off",
+                    tooltip = if (cropMargins) t("Margin crop: On", "Recorte de márgenes: Activado") else t("Margin crop: Off", "Recorte de márgenes: Desactivado"),
                     active = cropMargins,
                     onClick = {
                         cropMargins = !cropMargins
@@ -389,7 +400,7 @@ fun DesktopPdfReader(
                 )
                 ReaderRailIconButton(
                     icon = if (isBookmarked) Symbols.Check else Symbols.Pin,
-                    tooltip = if (isBookmarked) "Remove bookmark" else "Bookmark page",
+                    tooltip = if (isBookmarked) t("Remove bookmark", "Quitar marcador") else t("Bookmark page", "Marcar página"),
                     active = isBookmarked,
                     onClick = { toggleBookmark() },
                 )
@@ -403,10 +414,10 @@ fun DesktopPdfReader(
                     color = Ink.Muted,
                     modifier = Modifier.clickable { zoom = 1f }.padding(vertical = 2.dp),
                 )
-                ReaderRailIconButton(Symbols.Add, "Zoom in (Ctrl++)", onClick = { zoom = (zoom + 0.15f).coerceAtMost(3f) })
-                ReaderRailIconButton(Symbols.Down, "Zoom out (Ctrl+-)", onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
+                ReaderRailIconButton(Symbols.Add, t("Zoom in (Ctrl++)", "Acercar (Ctrl++)"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(3f) })
+                ReaderRailIconButton(Symbols.Down, t("Zoom out (Ctrl+-)", "Alejar (Ctrl+-)"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
-                ReaderRailIconButton(Symbols.Export, "Reveal PDF in Explorer", onClick = { WindowsPlatform.openInFileManager(pdfFile) })
+                ReaderRailIconButton(Symbols.Export, t("Reveal PDF in Explorer", "Mostrar PDF en el explorador"), onClick = { WindowsPlatform.openInFileManager(pdfFile) })
             }
         }
         VerticalDivider(color = Ink.Line)
@@ -434,13 +445,13 @@ fun DesktopPdfReader(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = leftTab.label + if (pageCount > 0) " · Page ${currentPage + 1} / $pageCount" else "",
+                                text = leftTab.localizedLabel() + if (pageCount > 0) " · ${t("Page ${currentPage + 1} / $pageCount", "Página ${currentPage + 1} / $pageCount")}" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Ink.Muted,
                             )
                         }
                         IconButton(onClick = { leftPanelOpen = false }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Close, contentDescription = "Close panel", tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                            Icon(Symbols.Close, contentDescription = t("Close panel", "Cerrar panel"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -451,7 +462,7 @@ fun DesktopPdfReader(
                         ReaderLeftTab.TOC -> {
                             if (toc.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("No table of contents in this PDF.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                    Text(t("No table of contents in this PDF.", "Este PDF no contiene índice."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                                 }
                             } else {
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -492,12 +503,18 @@ fun DesktopPdfReader(
                             ) {
                                 Icon(Symbols.Bookmark, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (isBookmarked) "Remove bookmark (p. ${currentPage + 1})" else "Bookmark page ${currentPage + 1}")
+                                Text(
+                                    if (isBookmarked) {
+                                        t("Remove bookmark (p. ${currentPage + 1})", "Quitar marcador (pág. ${currentPage + 1})")
+                                    } else {
+                                        t("Bookmark page ${currentPage + 1}", "Marcar página ${currentPage + 1}")
+                                    },
+                                )
                             }
                             Spacer(Modifier.height(12.dp))
                             if (bookmarks.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("No bookmarks yet.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                    Text(t("No bookmarks yet.", "Todavía no hay marcadores."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                                 }
                             } else {
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -512,8 +529,8 @@ fun DesktopPdfReader(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Column(Modifier.weight(1f)) {
-                                                Text(bm.label.ifBlank { "Page ${bm.page + 1}" }, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text("Page ${bm.page + 1}", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                                Text(bm.label.ifBlank { t("Page ${bm.page + 1}", "Página ${bm.page + 1}") }, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(t("Page ${bm.page + 1}", "Página ${bm.page + 1}"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                             }
                                             IconButton(
                                                 onClick = {
@@ -522,7 +539,7 @@ fun DesktopPdfReader(
                                                 },
                                                 modifier = Modifier.size(26.dp),
                                             ) {
-                                                Icon(Symbols.Delete, "Remove", tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                                                Icon(Symbols.Delete, t("Remove", "Eliminar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
                                             }
                                         }
                                     }
@@ -548,16 +565,17 @@ fun DesktopPdfReader(
                                         }
                                     }
                                 },
-                                placeholder = "Search in document…",
+                                placeholder = t("Search in document…", "Buscar en el documento…"),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = when {
-                                    searching -> "Searching…"
-                                    searchQuery.trim().length < 2 -> "Type at least 2 characters"
-                                    searchResults.isEmpty() -> "No matches found"
-                                    else -> "${searchResults.size} matches"
+                                    searching -> t("Searching…", "Buscando…")
+                                    searchQuery.trim().length < 2 -> t("Type at least 2 characters", "Escribe al menos 2 caracteres")
+                                    searchResults.isEmpty() -> t("No matches found", "No se han encontrado coincidencias")
+                                    searchResults.size == 1 -> t("1 match", "1 coincidencia")
+                                    else -> t("${searchResults.size} matches", "${searchResults.size} coincidencias")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Ink.Muted,
@@ -577,7 +595,7 @@ fun DesktopPdfReader(
                                             }
                                             .padding(10.dp),
                                     ) {
-                                        Text("Page ${match.page + 1}", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                                        Text(t("Page ${match.page + 1}", "Página ${match.page + 1}"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                                         Spacer(Modifier.height(2.dp))
                                         Text(match.snippet, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
@@ -590,7 +608,7 @@ fun DesktopPdfReader(
                                 modifier = Modifier.verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                Text("READING MODE", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                Text(t("READING MODE", "MODO DE LECTURA"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     ReadingMode.entries.forEach { m ->
                                         val active = m == mode
@@ -608,13 +626,13 @@ fun DesktopPdfReader(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(m.label, style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
+                                            Text(m.localizedLabel(), style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
                                             if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                 }
 
-                                Text("PAGE THEME", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                Text(t("PAGE THEME", "TEMA DE PÁGINA"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     PageTheme.entries.forEach { pt ->
                                         val active = pt == pageTheme
@@ -639,7 +657,7 @@ fun DesktopPdfReader(
                                                     .border(1.dp, Ink.Line, CircleShape),
                                             )
                                             Spacer(Modifier.height(4.dp))
-                                            Text(pt.label, style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Text)
+                                            Text(pt.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Text)
                                         }
                                     }
                                 }
@@ -649,7 +667,7 @@ fun DesktopPdfReader(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Crop white margins", style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                    Text(t("Crop white margins", "Recortar márgenes blancos"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                     Switch(
                                         checked = cropMargins,
                                         onCheckedChange = {
@@ -663,7 +681,7 @@ fun DesktopPdfReader(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("RTL double-page spreads", style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                    Text(t("RTL double-page spreads", "Páginas dobles D→I"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                     Switch(
                                         checked = doublePageRtl,
                                         onCheckedChange = {
@@ -677,7 +695,7 @@ fun DesktopPdfReader(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Always-on Mini-HUD", style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                    Text(t("Always-on Mini-HUD", "Mini-HUD siempre visible"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                     Switch(
                                         checked = miniHud,
                                         onCheckedChange = {
@@ -689,7 +707,7 @@ fun DesktopPdfReader(
 
                                 Column {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Brightness dimming", style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                                         Text("${(dimming * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                                     }
                                     Slider(
@@ -707,7 +725,7 @@ fun DesktopPdfReader(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(10.dp),
                                 ) {
-                                    Text("Jump to page…")
+                                    Text(t("Jump to page…", "Ir a la página…"))
                                 }
                             }
                         }
@@ -742,11 +760,11 @@ fun DesktopPdfReader(
                         modifier = Modifier.align(Alignment.Center).padding(32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("Could not open PDF", style = MaterialTheme.typography.titleLarge, color = Ink.Error)
+                        Text(t("Could not open PDF", "No se ha podido abrir el PDF"), style = MaterialTheme.typography.titleLarge, color = Ink.Error)
                         Spacer(Modifier.height(8.dp))
                         Text(loadError!!, style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = onClose) { Text("Back to Library") }
+                        Button(onClick = onClose) { Text(t("Back to Library", "Volver a la biblioteca")) }
                     }
                 }
                 eng == null -> {
@@ -879,7 +897,7 @@ fun DesktopPdfReader(
                     ) {
                         Icon(Symbols.Back, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Return to p. ${returnPage!! + 1}", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+                        Text(t("Return to p. ${returnPage!! + 1}", "Volver a la pág. ${returnPage!! + 1}"), style = MaterialTheme.typography.labelMedium, color = Ink.Text)
                     }
                 }
             }
@@ -905,14 +923,14 @@ fun DesktopPdfReader(
                         TextButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(selectedText!!))
-                                toastMessage = "Copied to clipboard"
+                                toastMessage = tr("Copied to clipboard", "Copiado al portapapeles")
                                 selectedText = null
                                 selectedBounds = null
                             },
                         ) {
                             Icon(Symbols.Copy, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Copy")
+                            Text(t("Copy", "Copiar"))
                         }
                     }
                 }
@@ -936,7 +954,7 @@ fun DesktopPdfReader(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         IconButton(onClick = { stepPage(if (isRtlMode) 1 else -1) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Back, "Previous", tint = Ink.Text, modifier = Modifier.size(16.dp))
+                            Icon(Symbols.Back, t("Previous", "Anterior"), tint = Ink.Text, modifier = Modifier.size(16.dp))
                         }
                         Text(
                             text = "${currentPage + 1} / $pageCount",
@@ -963,9 +981,9 @@ fun DesktopPdfReader(
                             modifier = Modifier.weight(1f),
                             colors = SliderDefaults.colors(thumbColor = Ink.Accent, activeTrackColor = Ink.Accent),
                         )
-                        Text(mode.label, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                        Text(mode.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                         IconButton(onClick = { stepPage(if (isRtlMode) -1 else 1) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Forward, "Next", tint = Ink.Text, modifier = Modifier.size(16.dp))
+                            Icon(Symbols.Forward, t("Next", "Siguiente"), tint = Ink.Text, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -1017,12 +1035,12 @@ fun DesktopPdfReader(
         var input by remember { mutableStateOf("${currentPage + 1}") }
         AlertDialog(
             onDismissRequest = { showJumpDialog = false },
-            title = { Text("Jump to page") },
+            title = { Text(t("Jump to page", "Ir a la página")) },
             text = {
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it.filter(Char::isDigit) },
-                    label = { Text("Page (1–$pageCount)") },
+                    label = { Text(t("Page (1–$pageCount)", "Página (1–$pageCount)")) },
                     singleLine = true,
                 )
             },
@@ -1032,10 +1050,10 @@ fun DesktopPdfReader(
                         input.toIntOrNull()?.let { jumpToPage(it - 1, recordReturn = true) }
                         showJumpDialog = false
                     },
-                ) { Text("Go") }
+                ) { Text(t("Go", "Ir")) }
             },
             dismissButton = {
-                TextButton(onClick = { showJumpDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showJumpDialog = false }) { Text(t("Cancel", "Cancelar")) }
             },
         )
     }
@@ -1124,7 +1142,7 @@ private fun PdfPageSurface(
         if (img != null) {
             Image(
                 bitmap = img,
-                contentDescription = "Page ${pageIndex + 1}",
+                contentDescription = t("Page ${pageIndex + 1}", "Página ${pageIndex + 1}"),
                 contentScale = ContentScale.FillBounds,
                 colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),

@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.*
 
 enum class DesktopDestination {
     BOOKS_LIBRARY,
@@ -173,7 +174,7 @@ fun DesktopSearchBar(
         if (value.isNotEmpty()) {
             Spacer(Modifier.width(6.dp))
             IconButton(onClick = { onValueChange("") }, modifier = Modifier.size(22.dp)) {
-                Icon(Symbols.Cancel, "Clear", tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                Icon(Symbols.Cancel, t("Clear", "Borrar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
             }
         }
     }
@@ -306,7 +307,7 @@ fun ConfigurableLeftColumn(
                 }
                 if (!compact) {
                     IconButton(onClick = onToggleCollapsed, modifier = Modifier.size(28.dp)) {
-                        Icon(Symbols.Back, "Collapse sidebar", tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                        Icon(Symbols.Back, t("Collapse sidebar", "Contraer barra lateral"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -337,7 +338,7 @@ fun ConfigurableLeftColumn(
                         ) {
                             Icon(
                                 imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
-                                contentDescription = m.label,
+                                contentDescription = m.localizedLabel(),
                                 tint = if (active) Ink.Accent else Ink.Muted,
                                 modifier = Modifier.size(17.dp),
                             )
@@ -373,7 +374,7 @@ fun ConfigurableLeftColumn(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = m.label,
+                                text = m.localizedLabel(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -400,9 +401,10 @@ fun ConfigurableLeftColumn(
                             thickness = 0.5.dp,
                         )
                     }
+                    val lang = LocalAppLanguage.current
                     if (!compact && preferences.sidebarShowSectionLabels) {
                         Text(
-                            text = section.label,
+                            text = SharedLabels.desktopSidebarSection(section.name, lang),
                             style = MaterialTheme.typography.labelSmall,
                             color = Ink.Muted.copy(alpha = 0.75f),
                             modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
@@ -425,7 +427,7 @@ fun ConfigurableLeftColumn(
                             SidebarItemId.NAV_MANGA_LIBRARY -> badges.mangaTotal.takeIf { it > 0 }?.toString()
                             SidebarItemId.NAV_MANGA_UPDATES -> badges.mangaUnreadUpdates.takeIf { it > 0 }?.toString()
                             SidebarItemId.NAV_MANGA_DOWNLOADED -> badges.mangaDownloaded.takeIf { it > 0 }?.toString()
-                            SidebarItemId.ACTION_INCOGNITO -> if (badges.incognito) "On" else null
+                            SidebarItemId.ACTION_INCOGNITO -> if (badges.incognito) tr("On", "Act.", lang) else null
                             SidebarItemId.ACTION_SYNC -> if (badges.syncing) "…" else null
                             else -> null
                         }
@@ -433,7 +435,7 @@ fun ConfigurableLeftColumn(
 
                         LeftColumnButton(
                             icon = sidebarIconFor(cfg.id),
-                            label = cfg.id.defaultLabel,
+                            label = SharedLabels.desktopSidebarItem(cfg.id.name, lang),
                             compact = compact,
                             selected = isSelected,
                             activeHighlight = accentHighlight,
@@ -461,13 +463,13 @@ fun ConfigurableLeftColumn(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    LeftColumnButton(Symbols.Edit, "Customize column", true, false, false, onClick = onOpenCustomizer)
-                    LeftColumnButton(Symbols.Forward, "Expand column", true, false, false, onClick = onToggleCollapsed)
+                    LeftColumnButton(Symbols.Edit, t("Customize column", "Personalizar columna"), true, false, false, onClick = onOpenCustomizer)
+                    LeftColumnButton(Symbols.Forward, t("Expand column", "Expandir columna"), true, false, false, onClick = onToggleCollapsed)
                 }
             } else {
                 LeftColumnButton(
                     icon = Symbols.Edit,
-                    label = "Customize column",
+                    label = t("Customize column", "Personalizar columna"),
                     compact = false,
                     selected = false,
                     activeHighlight = false,
@@ -581,35 +583,42 @@ fun LeftColumnCustomizerDialog(
             Column(
                 modifier = Modifier.padding(24.dp),
             ) {
+                val lang = LocalAppLanguage.current
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f)) {
-                        Text("Customize left column", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                        Text(t("Customize left column", "Personalizar columna izquierda"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Choose width, visibility, and order of navigation and action buttons.",
+                            t(
+                                "Choose width, visibility, and order of navigation and action buttons.",
+                                "Elige el ancho, la visibilidad y el orden de los botones de navegación y acción.",
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = Ink.Muted,
                         )
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Symbols.Close, "Close", tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                        Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                     }
                 }
 
                 Spacer(Modifier.height(16.dp))
 
                 // Clean segmented tray — no outlined pills
-                val widthChoices = listOf("Compact", "Standard", "Wide", "Icon Rail")
-                val selectedWidth = if (preferences.sidebarCollapsed) "Icon Rail" else preferences.sidebarWidthPreset.label
+                val widthChoices = listOf("COMPACT", "STANDARD", "WIDE", "RAIL")
+                val selectedWidth = if (preferences.sidebarCollapsed) "RAIL" else preferences.sidebarWidthPreset.name
                 CleanSegmentedTray(
                     options = widthChoices,
                     selected = selectedWidth,
-                    labelOf = { it },
+                    labelOf = { key ->
+                        if (key == "RAIL") tr("Icon Rail", "Barra iconos", lang)
+                        else SharedLabels.desktopSidebarWidth(key, lang)
+                    },
                     onSelect = { choice ->
-                        if (choice == "Icon Rail") {
+                        if (choice == "RAIL") {
                             onUpdatePreferences { it.copy(sidebarCollapsed = true) }
                         } else {
-                            val preset = SidebarWidthPreset.entries.first { it.label == choice }
+                            val preset = SidebarWidthPreset.entries.first { it.name == choice }
                             onUpdatePreferences { it.copy(sidebarCollapsed = false, sidebarWidthPreset = preset) }
                         }
                     },
@@ -623,14 +632,14 @@ fun LeftColumnCustomizerDialog(
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Text("Section labels", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(t("Section labels", "Etiquetas de sección"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         Switch(
                             checked = preferences.sidebarShowSectionLabels,
                             onCheckedChange = { v -> onUpdatePreferences { it.copy(sidebarShowSectionLabels = v) } },
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Text("Count badges", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(t("Count badges", "Insignias de conteo"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         Switch(
                             checked = preferences.sidebarShowBadges,
                             onCheckedChange = { v -> onUpdatePreferences { it.copy(sidebarShowBadges = v) } },
@@ -638,7 +647,7 @@ fun LeftColumnCustomizerDialog(
                     }
                 }
 
-                DesktopSectionLabel("Buttons & order", topPadding = 16.dp)
+                DesktopSectionLabel(t("Buttons & order", "Botones y orden"), topPadding = 16.dp)
 
                 LazyColumn(
                     modifier = Modifier.weight(1f, fill = false).heightIn(max = 310.dp),
@@ -659,14 +668,15 @@ fun LeftColumnCustomizerDialog(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    cfg.id.defaultLabel,
+                                    SharedLabels.desktopSidebarItem(cfg.id.name, lang),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (cfg.visible) Ink.Text else Ink.Muted,
                                 )
+                                val sectionLabel = SharedLabels.desktopSidebarSection(cfg.id.section.name, lang)
                                 val scopeTag = when {
-                                    cfg.id.booksOnly -> "${cfg.id.section.label} · Books"
-                                    cfg.id.mangaOnly -> "${cfg.id.section.label} · Manga"
-                                    else -> "${cfg.id.section.label} · Both modes"
+                                    cfg.id.booksOnly -> "$sectionLabel · ${tr("Books", "Libros", lang)}"
+                                    cfg.id.mangaOnly -> "$sectionLabel · ${tr("Manga", "Manga", lang)}"
+                                    else -> "$sectionLabel · ${tr("Both modes", "Ambos modos", lang)}"
                                 }
                                 Text(scopeTag, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                             }
@@ -682,7 +692,7 @@ fun LeftColumnCustomizerDialog(
                                 enabled = idx > 0,
                                 modifier = Modifier.size(28.dp),
                             ) {
-                                Icon(Symbols.Up, "Move up", tint = if (idx > 0) Ink.Text else Ink.Muted.copy(alpha = 0.25f), modifier = Modifier.size(15.dp))
+                                Icon(Symbols.Up, t("Move up", "Subir"), tint = if (idx > 0) Ink.Text else Ink.Muted.copy(alpha = 0.25f), modifier = Modifier.size(15.dp))
                             }
                             IconButton(
                                 onClick = {
@@ -696,7 +706,7 @@ fun LeftColumnCustomizerDialog(
                                 enabled = idx < items.lastIndex,
                                 modifier = Modifier.size(28.dp),
                             ) {
-                                Icon(Symbols.Down, "Move down", tint = if (idx < items.lastIndex) Ink.Text else Ink.Muted.copy(alpha = 0.25f), modifier = Modifier.size(15.dp))
+                                Icon(Symbols.Down, t("Move down", "Bajar"), tint = if (idx < items.lastIndex) Ink.Text else Ink.Muted.copy(alpha = 0.25f), modifier = Modifier.size(15.dp))
                             }
                             Spacer(Modifier.width(4.dp))
                             Switch(
@@ -732,13 +742,13 @@ fun LeftColumnCustomizerDialog(
                             }
                         },
                     ) {
-                        Text("Reset defaults")
+                        Text(t("Reset defaults", "Restablecer valores"))
                     }
                     Button(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     ) {
-                        Text("Done")
+                        Text(t("Done", "Listo"))
                     }
                 }
             }

@@ -30,6 +30,7 @@ import app.dandelion.reader.data.LibraryBook
 import app.dandelion.reader.data.MangaUpdateNotifier
 import app.dandelion.reader.data.PdfExport
 import app.dandelion.reader.data.findMatchingLibraryBook
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.reader.MangaReaderActivity
 import app.dandelion.reader.reader.ReaderActivity
 import app.dandelion.reader.ui.*
@@ -217,7 +218,7 @@ fun DandelionApp(
         pendingShare?.let { intent ->
             vm.shareIntent.value = null
             runCatching { context.startActivity(intent) }
-                .onFailure { vm.message.value = "No app found to share this PDF." }
+                .onFailure { vm.message.value = tr("No app found to share this PDF.", "No se ha encontrado ninguna aplicación para compartir este PDF.") }
         }
     }
     LaunchedEffect(mangaOpenChapter) {

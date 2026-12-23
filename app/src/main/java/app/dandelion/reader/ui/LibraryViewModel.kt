@@ -6,12 +6,18 @@ import android.net.*
 import android.os.Build
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.RouteDraft
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -21,6 +27,15 @@ enum class Destination(val label: String) {
     READING("Reading"),
     BROWSE("Browse"),
     DOWNLOADED("Downloaded"),
+}
+
+@Composable
+@ReadOnlyComposable
+fun Destination.localizedLabel(): String = when (this) {
+    Destination.LIBRARY -> tr("Library", "Biblioteca", LocalAppLanguage.current)
+    Destination.READING -> tr("Reading", "Leyendo", LocalAppLanguage.current)
+    Destination.BROWSE -> tr("Browse", "Explorar", LocalAppLanguage.current)
+    Destination.DOWNLOADED -> tr("Downloaded", "Descargados", LocalAppLanguage.current)
 }
 data class LibraryQuery(
     val destination: Destination = Destination.LIBRARY,
@@ -270,7 +285,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             app.initialized.await()
             hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
             initialized.value = true
-            if (app.connections.unreadable) connectionError.value = "Your saved connection could not be unlocked. Connect again."
+            if (app.connections.unreadable) connectionError.value = tr("Your saved connection could not be unlocked. Connect again.", "No se pudo desbloquear tu conexión guardada. Vuelve a conectar.")
             onResume()
         }
         viewModelScope.launch {
@@ -454,7 +469,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         viewModelScope.launch {
             try {
                 repository.removeAllDownloads(key)
-                message.value = "Removed local downloads"
+                message.value = tr("Removed local downloads", "Descargas locales eliminadas")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -464,6 +479,10 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun unread(id: String) { viewModelScope.launch { repository.markUnread(id) } }
     fun restart(item: LibraryBook) { viewModelScope.launch { repository.markUnread(item.book.id); open(item) } }
     fun appTheme(value: AppTheme) { viewModelScope.launch { app.preferences.appTheme(value) } }
+    fun appLanguage(value: AppLanguage) {
+        AppI18n.currentLanguage = value
+        viewModelScope.launch { app.preferences.appLanguage(value) }
+    }
     fun volumeKeyNavigation(value: Boolean) { viewModelScope.launch { app.preferences.volumeKeyNavigation(value) } }
     fun readerMiniHud(value: Boolean) { viewModelScope.launch { app.preferences.readerMiniHud(value) } }
     fun hapticChapterSwipe(value: Boolean) { viewModelScope.launch { app.preferences.hapticChapterSwipe(value) } }
@@ -505,9 +524,10 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                         openReader.value = lastBook.id
                     } else {
                         message.value = if (lastError == null) {
-                            "Imported $imported ${if (imported == 1) "PDF" else "PDFs"}"
+                            if (imported == 1) tr("Imported 1 PDF", "1 PDF importado")
+                            else tr("Imported $imported PDFs", "$imported PDF importados")
                         } else {
-                            "Imported $imported PDFs (some failed: $lastError)"
+                            tr("Imported $imported PDFs (some failed: $lastError)", "$imported PDF importados (algunos fallaron: $lastError)")
                         }
                     }
                 } else if (lastError != null) {
@@ -532,7 +552,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                 val authors = authorsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
                 val tags = tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
                 repository.updateLocalBookMetadata(id, title, authors, series, tags, description)
-                message.value = "Updated book details"
+                message.value = tr("Updated book details", "Detalles del libro actualizados")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -555,7 +575,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         viewModelScope.launch {
             try {
                 val file = repository.localPdf(item.book.id) ?: run {
-                    message.value = "Download this PDF first to share it."
+                    message.value = tr("Download this PDF first to share it.", "Descarga este PDF primero para compartirlo.")
                     return@launch
                 }
                 val staged = withContext(Dispatchers.IO) {
@@ -565,7 +585,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                message.value = "Could not prepare PDF for sharing."
+                message.value = tr("Could not prepare PDF for sharing.", "No se pudo preparar el PDF para compartirlo.")
             }
         }
     }
@@ -574,20 +594,20 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         viewModelScope.launch {
             try {
                 val file = repository.localPdf(item.book.id) ?: run {
-                    message.value = "Download this PDF first to export it."
+                    message.value = tr("Download this PDF first to export it.", "Descarga este PDF primero para exportarlo.")
                     return@launch
                 }
                 val result = withContext(Dispatchers.IO) {
                     PdfExport.exportToDownloads(getApplication(), file, item.book.title)
                 }
-                message.value = "Saved to ${result.folderLabel}"
+                message.value = tr("Saved to ${result.folderLabel}", "Guardado en ${result.folderLabel}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 message.value = if (e is InsufficientStorageException) {
                     LibraryRepository.userMessage(e)
                 } else {
-                    "Could not save PDF to Downloads."
+                    tr("Could not save PDF to Downloads.", "No se pudo guardar el PDF en Descargas.")
                 }
             }
         }
@@ -596,20 +616,20 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         viewModelScope.launch {
             try {
                 val file = repository.localPdf(item.book.id) ?: run {
-                    message.value = "Download this PDF first to export it."
+                    message.value = tr("Download this PDF first to export it.", "Descarga este PDF primero para exportarlo.")
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
                     PdfExport.exportToUri(getApplication(), file, destinationUri)
                 }
-                message.value = "Saved PDF"
+                message.value = tr("Saved PDF", "PDF guardado")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 message.value = if (e is InsufficientStorageException) {
                     LibraryRepository.userMessage(e)
                 } else {
-                    "Could not save PDF."
+                    tr("Could not save PDF.", "No se pudo guardar el PDF.")
                 }
             }
         }
@@ -617,7 +637,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun clearReadingHistory() {
         viewModelScope.launch {
             runCatching { repository.clearReadingHistory() }
-            message.value = "Reading history cleared"
+            message.value = tr("Reading history cleared", "Historial de lectura borrado")
         }
     }
     override fun onCleared() { runCatching { connectivity.unregisterNetworkCallback(callback) } }

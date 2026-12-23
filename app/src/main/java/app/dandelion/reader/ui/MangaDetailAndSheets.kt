@@ -51,6 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.formatLocalizedDate
+import app.dandelion.reader.i18n.localizedLabel
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -100,9 +105,10 @@ fun MangaSeriesDetailScreen(
             containerColor = Ink.Background,
             floatingActionButton = {
                 if (!multiSelect && series != null && resumeTarget != null) {
+                    val lang = LocalAppLanguage.current
                     val hasProgress = detail.chapters.any { it.isRead || it.lastPageRead > 0 }
-                    val chLabel = formatChapterNumber(resumeTarget.chapterNumber).ifBlank { resumeTarget.name }
-                    val label = if (hasProgress) "Resume" else "Start"
+                    val chLabel = formatChapterNumber(resumeTarget.chapterNumber, lang).ifBlank { resumeTarget.name }
+                    val label = if (hasProgress) t("Resume", "Continuar") else t("Start", "Empezar")
                     Surface(
                         onClick = { vm.openChapterInReader(series.id, resumeTarget.id) },
                         shape = RoundedCornerShape(14.dp),
@@ -110,7 +116,7 @@ fun MangaSeriesDetailScreen(
                         contentColor = Ink.OnAccent,
                         shadowElevation = 4.dp,
                         modifier = Modifier.semantics {
-                            contentDescription = if (hasProgress) "Resume $chLabel" else "Start reading"
+                            contentDescription = if (hasProgress) tr("Resume $chLabel", "Continuar $chLabel", lang) else tr("Start reading", "Empezar a leer", lang)
                         },
                     ) {
                         Row(
@@ -142,31 +148,31 @@ fun MangaSeriesDetailScreen(
                                 TextButton({
                                     vm.markChaptersRead(series.id, chosen.map { it.id }, isRead = true)
                                     selectedChapterIds = emptySet()
-                                }) { Text("Read", color = Ink.Accent) }
+                                }) { Text(t("Read", "Leído"), color = Ink.Accent) }
                                 TextButton({
                                     vm.markChaptersRead(series.id, chosen.map { it.id }, isRead = false)
                                     selectedChapterIds = emptySet()
-                                }) { Text("Unread", color = Ink.Text) }
+                                }) { Text(t("Unread", "No leído"), color = Ink.Text) }
                                 if (chosen.size == 1) {
                                     TextButton({
                                         vm.markPreviousChaptersRead(series.id, chosen.first())
                                         selectedChapterIds = emptySet()
-                                    }) { Text("Prev read", color = Ink.Text) }
+                                    }) { Text(t("Prev read", "Ant. leídos"), color = Ink.Text) }
                                 }
                                 IconButton({
                                     val anyUnbookmarked = chosen.any { !it.isBookmarked }
                                     vm.toggleChaptersBookmarked(series.id, chosen.map { it.id }, bookmarked = anyUnbookmarked)
                                     selectedChapterIds = emptySet()
-                                }) { Icon(Symbols.Bookmark, "Bookmark selected", Modifier.size(19.dp), tint = Ink.Warm) }
+                                }) { Icon(Symbols.Bookmark, t("Bookmark selected", "Marcar seleccionados"), Modifier.size(19.dp), tint = Ink.Warm) }
                                 IconButton({
                                     vm.downloadChapters(chosen.filter { !it.isDownloaded }.map { it.id })
                                     selectedChapterIds = emptySet()
-                                }) { Icon(Symbols.Download, "Download selected", Modifier.size(19.dp), tint = Ink.Accent) }
+                                }) { Icon(Symbols.Download, t("Download selected", "Descargar seleccionados"), Modifier.size(19.dp), tint = Ink.Accent) }
                                 if (chosen.any { it.isDownloaded }) {
                                     IconButton({
                                         vm.deleteChaptersDownloads(chosen.filter { it.isDownloaded }.map { it.id })
                                         selectedChapterIds = emptySet()
-                                    }) { Icon(Symbols.Delete, "Delete downloads", Modifier.size(19.dp), tint = Ink.Error) }
+                                    }) { Icon(Symbols.Delete, t("Delete downloads", "Eliminar descargas"), Modifier.size(19.dp), tint = Ink.Error) }
                                 }
                             }
                         }
@@ -212,26 +218,26 @@ fun MangaSeriesDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 IconButton({ if (multiSelect) selectedChapterIds = emptySet() else onBack() }) {
-                                    Icon(if (multiSelect) Symbols.Close else Symbols.Back, "Back", tint = Ink.Text)
+                                    Icon(if (multiSelect) Symbols.Close else Symbols.Back, t("Back", "Atrás"), tint = Ink.Text)
                                 }
                                 if (multiSelect) {
-                                    Text("${selectedChapterIds.size} selected", style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                                    Text(t("${selectedChapterIds.size} selected", "${selectedChapterIds.size} seleccionados"), style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                                     TextButton({
                                         selectedChapterIds = if (selectedChapterIds.size == detail.chapters.size) emptySet()
                                         else detail.chapters.map { it.id }.toSet()
-                                    }) { Text(if (selectedChapterIds.size == detail.chapters.size) "None" else "All") }
+                                    }) { Text(if (selectedChapterIds.size == detail.chapters.size) t("None", "Ninguno") else t("All", "Todos")) }
                                 } else {
                                     Spacer(Modifier.weight(1f))
                                     IconButton({ showDownloadSheet = true }) {
-                                        Icon(Symbols.Download, "Download chapters", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                                        Icon(Symbols.Download, t("Download chapters", "Descargar capítulos"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                                     }
                                     if (series.inLibrary) {
                                         IconButton({ vm.startMigration(series.id) }) {
-                                            Icon(Symbols.Migrate, "Migrate series", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                                            Icon(Symbols.Migrate, t("Migrate series", "Migrar serie"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                                         }
                                     }
                                     IconButton({ vm.refreshActiveSeriesDetail(refreshOnline = true) }, enabled = !detail.loading) {
-                                        Icon(Symbols.Refresh, "Refresh series", tint = Ink.Muted, modifier = Modifier.size(21.dp))
+                                        Icon(Symbols.Refresh, t("Refresh series", "Actualizar serie"), tint = Ink.Muted, modifier = Modifier.size(21.dp))
                                     }
                                 }
                             }
@@ -252,7 +258,7 @@ fun MangaSeriesDetailScreen(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Surface(color = Ink.Raised, shape = RoundedCornerShape(6.dp)) {
-                                            Text(series.statusLabel, color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                                            Text(series.localizedStatusLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                                         }
                                         if (series.sourceName.isNotBlank()) {
                                             Text(series.sourceName, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -298,7 +304,7 @@ fun MangaSeriesDetailScreen(
                                             tint = if (series.inLibrary) Ink.Accent else Ink.Muted,
                                         )
                                         Text(
-                                            if (series.inLibrary) "In library" else "Add to library",
+                                            if (series.inLibrary) t("In library", "En la biblioteca") else t("Add to library", "Añadir a la biblioteca"),
                                             color = if (series.inLibrary) Ink.Accent else Ink.Text,
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1,
@@ -326,7 +332,7 @@ fun MangaSeriesDetailScreen(
                                                 tint = if (shelfNames.isNotEmpty()) Ink.Accent else Ink.Muted,
                                             )
                                             Text(
-                                                if (shelfNames.isEmpty()) "Shelves" else shelfNames.joinToString(", "),
+                                                if (shelfNames.isEmpty()) t("Shelves", "Estanterías") else shelfNames.joinToString(", "),
                                                 color = Ink.Text,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 maxLines = 1,
@@ -336,8 +342,8 @@ fun MangaSeriesDetailScreen(
                                     }
                                 }
                                 val currentModeLabel = series.preferredReaderMode
-                                    ?.let { runCatching { MangaReaderMode.valueOf(it) }.getOrNull()?.label }
-                                    ?: "Auto"
+                                    ?.let { runCatching { MangaReaderMode.valueOf(it) }.getOrNull()?.localizedLabel() }
+                                    ?: t("Auto", "Auto")
                                 Surface(
                                     onClick = { showReaderModeSheet = true },
                                     shape = RoundedCornerShape(10.dp),
@@ -378,7 +384,7 @@ fun MangaSeriesDetailScreen(
                                             )
                                             if (synopsisTruncated || synopsisExpanded) {
                                                 Text(
-                                                    if (synopsisExpanded) "Show less" else "Show more",
+                                                    if (synopsisExpanded) t("Show less", "Mostrar menos") else t("Show more", "Mostrar más"),
                                                     color = Ink.Accent,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     modifier = Modifier.padding(top = 4.dp),
@@ -423,18 +429,18 @@ fun MangaSeriesDetailScreen(
                         item(key = "ch-header", contentType = "ch-header") {
                             Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "${detail.chapters.size} chapters",
+                                    t("${detail.chapters.size} chapters", "${detail.chapters.size} capítulos"),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Ink.Text,
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(vm::toggleDetailReverseSort) {
-                                    Icon(Symbols.Sort, "Reverse chapter sort", Modifier.size(20.dp), tint = if (detail.reverseSort) Ink.Accent else Ink.Muted)
+                                    Icon(Symbols.Sort, t("Reverse chapter sort", "Invertir orden de capítulos"), Modifier.size(20.dp), tint = if (detail.reverseSort) Ink.Accent else Ink.Muted)
                                 }
                                 IconButton({ showChapterFilterSheet = true }) {
                                     Icon(
                                         Symbols.Filter,
-                                        "Filter chapters",
+                                        t("Filter chapters", "Filtrar capítulos"),
                                         Modifier.size(20.dp),
                                         tint = if (detail.chapterFilter != ChapterFilterMode.ALL) Ink.Accent else Ink.Muted,
                                     )
@@ -534,9 +540,9 @@ fun MangaSeriesDetailScreen(
             ?: prefs.mangaReaderMode
         ReaderSheet(dismiss = { showReaderModeSheet = false }) {
             Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-                Text("Series reading mode", style = MaterialTheme.typography.headlineMedium)
+                Text(t("Series reading mode", "Modo de lectura de la serie"), style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(6.dp))
-                Text("Saved for ${series.title}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(t("Saved for ${series.title}", "Guardado para ${series.title}"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(14.dp))
                 MangaReaderModePicker(currentMode) { chosen ->
                     vm.setSeriesReaderMode(series.id, chosen)
@@ -549,7 +555,7 @@ fun MangaSeriesDetailScreen(
     if (showChapterFilterSheet) {
         ReaderSheet(dismiss = { showChapterFilterSheet = false }) {
             Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-                Text("Filter chapters", style = MaterialTheme.typography.headlineMedium)
+                Text(t("Filter chapters", "Filtrar capítulos"), style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.height(14.dp))
                 ChapterFilterMode.entries.forEach { mode ->
                     Row(
@@ -562,8 +568,8 @@ fun MangaSeriesDetailScreen(
                             .padding(vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(mode.label, Modifier.weight(1f), color = if (detail.chapterFilter == mode) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                        if (detail.chapterFilter == mode) Icon(Symbols.Check, "Selected", Modifier.size(18.dp), tint = Ink.Accent)
+                        Text(mode.localizedLabel(), Modifier.weight(1f), color = if (detail.chapterFilter == mode) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                        if (detail.chapterFilter == mode) Icon(Symbols.Check, t("Selected", "Seleccionado"), Modifier.size(18.dp), tint = Ink.Accent)
                     }
                 }
             }
@@ -593,11 +599,9 @@ private fun ChapterRowItem(
     onDeleteServerDownload: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()) }
-    val dateLabel = remember(chapter.uploadDate) {
-        if (chapter.uploadDate > 0L) {
-            Instant.ofEpochMilli(chapter.uploadDate).atZone(ZoneId.systemDefault()).toLocalDate().format(dateFormatter)
-        } else ""
+    val lang = LocalAppLanguage.current
+    val dateLabel = remember(chapter.uploadDate, lang) {
+        if (chapter.uploadDate > 0L) formatLocalizedDate(chapter.uploadDate, includeYear = true, lang = lang) else ""
     }
     val density = LocalDensity.current
     val view = LocalView.current
@@ -658,7 +662,7 @@ private fun ChapterRowItem(
                             tint = if (armed && !chapter.isRead) Ink.Accent else Ink.Muted,
                         )
                         Text(
-                            if (chapter.isRead) "Unread" else "Read",
+                            if (chapter.isRead) t("Unread", "No leído") else t("Read", "Leído"),
                             color = if (armed && !chapter.isRead) Ink.Accent else Ink.Muted,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
@@ -684,7 +688,7 @@ private fun ChapterRowItem(
                             if (shouldTrigger) currentOnMarkRead()
                         },
                     )
-                    .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select chapter")
+                    .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = t("Select chapter", "Seleccionar capítulo"))
                     .padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -699,7 +703,7 @@ private fun ChapterRowItem(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (chapter.isBookmarked) {
-                            Icon(Symbols.Bookmark, "Bookmarked", Modifier.size(13.dp), tint = Ink.Warm)
+                            Icon(Symbols.Bookmark, t("Bookmarked", "Marcado"), Modifier.size(13.dp), tint = Ink.Warm)
                         }
                         Text(
                             chapter.name,
@@ -713,9 +717,9 @@ private fun ChapterRowItem(
                     val meta = buildList {
                         if (dateLabel.isNotBlank()) add(dateLabel)
                         if (chapter.scanlator.isNotBlank()) add(chapter.scanlator)
-                        if (!chapter.isRead && chapter.lastPageRead > 0) add("Page ${chapter.lastPageRead + 1}")
+                        if (!chapter.isRead && chapter.lastPageRead > 0) add(tr("Page ${chapter.lastPageRead + 1}", "Página ${chapter.lastPageRead + 1}", lang))
                         if (chapter.isDownloaded && chapter.localBytes > 0L) add(formatBytes(chapter.localBytes))
-                        if (chapter.serverDownloaded) add("On server")
+                        if (chapter.serverDownloaded) add(tr("On server", "En el servidor", lang))
                     }.joinToString(" · ")
                     if (meta.isNotBlank()) {
                         Text(
@@ -736,40 +740,40 @@ private fun ChapterRowItem(
                 )
                 Box {
                     IconButton({ menuOpen = true }, modifier = Modifier.size(44.dp)) {
-                        Icon(Symbols.More, "Chapter actions", Modifier.size(17.dp), tint = Ink.Muted)
+                        Icon(Symbols.More, t("Chapter actions", "Acciones del capítulo"), Modifier.size(17.dp), tint = Ink.Muted)
                     }
                     DropdownMenu(menuOpen, { menuOpen = false }, containerColor = Ink.Raised) {
                         DropdownMenuItem(
-                            text = { Text(if (chapter.isRead) "Mark as unread" else "Mark as read") },
+                            text = { Text(if (chapter.isRead) t("Mark as unread", "Marcar como no leído") else t("Mark as read", "Marcar como leído")) },
                             onClick = { menuOpen = false; onMarkRead() },
                         )
                         DropdownMenuItem(
-                            text = { Text("Mark all previous as read") },
+                            text = { Text(t("Mark all previous as read", "Marcar todos los anteriores como leídos")) },
                             onClick = { menuOpen = false; onMarkPreviousRead() },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (chapter.isBookmarked) "Remove bookmark" else "Bookmark") },
+                            text = { Text(if (chapter.isBookmarked) t("Remove bookmark", "Quitar marcador") else t("Bookmark", "Añadir marcador")) },
                             onClick = { menuOpen = false; onBookmark() },
                         )
                         if (chapter.isDownloaded) {
                             DropdownMenuItem(
-                                text = { Text("Delete local download", color = Ink.Error) },
+                                text = { Text(t("Delete local download", "Eliminar descarga local"), color = Ink.Error) },
                                 onClick = { menuOpen = false; onDeleteDownload() },
                             )
                         } else {
                             DropdownMenuItem(
-                                text = { Text("Download to device") },
+                                text = { Text(t("Download to device", "Descargar en el dispositivo")) },
                                 onClick = { menuOpen = false; onDownload() },
                             )
                         }
                         if (chapter.serverDownloaded) {
                             DropdownMenuItem(
-                                text = { Text("Delete server download", color = Ink.Error) },
+                                text = { Text(t("Delete server download", "Eliminar descarga del servidor"), color = Ink.Error) },
                                 onClick = { menuOpen = false; onDeleteServerDownload() },
                             )
                         } else {
                             DropdownMenuItem(
-                                text = { Text("Download on server") },
+                                text = { Text(t("Download on server", "Descargar en el servidor")) },
                                 onClick = { menuOpen = false; onDownloadServer() },
                             )
                         }
@@ -800,9 +804,9 @@ fun MangaCategoryPickerSheet(
     var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
     ReaderSheet(dismiss) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-            Text("Assign shelves", style = MaterialTheme.typography.headlineMedium)
+            Text(t("Assign shelves", "Asignar estanterías"), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(6.dp))
-            Text("Synced with your Suwayomi categories", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Synced with your Suwayomi categories", "Sincronizado con tus categorías de Suwayomi"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(14.dp))
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
                 items(assignable, key = { it.id }) { cat ->
@@ -828,7 +832,7 @@ fun MangaCategoryPickerSheet(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("Save shelves") }
+            ) { Text(t("Save shelves", "Guardar estanterías")) }
         }
     }
 }
@@ -840,12 +844,12 @@ fun MangaDisplayFilterSheet(
     dismiss: () -> Unit,
 ) {
     ReaderSheet(dismiss) {
-        Text("Display, sort & filter", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Text(t("Display, sort & filter", "Vista, orden y filtros"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text("Layout", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+            Text(t("Layout", "Diseño"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "List", 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
+                    listOf(0 to t("List", "Lista"), 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
                         FilterChip(
                             selected = ui.gridColumns == cols,
                             onClick = { vm.setGridColumns(cols) },
@@ -855,7 +859,7 @@ fun MangaDisplayFilterSheet(
                 }
             }
 
-            Text("Sort by", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+            Text(t("Sort by", "Ordenar por"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
             MangaSort.entries.forEach { sort ->
                 val active = ui.filter.sort == sort
                 Row(
@@ -868,7 +872,7 @@ fun MangaDisplayFilterSheet(
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(sort.label, Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    Text(sort.localizedLabel(), Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium)
                     if (active) {
                         Text(if (ui.filter.ascending) "Asc" else "Desc", color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 6.dp))
                         Icon(if (ui.filter.ascending) Symbols.Up else Symbols.Down, null, Modifier.size(16.dp), tint = Ink.Accent)
@@ -884,28 +888,28 @@ fun MangaDisplayFilterSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text("Push caught-up series to bottom", style = MaterialTheme.typography.bodyMedium)
-                    Text("Keep series with unread chapters at the top", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(t("Push caught-up series to bottom", "Mover series al día al final"), style = MaterialTheme.typography.bodyMedium)
+                    Text(t("Keep series with unread chapters at the top", "Mantiene arriba las series con capítulos sin leer"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(ui.filter.pushCaughtUpToBottom, onCheckedChange = null)
             }
 
-            Text("Filter", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+            Text(t("Filter", "Filtrar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
             CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
-                FilterChip(selected = ui.filter.unreadOnly, onClick = { vm.setUnreadOnly(!ui.filter.unreadOnly) }, label = { Text("Unread only") })
-                FilterChip(selected = ui.filter.downloadedOnly, onClick = { vm.setDownloadedOnly(!ui.filter.downloadedOnly) }, label = { Text("Downloaded only") })
-                FilterChip(selected = ui.filter.bookmarkedOnly, onClick = { vm.setBookmarkedOnly(!ui.filter.bookmarkedOnly) }, label = { Text("Bookmarked") })
+                FilterChip(selected = ui.filter.unreadOnly, onClick = { vm.setUnreadOnly(!ui.filter.unreadOnly) }, label = { Text(t("Unread only", "Solo sin leer")) })
+                FilterChip(selected = ui.filter.downloadedOnly, onClick = { vm.setDownloadedOnly(!ui.filter.downloadedOnly) }, label = { Text(t("Downloaded only", "Solo descargados")) })
+                FilterChip(selected = ui.filter.bookmarkedOnly, onClick = { vm.setBookmarkedOnly(!ui.filter.bookmarkedOnly) }, label = { Text(t("Bookmarked", "Marcados")) })
                 MangaStatusFilter.entries.filter { it != MangaStatusFilter.ALL }.forEach { status ->
                     FilterChip(
                         selected = ui.filter.status == status,
                         onClick = { vm.setStatusFilter(if (ui.filter.status == status) MangaStatusFilter.ALL else status) },
-                        label = { Text(status.label) },
+                        label = { Text(status.localizedLabel()) },
                     )
                 }
             }
 
             if (ui.availableSources.isNotEmpty()) {
-                Text("By source", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+                Text(t("By source", "Por fuente"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
                 CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                     ui.availableSources.forEach { src ->
                         FilterChip(
@@ -920,7 +924,7 @@ fun MangaDisplayFilterSheet(
             if (ui.filter.hasActiveFilters) {
                 Spacer(Modifier.height(14.dp))
                 HorizontalDivider(color = Ink.Line)
-                TextButton(vm::clearFilters) { Text("Reset all filters", color = Ink.Error) }
+                TextButton(vm::clearFilters) { Text(t("Reset all filters", "Restablecer todos los filtros"), color = Ink.Error) }
             }
         }
     }
@@ -938,7 +942,7 @@ fun ManageShelvesSheet(
 
     ReaderSheet(dismiss) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-            Text("Shelves", style = MaterialTheme.typography.headlineMedium)
+            Text(t("Shelves", "Estanterías"), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
             Row(
                 Modifier
@@ -948,19 +952,19 @@ fun ManageShelvesSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Show \"All\" shelf", style = MaterialTheme.typography.bodyMedium)
-                    Text("Display a combined shelf across all categories", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(t("Show \"All\" shelf", "Mostrar estantería «Todo»"), style = MaterialTheme.typography.bodyMedium)
+                    Text(t("Display a combined shelf across all categories", "Muestra una estantería combinada con todas las categorías"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(ui.showAllShelf, onCheckedChange = null)
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line)
-            ActionRow("New shelf", Symbols.Add, "Create a new category on Suwayomi") {
+            ActionRow(t("New shelf", "Nueva estantería"), Symbols.Add, t("Create a new category on Suwayomi", "Crea una nueva categoría en Suwayomi")) {
                 vm.clearCreateCategoryError()
                 showCreateDialog = true
             }
             if (ui.allCategories.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line)
-                Text("Visible Suwayomi categories", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                Text(t("Visible Suwayomi categories", "Categorías visibles de Suwayomi"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(Modifier.heightIn(max = 300.dp)) {
                     items(ui.allCategories, key = { it.id }) { cat ->
@@ -999,7 +1003,7 @@ fun ManageShelvesSheet(
                     showCreateDialog = false
                 }
             },
-            title = { Text("New shelf") },
+            title = { Text(t("New shelf", "Nueva estantería")) },
             text = {
                 Column {
                     OutlinedTextField(
@@ -1008,7 +1012,7 @@ fun ManageShelvesSheet(
                             shelfName = it.take(80)
                             if (createError != null) vm.clearCreateCategoryError()
                         },
-                        label = { Text("Shelf name") },
+                        label = { Text(t("Shelf name", "Nombre de la estantería")) },
                         singleLine = true,
                         enabled = !creating,
                         isError = createError != null,
@@ -1032,7 +1036,7 @@ fun ManageShelvesSheet(
                     if (creating) {
                         CircularProgressIndicator(Modifier.size(16.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                     } else {
-                        Text("Create")
+                        Text(t("Create", "Crear"))
                     }
                 }
             },
@@ -1043,7 +1047,7 @@ fun ManageShelvesSheet(
                         showCreateDialog = false
                     },
                     enabled = !creating,
-                ) { Text("Cancel") }
+                ) { Text(t("Cancel", "Cancelar")) }
             },
             containerColor = Ink.Surface,
         )
@@ -1076,7 +1080,7 @@ fun MangaSettingsSheet(
         if (granted) {
             vm.setNotifyNewChapters(true)
         } else {
-            vm.message.value = "Notification permission denied"
+            vm.message.value = tr("Notification permission denied", "Permiso de notificaciones denegado")
         }
     }
 
@@ -1091,9 +1095,9 @@ fun MangaSettingsSheet(
     }
 
     ReaderSheet(dismiss) {
-        Text("Manga settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Text(t("Manga settings", "Ajustes de manga"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            SectionLabel("Reading", topPadding = 16.dp)
+            SectionLabel(t("Reading", "Lectura"), topPadding = 16.dp)
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1104,8 +1108,8 @@ fun MangaSettingsSheet(
                 Icon(Symbols.Incognito, null, Modifier.size(20.dp), tint = if (prefs.mangaIncognito) Ink.Warm else Ink.Muted)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text("Incognito mode", style = MaterialTheme.typography.bodyMedium)
-                    Text("Pauses reading history and Suwayomi progress sync", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(t("Incognito mode", "Modo incógnito"), style = MaterialTheme.typography.bodyMedium)
+                    Text(t("Pauses reading history and Suwayomi progress sync", "Pausa el historial de lectura y la sincronización de progreso con Suwayomi"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(prefs.mangaIncognito, onCheckedChange = null)
             }
@@ -1120,15 +1124,22 @@ fun MangaSettingsSheet(
                 Icon(Symbols.Bell, null, Modifier.size(20.dp), tint = if (prefs.mangaNotifyNewChapters) Ink.Accent else Ink.Muted)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text("New chapter notifications", style = MaterialTheme.typography.bodyMedium)
-                    Text("Notify when library updates find new releases", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(t("New chapter notifications", "Notificaciones de nuevos capítulos"), style = MaterialTheme.typography.bodyMedium)
+                    Text(t("Notify when library updates find new releases", "Avisa cuando las actualizaciones encuentren capítulos nuevos"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(prefs.mangaNotifyNewChapters, onCheckedChange = null)
             }
 
             Spacer(Modifier.height(10.dp))
-            Text("Fallback reader mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Text("Manhwa/Manhua shelves default to Webtoon; Manga defaults to Paged (RTL).", color = Ink.Muted.copy(alpha = .75f), style = MaterialTheme.typography.labelSmall)
+            Text(t("Fallback reader mode", "Modo de lectura alternativo"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(
+                t(
+                    "Manhwa/Manhua shelves default to Webtoon; Manga defaults to Paged (RTL).",
+                    "Las estanterías de Manhwa/Manhua usan Webtoon por defecto; Manga usa Paginado (D→I).",
+                ),
+                color = Ink.Muted.copy(alpha = .75f),
+                style = MaterialTheme.typography.labelSmall,
+            )
             Spacer(Modifier.height(10.dp))
             MangaReaderModePicker(prefs.mangaReaderMode, vm::setDefaultReaderMode)
 
@@ -1142,10 +1153,13 @@ fun MangaSettingsSheet(
                     Icon(Symbols.History, null, Modifier.size(18.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Reading statistics & history", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                        Text(t("Reading statistics & history", "Estadísticas e historial de lectura"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
                         val hint = if (history.totalDurationMs > 0L) {
-                            "${formatReadingDuration(history.totalDurationMs)} total · ${history.streakDays}d streak"
-                        } else "Books & manga sessions unified"
+                            t(
+                                "${formatReadingDuration(history.totalDurationMs)} total · ${history.streakDays}d streak",
+                                "${formatReadingDuration(history.totalDurationMs)} en total · racha de ${history.streakDays}d",
+                            )
+                        } else t("Books & manga sessions unified", "Sesiones de libros y manga unificadas")
                         Text(hint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                     Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Accent)
@@ -1164,48 +1178,61 @@ fun MangaSettingsSheet(
                             Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(server.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (active) Icon(Symbols.Check, "Active server", Modifier.size(18.dp), tint = Ink.Accent)
+                        if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
             } else if (connection != null) {
                 Text(connection!!.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                val routeHint = if (connection!!.allRoutes.size > 1) "${connection!!.endpoint} · ${connection!!.allRoutes.size} routes" else connection!!.endpoint
-                Text("$routeHint · ${connection!!.authMode.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                val routeHint = if (connection!!.allRoutes.size > 1) t("${connection!!.endpoint} · ${connection!!.allRoutes.size} routes", "${connection!!.endpoint} · ${connection!!.allRoutes.size} rutas") else connection!!.endpoint
+                Text("$routeHint · ${connection!!.authMode.localizedLabel()}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
 
-            ActionRow("Edit Suwayomi server", Symbols.Server) { dismiss(); vm.editConnection(true) }
-            ActionRow("Add Suwayomi server", Symbols.Add) { dismiss(); vm.addServer(true) }
-            ActionRow("Manage shelves", Symbols.Shelf) { dismiss(); onManageShelves() }
+            ActionRow(t("Edit Suwayomi server", "Editar servidor Suwayomi"), Symbols.Server) { dismiss(); vm.editConnection(true) }
+            ActionRow(t("Add Suwayomi server", "Añadir servidor Suwayomi"), Symbols.Add) { dismiss(); vm.addServer(true) }
+            ActionRow(t("Manage shelves", "Gestionar estanterías"), Symbols.Shelf) { dismiss(); onManageShelves() }
             val localBytes = remember(downloadedChapters) { downloadedChapters.sumOf { it.localBytes } }
             val removeDownloadsSub = when {
                 downloadedChapters.isNotEmpty() && serverDownloadedCount > 0 ->
-                    "${downloadedChapters.size} on device (${formatBytes(localBytes)}) · $serverDownloadedCount on server"
+                    t(
+                        "${downloadedChapters.size} on device (${formatBytes(localBytes)}) · $serverDownloadedCount on server",
+                        "${downloadedChapters.size} en el dispositivo (${formatBytes(localBytes)}) · $serverDownloadedCount en el servidor",
+                    )
                 downloadedChapters.isNotEmpty() ->
-                    "${downloadedChapters.size} chapter${if (downloadedChapters.size == 1) "" else "s"} · ${formatBytes(localBytes)} on device"
+                    if (downloadedChapters.size == 1) t("1 chapter · ${formatBytes(localBytes)} on device", "1 capítulo · ${formatBytes(localBytes)} en el dispositivo")
+                    else t("${downloadedChapters.size} chapters · ${formatBytes(localBytes)} on device", "${downloadedChapters.size} capítulos · ${formatBytes(localBytes)} en el dispositivo")
                 serverDownloadedCount > 0 ->
-                    "$serverDownloadedCount cached on server"
-                else -> "Clear device or server downloads"
+                    t("$serverDownloadedCount cached on server", "$serverDownloadedCount en caché en el servidor")
+                else -> t("Clear device or server downloads", "Borra las descargas del dispositivo o del servidor")
             }
-            ActionRow("Remove all downloads", Symbols.Delete, removeDownloadsSub) {
+            ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, removeDownloadsSub) {
                 showRemoveDownloads = true
             }
             val serverQueueSub = if (serverDownloadStatus.queue.isNotEmpty()) {
-                "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}"
+                t(
+                    "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
+                    "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
+                )
             } else {
-                "Inspect, pause, resume, or clear server downloads"
+                t("Inspect, pause, resume, or clear server downloads", "Revisa, pausa, reanuda o vacía las descargas del servidor")
             }
-            ActionRow("Server download queue", Symbols.Download, serverQueueSub) {
+            ActionRow(t("Server download queue", "Cola de descargas del servidor"), Symbols.Download, serverQueueSub) {
                 vm.refreshServerDownloadStatus()
                 showServerQueue = true
             }
             val selectedShelfName = ui.visibleCategories.firstOrNull { it.id == ui.selectedCategoryId }?.name
             val updateScopeSub = if (selectedShelfName != null) {
-                "Checks \"$selectedShelfName\" shelf on Suwayomi for new chapters"
+                t(
+                    "Checks \"$selectedShelfName\" shelf on Suwayomi for new chapters",
+                    "Busca nuevos capítulos en la estantería «$selectedShelfName» de Suwayomi",
+                )
             } else {
-                "Checks your full Suwayomi library for new chapters"
+                t(
+                    "Checks your full Suwayomi library for new chapters",
+                    "Busca nuevos capítulos en toda tu biblioteca de Suwayomi",
+                )
             }
-            ActionRow("Trigger server library update", Symbols.Updates, updateScopeSub) {
+            ActionRow(t("Trigger server library update", "Actualizar biblioteca en el servidor"), Symbols.Updates, updateScopeSub) {
                 vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
                 dismiss()
             }
@@ -1213,6 +1240,7 @@ fun MangaSettingsSheet(
             GlobalSettingsSection(
                 prefs = prefs,
                 onSelectTheme = vm::setAppTheme,
+                onSelectLanguage = vm::setAppLanguage,
                 onVolumeKeyNav = vm::setVolumeKeyNavigation,
                 onReaderMiniHud = vm::setReaderMiniHud,
                 onHapticChapterSwipe = vm::setHapticChapterSwipe,
@@ -1284,7 +1312,7 @@ fun MangaReaderModePicker(selected: MangaReaderMode, onSelect: (MangaReaderMode)
                             Icon(icon, null, Modifier.size(17.dp), tint = if (active) Ink.Accent else Ink.Muted)
                             Spacer(Modifier.width(7.dp))
                             Text(
-                                mode.label,
+                                mode.localizedLabel(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 maxLines = 1,

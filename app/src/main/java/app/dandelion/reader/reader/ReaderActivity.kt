@@ -84,6 +84,9 @@ import app.dandelion.reader.data.AppPreferences
 import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.PdfBookmarkEntity
 import app.dandelion.reader.data.ReadingMode
+import app.dandelion.reader.data.localizedLabel
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -294,18 +297,18 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     ) {
         when {
             passwordRequired -> PasswordPromptScreen(
-                title = bookTitle.ifBlank { "Protected PDF" },
+                title = bookTitle.ifBlank { t("Protected PDF", "PDF protegido") },
                 error = passwordError,
                 unlocking = unlocking,
                 onUnlock = vm::unlockWithPassword,
                 onBack = { activity.finish() },
             )
             error != null -> Column(Modifier.align(Alignment.Center).safeDrawingPadding().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Unable to open PDF", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                Text(t("Unable to open PDF", "No se puede abrir el PDF"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                 Spacer(Modifier.height(14.dp))
                 Text(error.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
-                TextButton({ activity.finish() }) { Text("Back to library") }
+                TextButton({ activity.finish() }) { Text(t("Back to library", "Volver a la biblioteca")) }
             }
             document == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = Ink.Accent, strokeWidth = 2.dp)
             else -> {
@@ -416,17 +419,19 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     )
                 } else {
                     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ reference.view?.savePosition(); activity.finish() }) { Icon(Symbols.Back, "Back to library", tint = Ink.Text) }
+                        IconButton({ reference.view?.savePosition(); activity.finish() }) { Icon(Symbols.Back, t("Back to library", "Volver a la biblioteca"), tint = Ink.Text) }
                         Text(document?.book?.title.orEmpty(), Modifier.weight(1f).padding(start = 8.dp), color = Ink.Text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val bmDesc = t("Bookmark page", "Marcar página")
+                        val bmState = if (isCurrentBookmarked) t("Bookmarked", "Marcada") else t("Not bookmarked", "Sin marcar")
                         IconButton(
                             onClick = {
                                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 vm.toggleBookmark(activePages)
                             },
                             modifier = Modifier.semantics {
-                                contentDescription = "Bookmark page"
+                                contentDescription = bmDesc
                                 selected = isCurrentBookmarked
-                                stateDescription = if (isCurrentBookmarked) "Bookmarked" else "Not bookmarked"
+                                stateDescription = bmState
                             },
                         ) {
                             Icon(
@@ -437,10 +442,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             )
                         }
                         IconButton({ showContents = true }) {
-                            Icon(Symbols.Toc, "Contents and bookmarks", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                            Icon(Symbols.Toc, t("Contents and bookmarks", "Índice y marcadores"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                         }
                         IconButton({ searchOpen = true; controls = false }) {
-                            Icon(Symbols.Search, "Search in document", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                            Icon(Symbols.Search, t("Search in document", "Buscar en el documento"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
@@ -462,9 +467,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 },
                 onCopy = { selectedText ->
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("Selected PDF text", selectedText))
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(tr("Selected PDF text", "Texto del PDF seleccionado"), selectedText))
                     vm.clearSelection()
-                    coroutineScope.launch { snackbar.showSnackbar("Copied to clipboard") }
+                    coroutineScope.launch { snackbar.showSnackbar(tr("Copied to clipboard", "Copiado al portapapeles")) }
                 },
                 onShare = { selectedText ->
                     val send = Intent(Intent.ACTION_SEND).apply {
@@ -472,8 +477,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         putExtra(Intent.EXTRA_TEXT, selectedText)
                     }
                     vm.clearSelection()
-                    runCatching { context.startActivity(Intent.createChooser(send, "Share text")) }
-                        .onFailure { coroutineScope.launch { snackbar.showSnackbar("No app found to share text") } }
+                    runCatching { context.startActivity(Intent.createChooser(send, tr("Share text", "Compartir texto"))) }
+                        .onFailure { coroutineScope.launch { snackbar.showSnackbar(tr("No app found to share text", "No se ha encontrado ninguna aplicación para compartir texto")) } }
                 },
                 onSearch = { selectedText ->
                     val query = selectedText.replace(Regex("\\s+"), " ").trim().take(120)
@@ -510,10 +515,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         }) {
                             Icon(Symbols.Back, null, Modifier.size(16.dp), tint = Ink.Accent)
                             Spacer(Modifier.width(6.dp))
-                            Text("Back to p. ${prev.page + 1}", color = Ink.Text, style = MaterialTheme.typography.labelMedium)
+                            Text(t("Back to p. ${prev.page + 1}", "Volver a pág. ${prev.page + 1}"), color = Ink.Text, style = MaterialTheme.typography.labelMedium)
                         }
                         IconButton({ vm.clearReturnPoint() }) {
-                            Icon(Symbols.Close, "Dismiss return", Modifier.size(16.dp), tint = Ink.Muted)
+                            Icon(Symbols.Close, t("Dismiss return", "Descartar volver"), Modifier.size(16.dp), tint = Ink.Muted)
                         }
                     }
                 }
@@ -548,7 +553,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
-                                "Page ${scrubbedPage + 1} of ${progress.pageCount} · $pct%",
+                                t("Page ${scrubbedPage + 1} of ${progress.pageCount} · $pct%", "Página ${scrubbedPage + 1} de ${progress.pageCount} · $pct%"),
                                 color = Ink.Accent,
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -584,7 +589,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                         tint = Ink.Accent,
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text(effectiveMode.label, color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                    Text(effectiveMode.localizedLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                                 }
                                 DropdownMenu(
                                     expanded = showModeMenu,
@@ -598,12 +603,12 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                             text = {
                                                 Column {
                                                     Text(
-                                                        choice.label,
+                                                        choice.localizedLabel(),
                                                         color = if (isSelected) Ink.Accent else Ink.Text,
                                                     )
                                                     if (autoTag) {
                                                         Text(
-                                                            "Auto in landscape",
+                                                            t("Auto in landscape", "Automático en horizontal"),
                                                             color = Ink.Muted,
                                                             style = MaterialTheme.typography.labelSmall,
                                                         )
@@ -626,10 +631,11 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                 }
                             }
                             IconButton({ showSettings = true }) {
-                                Icon(Symbols.Settings, "Reader settings", tint = Ink.Text, modifier = Modifier.size(20.dp))
+                                Icon(Symbols.Settings, t("Reader settings", "Ajustes del lector"), tint = Ink.Text, modifier = Modifier.size(20.dp))
                             }
                         }
                         val sliderDirection = if (effectiveRtl) LayoutDirection.Rtl else LocalLayoutDirection.current
+                        val pageDesc = t("Page", "Página")
                         CompositionLocalProvider(LocalLayoutDirection provides sliderDirection) {
                             Slider(
                                 value = slider ?: progress.page.toFloat(),
@@ -658,10 +664,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                         Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Ink.Accent, CircleShape))
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = "Page" },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = pageDesc },
                             )
                         }
-                        if (pageError) Text("Some pages could not be rendered. Try reopening the PDF.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        if (pageError) Text(t("Some pages could not be rendered. Try reopening the PDF.", "No se han podido mostrar algunas páginas. Prueba a volver a abrir el PDF."), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -724,16 +730,16 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     pendingExternalUri?.let { uri ->
         AlertDialog(
             onDismissRequest = { pendingExternalUri = null },
-            title = { Text("Open external link?") },
+            title = { Text(t("Open external link?", "¿Abrir enlace externo?")) },
             text = { Text(uri, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis) },
             confirmButton = {
                 TextButton(onClick = {
                     pendingExternalUri = null
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri))) }
-                        .onFailure { coroutineScope.launch { snackbar.showSnackbar("No app found to open this link") } }
-                }) { Text("Open") }
+                        .onFailure { coroutineScope.launch { snackbar.showSnackbar(tr("No app found to open this link", "No se ha encontrado ninguna aplicación para abrir este enlace")) } }
+                }) { Text(t("Open", "Abrir")) }
             },
-            dismissButton = { TextButton({ pendingExternalUri = null }) { Text("Cancel") } },
+            dismissButton = { TextButton({ pendingExternalUri = null }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -753,19 +759,19 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
         AlertDialog(
             onDismissRequest = { showJump = false },
-            title = { Text("Go to page") },
+            title = { Text(t("Go to page", "Ir a la página")) },
             text = {
                 OutlinedTextField(
                     value = page,
                     onValueChange = { page = it.filter(Char::isDigit).take(7) },
-                    label = { Text("Page 1–${progress.pageCount}") },
+                    label = { Text(t("Page 1–${progress.pageCount}", "Página 1–${progress.pageCount}")) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { jump() }),
                 )
             },
-            confirmButton = { TextButton({ jump() }, enabled = valid) { Text("Go") } },
-            dismissButton = { TextButton({ showJump = false }) { Text("Cancel") } },
+            confirmButton = { TextButton({ jump() }, enabled = valid) { Text(t("Go", "Ir")) } },
+            dismissButton = { TextButton({ showJump = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -816,7 +822,7 @@ private fun PasswordPromptScreen(
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "Password required",
+                    t("Password required", "Se requiere contraseña"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = Ink.Text,
                     textAlign = TextAlign.Center,
@@ -834,7 +840,7 @@ private fun PasswordPromptScreen(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("PDF password") },
+                    label = { Text(t("PDF password", "Contraseña del PDF")) },
                     singleLine = true,
                     enabled = !unlocking,
                     visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -842,7 +848,7 @@ private fun PasswordPromptScreen(
                         IconButton(onClick = { visible = !visible }, enabled = !unlocking) {
                             Icon(
                                 if (visible) Symbols.EyeOff else Symbols.Eye,
-                                contentDescription = if (visible) "Hide password" else "Show password",
+                                contentDescription = if (visible) t("Hide password", "Ocultar contraseña") else t("Show password", "Mostrar contraseña"),
                                 modifier = Modifier.size(19.dp),
                                 tint = Ink.Muted,
                             )
@@ -879,12 +885,12 @@ private fun PasswordPromptScreen(
                     if (unlocking) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
                     } else {
-                        Text("Unlock PDF")
+                        Text(t("Unlock PDF", "Desbloquear PDF"))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = onBack, enabled = !unlocking) {
-                    Text("Back to library", color = Ink.Muted)
+                    Text(t("Back to library", "Volver a la biblioteca"), color = Ink.Muted)
                 }
             }
         }
@@ -945,6 +951,7 @@ private fun DraggableSelectionActionPill(
         )
     }
 
+    val pillDesc = t("Selected text actions. Drag to move.", "Acciones del texto seleccionado. Arrastra para mover.")
     Surface(
         color = Ink.Surface.copy(alpha = .97f),
         shape = RoundedCornerShape(24.dp),
@@ -960,7 +967,7 @@ private fun DraggableSelectionActionPill(
                     dragOffset += dragAmount
                 }
             }
-            .semantics { contentDescription = "Selected text actions. Drag to move." },
+            .semantics { contentDescription = pillDesc },
     ) {
         Row(
             Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
@@ -968,7 +975,7 @@ private fun DraggableSelectionActionPill(
         ) {
             Icon(
                 Symbols.Drag,
-                contentDescription = "Drag action bar",
+                contentDescription = t("Drag action bar", "Arrastrar barra de acciones"),
                 modifier = Modifier.size(16.dp),
                 tint = Ink.Muted.copy(alpha = .7f),
             )
@@ -978,7 +985,7 @@ private fun DraggableSelectionActionPill(
             ) {
                 Icon(Symbols.Copy, null, Modifier.size(16.dp), tint = Ink.Accent)
                 Spacer(Modifier.width(5.dp))
-                Text("Copy", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
             }
             TextButton(
                 onClick = { onShare(currentSelection.text) },
@@ -986,7 +993,7 @@ private fun DraggableSelectionActionPill(
             ) {
                 Icon(Symbols.Share, null, Modifier.size(16.dp), tint = Ink.Accent)
                 Spacer(Modifier.width(5.dp))
-                Text("Share", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                Text(t("Share", "Compartir"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
             }
             TextButton(
                 onClick = { onSearch(currentSelection.text) },
@@ -994,10 +1001,10 @@ private fun DraggableSelectionActionPill(
             ) {
                 Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Accent)
                 Spacer(Modifier.width(5.dp))
-                Text("Find", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                Text(t("Find", "Buscar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
             }
             IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                Icon(Symbols.Close, "Clear selection", Modifier.size(16.dp), tint = Ink.Muted)
+                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(16.dp), tint = Ink.Muted)
             }
         }
     }
@@ -1020,20 +1027,20 @@ private fun PdfReaderSettingsSheet(
     dismiss: () -> Unit,
 ) {
     ReaderSheet(dismiss) {
-        Text("Reader settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
+        Text(t("Reader settings", "Ajustes del lector"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text("Reading mode (saved for this book)", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Reading mode (saved for this book)", "Modo de lectura (guardado para este libro)"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             ModePicker(mode, onMode)
 
             Spacer(Modifier.height(18.dp))
-            Text("Page appearance", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             PageThemePicker(prefs.pageTheme, onPageTheme)
 
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                 Text("${(dimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
@@ -1044,13 +1051,13 @@ private fun PdfReaderSettingsSheet(
             )
 
             Spacer(Modifier.height(8.dp))
-            ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.pdfTapZones, onTapZones)
-            ReaderSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", prefs.cropMargins, onCropMargins)
-            ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.pdfDoublePageLandscape, onDoublePageLandscape)
+            ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.pdfTapZones, onTapZones)
+            ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), prefs.cropMargins, onCropMargins)
+            ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.pdfDoublePageLandscape, onDoublePageLandscape)
             if (mode == ReadingMode.DOUBLE_PAGE || prefs.pdfDoublePageLandscape) {
-                ReaderSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", prefs.pdfDoublePageRtl, onDoublePageRtl)
+                ReaderSettingsSwitchRow(t("Right-to-left spreads", "Doble página de derecha a izquierda"), t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"), prefs.pdfDoublePageRtl, onDoublePageRtl)
             }
-            ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
+            ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
         }
     }
 }
@@ -1067,15 +1074,16 @@ private fun ReaderSearchBar(
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val searchPlaceholder = t("Search in document", "Buscar en el documento")
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(start = 6.dp, end = 6.dp).heightIn(min = 60.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClose) { Icon(Symbols.Close, "Close search", tint = Ink.Text, modifier = Modifier.size(20.dp)) }
+        IconButton(onClose) { Icon(Symbols.Close, t("Close search", "Cerrar búsqueda"), tint = Ink.Text, modifier = Modifier.size(20.dp)) }
         BasicTextField(
             state = state,
-            modifier = Modifier.weight(1f).focusRequester(focusRequester).padding(vertical = 12.dp).semantics { contentDescription = "Search in document" },
+            modifier = Modifier.weight(1f).focusRequester(focusRequester).padding(vertical = 12.dp).semantics { contentDescription = searchPlaceholder },
             lineLimits = TextFieldLineLimits.SingleLine,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
             cursorBrush = SolidColor(Ink.Accent),
@@ -1086,7 +1094,7 @@ private fun ReaderSearchBar(
             },
             decorator = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (state.text.isEmpty()) Text("Search in document", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                    if (state.text.isEmpty()) Text(searchPlaceholder, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                     inner()
                 }
             },
@@ -1110,10 +1118,10 @@ private fun ReaderSearchBar(
             )
         }
         IconButton(onPrevious, enabled = count >= 1) {
-            Icon(Symbols.Up, "Previous match", tint = if (count >= 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
+            Icon(Symbols.Up, t("Previous match", "Coincidencia anterior"), tint = if (count >= 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
         }
         IconButton(onNext, enabled = count >= 1) {
-            Icon(Symbols.Down, "Next match", tint = if (count >= 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
+            Icon(Symbols.Down, t("Next match", "Siguiente coincidencia"), tint = if (count >= 1) Ink.Text else Ink.Muted.copy(alpha = .4f), modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1134,7 +1142,7 @@ private fun PdfContentsSheet(
     ReaderSheet(onDismiss, fixedHeight = entries.isNotEmpty()) {
         Column(Modifier.padding(horizontal = 24.dp)) {
             Text(
-                if (entries.isEmpty()) "Bookmarks" else "Contents",
+                if (entries.isEmpty()) t("Bookmarks", "Marcadores") else t("Contents", "Índice"),
                 style = MaterialTheme.typography.headlineMedium,
             )
             if (entries.isNotEmpty()) {
@@ -1142,12 +1150,12 @@ private fun PdfContentsSheet(
                     FilterChip(
                         selected = tab == "toc",
                         onClick = { tab = "toc" },
-                        label = { Text("Contents") },
+                        label = { Text(t("Contents", "Índice")) },
                     )
                     FilterChip(
                         selected = tab == "bookmarks",
                         onClick = { tab = "bookmarks" },
-                        label = { Text(if (bookmarks.isEmpty()) "Bookmarks" else "Bookmarks (${bookmarks.size})") },
+                        label = { Text(if (bookmarks.isEmpty()) t("Bookmarks", "Marcadores") else t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})")) },
                     )
                 }
             } else {
@@ -1190,7 +1198,10 @@ private fun PdfContentsSheet(
             } else {
                 if (bookmarks.isEmpty()) {
                     Text(
-                        "No bookmarks yet. Tap the bookmark icon in the top bar to save a page.",
+                        t(
+                            "No bookmarks yet. Tap the bookmark icon in the top bar to save a page.",
+                            "Todavía no hay marcadores. Pulsa el icono de marcador en la barra superior para guardar una página.",
+                        ),
                         color = Ink.Muted,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(top = 8.dp, bottom = 28.dp),
@@ -1210,7 +1221,7 @@ private fun PdfContentsSheet(
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(
-                                        "Page ${bookmark.page + 1}",
+                                        t("Page ${bookmark.page + 1}", "Página ${bookmark.page + 1}"),
                                         color = if (current) Ink.Accent else Ink.Text,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -1225,7 +1236,7 @@ private fun PdfContentsSheet(
                                     }
                                 }
                                 IconButton(onClick = { onRemoveBookmark(bookmark.page) }) {
-                                    Icon(Symbols.Close, "Remove bookmark on page ${bookmark.page + 1}", Modifier.size(17.dp), tint = Ink.Muted)
+                                    Icon(Symbols.Close, t("Remove bookmark on page ${bookmark.page + 1}", "Quitar marcador de la página ${bookmark.page + 1}"), Modifier.size(17.dp), tint = Ink.Muted)
                                 }
                             }
                             HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)

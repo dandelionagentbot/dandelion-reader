@@ -18,6 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.data.AppTheme
 import app.dandelion.reader.data.MangaBackground
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
 
 @Immutable
 data class AppPalette(
@@ -180,8 +183,10 @@ private val desktopTypography = Typography(
 @Composable
 fun DesktopDandelionTheme(
     theme: AppTheme = AppTheme.GREEN,
+    language: AppLanguage = AppLanguage.ENGLISH,
     content: @Composable () -> Unit,
 ) {
+    AppI18n.currentLanguage = language
     val palette = paletteFor(theme)
     val colorScheme = if (palette.isLight) {
         lightColorScheme(
@@ -247,6 +252,7 @@ fun DesktopDandelionTheme(
 
     CompositionLocalProvider(
         LocalAppPalette provides palette,
+        LocalAppLanguage provides language,
         LocalContentColor provides palette.text,
         LocalTextSelectionColors provides TextSelectionColors(palette.accent, palette.accent.copy(alpha = 0.28f)),
     ) {

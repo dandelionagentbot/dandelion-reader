@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.*
 import app.dandelion.reader.reader.*
 import app.dandelion.reader.ui.*
@@ -153,7 +155,7 @@ fun DandelionDesktopApp(
         }
     }
 
-    DesktopDandelionTheme(theme = prefs.appTheme) {
+    DesktopDandelionTheme(theme = prefs.appTheme, language = prefs.appLanguage) {
         val reader = activeReader
         if (reader != null) {
             when (reader) {
@@ -203,8 +205,8 @@ fun DandelionDesktopApp(
         }
 
         val activeServerLabel = when (prefs.appMode) {
-            AppMode.BOOKS -> activeCalibre?.displayName ?: "Local library"
-            AppMode.MANGA -> activeSuwayomi?.displayName ?: "Not connected"
+            AppMode.BOOKS -> activeCalibre?.displayName ?: t("Local library", "Biblioteca local")
+            AppMode.MANGA -> activeSuwayomi?.displayName ?: t("Not connected", "Sin conexión")
         }
 
         Row(
@@ -429,7 +431,7 @@ fun DandelionDesktopApp(
                                     }
                                     lastErr = res.exceptionOrNull()
                                 }
-                                val finalConn = validated ?: throw (lastErr ?: IllegalStateException("Unable to reach server."))
+                                val finalConn = validated ?: throw (lastErr ?: IllegalStateException(tr("Unable to reach server.", "No se puede conectar con el servidor.")))
                                 container.calibreStore.save(finalConn, makeActive = true)
                                 container.libraryRepo.refresh(forceFull = true)
                                 Unit

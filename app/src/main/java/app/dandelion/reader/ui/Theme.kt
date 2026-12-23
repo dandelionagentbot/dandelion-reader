@@ -19,6 +19,9 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.AppTheme
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
 
 @Immutable
 data class AppPalette(
@@ -180,20 +183,27 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun DandelionTheme(
     theme: AppTheme? = null,
+    language: AppLanguage? = null,
     darkSystemBars: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as? DandelionApplication
     val resolvedTheme = if (theme != null) {
         theme
+    } else if (app != null) {
+        app.appThemeFlow.collectAsStateWithLifecycle().value
     } else {
-        val app = context.applicationContext as? DandelionApplication
-        if (app != null) {
-            app.appThemeFlow.collectAsStateWithLifecycle().value
-        } else {
-            AppTheme.GREEN
-        }
+        AppTheme.GREEN
     }
+    val resolvedLanguage = if (language != null) {
+        language
+    } else if (app != null) {
+        app.appLanguageFlow.collectAsStateWithLifecycle().value
+    } else {
+        AppI18n.currentLanguage
+    }
+    AppI18n.currentLanguage = resolvedLanguage
     val palette = paletteFor(resolvedTheme)
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -288,6 +298,7 @@ fun DandelionTheme(
 
     CompositionLocalProvider(
         LocalAppPalette provides palette,
+        LocalAppLanguage provides resolvedLanguage,
         LocalContentColor provides palette.text,
         LocalTextSelectionColors provides TextSelectionColors(palette.accent, palette.accent.copy(alpha = .28f)),
     ) {

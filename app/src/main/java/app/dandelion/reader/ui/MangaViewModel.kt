@@ -6,12 +6,19 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.SharedLabels
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -36,6 +43,32 @@ enum class ChapterFilterMode(val label: String) {
     UNREAD("Unread"),
     DOWNLOADED("Downloaded"),
     BOOKMARKED("Bookmarked"),
+}
+
+@Composable
+@ReadOnlyComposable
+fun MangaDestination.localizedLabel(): String = when (this) {
+    MangaDestination.LIBRARY -> tr("Library", "Biblioteca", LocalAppLanguage.current)
+    MangaDestination.UPDATES -> tr("Updates", "Novedades", LocalAppLanguage.current)
+    MangaDestination.BROWSE -> tr("Browse", "Explorar", LocalAppLanguage.current)
+    MangaDestination.DOWNLOADS -> tr("Downloaded", "Descargados", LocalAppLanguage.current)
+}
+
+@Composable
+@ReadOnlyComposable
+fun BrowseSection.localizedLabel(): String = when (this) {
+    BrowseSection.SOURCES -> tr("Sources", "Fuentes", LocalAppLanguage.current)
+    BrowseSection.EXTENSIONS -> tr("Extensions", "Extensiones", LocalAppLanguage.current)
+    BrowseSection.MIGRATE -> tr("Migrate", "Migrar", LocalAppLanguage.current)
+}
+
+@Composable
+@ReadOnlyComposable
+fun ChapterFilterMode.localizedLabel(): String = when (this) {
+    ChapterFilterMode.ALL -> tr("All", "Todos", LocalAppLanguage.current)
+    ChapterFilterMode.UNREAD -> tr("Unread", "Sin leer", LocalAppLanguage.current)
+    ChapterFilterMode.DOWNLOADED -> tr("Downloaded", "Descargados", LocalAppLanguage.current)
+    ChapterFilterMode.BOOKMARKED -> tr("Bookmarked", "Marcados", LocalAppLanguage.current)
 }
 
 data class MangaLibraryUi(
@@ -546,14 +579,20 @@ class MangaViewModel(
     fun setSeriesReaderMode(seriesId: String, mode: MangaReaderMode) {
         viewModelScope.launch {
             repository.setPreferredReaderMode(seriesId, mode)
-            message.value = "Reading mode set to ${mode.label}"
+            val modeLabel = SharedLabels.mangaReaderMode(mode.name)
+            message.value = tr("Reading mode set to $modeLabel", "Modo de lectura establecido en $modeLabel")
         }
     }
 
     fun flushPendingSyncNow() {
         viewModelScope.launch {
             val flushed = runCatching { repository.flushPendingSync() }.getOrDefault(0)
-            message.value = if (flushed > 0) "Synced $flushed update${if (flushed == 1) "" else "s"}" else "No updates could be synced yet"
+            message.value = if (flushed > 0) {
+                if (flushed == 1) tr("Synced 1 update", "1 actualización sincronizada")
+                else tr("Synced $flushed updates", "$flushed actualizaciones sincronizadas")
+            } else {
+                tr("No updates could be synced yet", "Todavía no se ha podido sincronizar ninguna actualización")
+            }
         }
     }
 
@@ -581,7 +620,7 @@ class MangaViewModel(
     fun clearServerDownloader() {
         viewModelScope.launch {
             runCatching { repository.clearServerDownloader() }
-                .onSuccess { message.value = "Cleared server download queue" }
+                .onSuccess { message.value = tr("Cleared server download queue", "Cola de descargas del servidor vaciada") }
                 .onFailure { if (it !is CancellationException) message.value = LibraryRepository.userMessage(it) }
         }
     }
@@ -600,11 +639,11 @@ class MangaViewModel(
     fun createCategory(name: String, onCreated: () -> Unit = {}) {
         val trimmed = name.trim()
         if (trimmed.isBlank()) {
-            createCategoryError.value = "Enter a shelf name"
+            createCategoryError.value = tr("Enter a shelf name", "Introduce un nombre para la estantería")
             return
         }
         if (libraryUi.value.allCategories.any { it.name.equals(trimmed, ignoreCase = true) }) {
-            createCategoryError.value = "A shelf with that name already exists"
+            createCategoryError.value = tr("A shelf with that name already exists", "Ya existe una estantería con ese nombre")
             return
         }
         if (creatingCategory.value) return
@@ -613,7 +652,7 @@ class MangaViewModel(
             createCategoryError.value = null
             try {
                 val created = repository.createCategory(trimmed)
-                message.value = "Created shelf \"${created.name}\""
+                message.value = tr("Created shelf \"${created.name}\"", "Estantería \"${created.name}\" creada")
                 onCreated()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -626,6 +665,10 @@ class MangaViewModel(
 
     fun setCategoryHidden(categoryId: Int, hidden: Boolean) { viewModelScope.launch { repository.setCategoryHidden(categoryId, hidden) } }
     fun setAppTheme(theme: AppTheme) { viewModelScope.launch { app.preferences.appTheme(theme) } }
+    fun setAppLanguage(language: AppLanguage) {
+        AppI18n.currentLanguage = language
+        viewModelScope.launch { app.preferences.appLanguage(language) }
+    }
     fun setVolumeKeyNavigation(value: Boolean) { viewModelScope.launch { app.preferences.volumeKeyNavigation(value) } }
     fun setReaderMiniHud(value: Boolean) { viewModelScope.launch { app.preferences.readerMiniHud(value) } }
     fun setHapticChapterSwipe(value: Boolean) { viewModelScope.launch { app.preferences.hapticChapterSwipe(value) } }
@@ -649,7 +692,7 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.triggerServerLibraryUpdate(categoryId)
-                message.value = "Library update requested on Suwayomi"
+                message.value = tr("Library update requested on Suwayomi", "Actualización de biblioteca solicitada en Suwayomi")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -713,19 +756,19 @@ class MangaViewModel(
     }
 
     fun installExtension(ext: RemoteMangaExtension) {
-        mutateExtension(ext.pkgName, "Installed ${ext.name}") {
+        mutateExtension(ext.pkgName, tr("Installed ${ext.name}", "${ext.name} instalada")) {
             repository.updateExtension(ext.pkgName, install = true)
         }
     }
 
     fun updateExtension(ext: RemoteMangaExtension) {
-        mutateExtension(ext.pkgName, "Updated ${ext.name}") {
+        mutateExtension(ext.pkgName, tr("Updated ${ext.name}", "${ext.name} actualizada")) {
             repository.updateExtension(ext.pkgName, update = true)
         }
     }
 
     fun uninstallExtension(ext: RemoteMangaExtension) {
-        mutateExtension(ext.pkgName, "Uninstalled ${ext.name}") {
+        mutateExtension(ext.pkgName, tr("Uninstalled ${ext.name}", "${ext.name} desinstalada")) {
             repository.updateExtension(ext.pkgName, uninstall = true)
         }
     }
@@ -772,7 +815,8 @@ class MangaViewModel(
                     loadExtensions(refreshOnline = false)
                 }
                 runCatching { sources.value = repository.fetchSources().sortedBy { it.displayName.lowercase() } }
-                message.value = "Updated ${outdated.size} provider${if (outdated.size == 1) "" else "s"}"
+                message.value = if (outdated.size == 1) tr("Updated 1 provider", "1 fuente actualizada")
+                else tr("Updated ${outdated.size} providers", "${outdated.size} fuentes actualizadas")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -905,7 +949,8 @@ class MangaViewModel(
                 migrationSearchJob?.cancel()
                 migrationState.value = null
                 openSeriesDetail(migrated.id)
-                message.value = "Migrated to ${migrated.sourceName.ifBlank { target.sourceName.ifBlank { "new provider" } }}"
+                val targetName = migrated.sourceName.ifBlank { target.sourceName.ifBlank { tr("new provider", "nueva fuente") } }
+                message.value = tr("Migrated to $targetName", "Migrado a $targetName")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1094,7 +1139,7 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.setSeriesInLibrary(seriesId, !currentlyInLibrary, if (!currentlyInLibrary) defaultCategoryIds else null)
-                message.value = if (!currentlyInLibrary) "Added to library" else "Removed from library"
+                message.value = if (!currentlyInLibrary) tr("Added to library", "Añadido a la biblioteca") else tr("Removed from library", "Eliminado de la biblioteca")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -1106,7 +1151,7 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.updateSeriesCategories(seriesId, categoryIds)
-                message.value = "Shelves updated"
+                message.value = tr("Shelves updated", "Estanterías actualizadas")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -1159,7 +1204,7 @@ class MangaViewModel(
                     val previousIds = all.subList(0, idx).filter { !it.isRead }.map { it.id }
                     if (previousIds.isNotEmpty()) {
                         repository.batchUpdateChapters(seriesId, previousIds, isRead = true)
-                        message.value = "Marked ${previousIds.size} previous chapters as read"
+                        message.value = tr("Marked ${previousIds.size} previous chapters as read", "${previousIds.size} capítulos anteriores marcados como leídos")
                     }
                 }
             } catch (e: CancellationException) {
@@ -1189,7 +1234,8 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.enqueueChaptersDownload(chapterIds)
-                message.value = "Queued ${chapterIds.size} chapter${if (chapterIds.size == 1) "" else "s"} for local download"
+                message.value = if (chapterIds.size == 1) tr("Queued 1 chapter for local download", "1 capítulo en cola para descarga local")
+                else tr("Queued ${chapterIds.size} chapters for local download", "${chapterIds.size} capítulos en cola para descarga local")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -1202,7 +1248,8 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.enqueueServerChapterDownloads(seriesId, chapterIds)
-                message.value = "Queued ${chapterIds.size} chapter${if (chapterIds.size == 1) "" else "s"} on Suwayomi server"
+                message.value = if (chapterIds.size == 1) tr("Queued 1 chapter on Suwayomi server", "1 capítulo en cola en el servidor Suwayomi")
+                else tr("Queued ${chapterIds.size} chapters on Suwayomi server", "${chapterIds.size} capítulos en cola en el servidor Suwayomi")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -1215,7 +1262,8 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.deleteServerChapterDownloads(seriesId, chapterIds)
-                message.value = "Deleted ${chapterIds.size} server download${if (chapterIds.size == 1) "" else "s"}"
+                message.value = if (chapterIds.size == 1) tr("Deleted 1 server download", "1 descarga del servidor eliminada")
+                else tr("Deleted ${chapterIds.size} server downloads", "${chapterIds.size} descargas del servidor eliminadas")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -1233,7 +1281,7 @@ class MangaViewModel(
             }.getOrDefault(emptyList())
             val chosen = if (limit != null) unreadAsc.take(limit) else unreadAsc
             if (chosen.isEmpty()) {
-                message.value = "No unread chapters left to download"
+                message.value = tr("No unread chapters left to download", "No quedan capítulos sin leer por descargar")
             } else {
                 downloadChapters(chosen.map { it.id })
             }
@@ -1247,7 +1295,7 @@ class MangaViewModel(
     fun cancelAllDownloads() {
         viewModelScope.launch {
             runCatching { repository.cancelAllActiveDownloads() }
-            message.value = "Cancelled active downloads"
+            message.value = tr("Cancelled active downloads", "Descargas activas canceladas")
         }
     }
 
@@ -1264,7 +1312,7 @@ class MangaViewModel(
     fun deleteSeriesDownloads(seriesId: String) {
         viewModelScope.launch {
             runCatching { repository.deleteSeriesDownloads(seriesId) }
-            message.value = "Removed downloaded chapters"
+            message.value = tr("Removed downloaded chapters", "Capítulos descargados eliminados")
         }
     }
 
@@ -1272,7 +1320,10 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 val removed = repository.deleteAllLocalDownloads()
-                message.value = if (removed > 0) "Removed $removed local chapter${if (removed == 1) "" else "s"}" else "No local downloads to remove"
+                message.value = if (removed > 0) {
+                    if (removed == 1) tr("Removed 1 local chapter", "1 capítulo local eliminado")
+                    else tr("Removed $removed local chapters", "$removed capítulos locales eliminados")
+                } else tr("No local downloads to remove", "No hay descargas locales que eliminar")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -1284,7 +1335,10 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 val removed = repository.deleteAllServerDownloads()
-                message.value = if (removed > 0) "Removed $removed chapter${if (removed == 1) "" else "s"} from Suwayomi server" else "No downloads on Suwayomi server"
+                message.value = if (removed > 0) {
+                    if (removed == 1) tr("Removed 1 chapter from Suwayomi server", "1 capítulo eliminado del servidor Suwayomi")
+                    else tr("Removed $removed chapters from Suwayomi server", "$removed capítulos eliminados del servidor Suwayomi")
+                } else tr("No downloads on Suwayomi server", "No hay descargas en el servidor Suwayomi")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)

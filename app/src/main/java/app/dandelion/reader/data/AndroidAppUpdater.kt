@@ -12,6 +12,7 @@ import android.provider.Settings
 import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.MainActivity
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.AppUpdateState
 import app.dandelion.reader.network.GitHubReleaseClient
 import app.dandelion.reader.network.ReleaseUpdateInfo
@@ -59,11 +60,11 @@ class AndroidAppUpdater(
                         is UpdateCheckResult.Available ->
                             AppUpdateState.UpdateAvailable(check.release)
                         is UpdateCheckResult.NoCompatibleAsset ->
-                            AppUpdateState.Error("Release v${check.latestVersion} has no Android APK.")
+                            AppUpdateState.Error(tr("Release v${check.latestVersion} has no Android APK.", "La versión v${check.latestVersion} no tiene APK para Android."))
                     }
                 },
                 onFailure = { err ->
-                    _state.value = AppUpdateState.Error(err.message ?: "Could not check for updates.")
+                    _state.value = AppUpdateState.Error(err.message ?: tr("Could not check for updates.", "No se han podido comprobar las actualizaciones."))
                 },
             )
         }
@@ -84,7 +85,10 @@ class AndroidAppUpdater(
         if (!canInstallPackages()) {
             _state.value = AppUpdateState.NeedsPermission(
                 release = release,
-                message = "Allow installing updates for Dandelion Reader, then tap the cloud icon again.",
+                message = tr(
+                    "Allow installing updates for Dandelion Reader, then tap the cloud icon again.",
+                    "Permite instalar actualizaciones para Dandelion Reader y vuelve a pulsar el icono de la nube.",
+                ),
             )
             openInstallPermissionSettings()
             return
@@ -116,7 +120,7 @@ class AndroidAppUpdater(
             val downloaded = downloadResult.getOrElse { err ->
                 activeInstallRelease = null
                 _state.value = AppUpdateState.Error(
-                    message = err.message ?: "Update download failed.",
+                    message = err.message ?: tr("Update download failed.", "Error al descargar la actualización."),
                     release = release,
                 )
                 return@launch
@@ -128,7 +132,7 @@ class AndroidAppUpdater(
                 relaunchMarkerFile.delete()
                 activeInstallRelease = null
                 _state.value = AppUpdateState.Error(
-                    message = t.message ?: "Could not start update installer.",
+                    message = t.message ?: tr("Could not start update installer.", "No se pudo iniciar el instalador de la actualización."),
                     release = release,
                 )
             }
@@ -142,7 +146,7 @@ class AndroidAppUpdater(
                 activeInstallRelease = null
                 cleanCachedApks()
                 if (release != null) {
-                    _state.value = AppUpdateState.Installing(release, 1f, "Restarting…")
+                    _state.value = AppUpdateState.Installing(release, 1f, tr("Restarting…", "Reiniciando…"))
                 }
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
@@ -157,14 +161,14 @@ class AndroidAppUpdater(
                 activeInstallRelease = null
                 val reason = when (status) {
                     PackageInstaller.STATUS_FAILURE_CONFLICT ->
-                        "App signature conflicts with the installed build."
+                        tr("App signature conflicts with the installed build.", "La firma de la aplicación no coincide con la versión instalada.")
                     PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-                        "This update is not compatible with this device."
+                        tr("This update is not compatible with this device.", "Esta actualización no es compatible con este dispositivo.")
                     PackageInstaller.STATUS_FAILURE_STORAGE ->
-                        "Not enough free storage to install the update."
+                        tr("Not enough free storage to install the update.", "No hay suficiente espacio libre para instalar la actualización.")
                     PackageInstaller.STATUS_FAILURE_BLOCKED ->
-                        "Installation was blocked by system policy."
-                    else -> statusMessage?.takeIf { it.isNotBlank() } ?: "Update installation failed."
+                        tr("Installation was blocked by system policy.", "La instalación ha sido bloqueada por la política del sistema.")
+                    else -> statusMessage?.takeIf { it.isNotBlank() } ?: tr("Update installation failed.", "Error al instalar la actualización.")
                 }
                 _state.value = AppUpdateState.Error(reason, release)
             }
@@ -186,9 +190,9 @@ class AndroidAppUpdater(
 
     private suspend fun installApkInPlace(release: ReleaseUpdateInfo, apkFile: File) = withContext(Dispatchers.IO) {
         if (!apkFile.isFile || apkFile.length() <= 0L) {
-            throw IOException("Downloaded APK is missing or empty.")
+            throw IOException(tr("Downloaded APK is missing or empty.", "El archivo APK descargado no existe o está vacío."))
         }
-        _state.value = AppUpdateState.Installing(release, 0.2f, "Staging update…")
+        _state.value = AppUpdateState.Installing(release, 0.2f, tr("Staging update…", "Preparando actualización…"))
 
         // Mark pending relaunch so MY_PACKAGE_REPLACED reboots the updated app automatically
         runCatching { relaunchMarkerFile.writeText(System.currentTimeMillis().toString()) }
@@ -219,13 +223,13 @@ class AndroidAppUpdater(
                         output.write(buf, 0, read)
                         written += read
                         val stageFrac = 0.2f + 0.7f * (written.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                        _state.value = AppUpdateState.Installing(release, stageFrac, "Installing v${release.version}…")
+                        _state.value = AppUpdateState.Installing(release, stageFrac, tr("Installing v${release.version}…", "Instalando v${release.version}…"))
                     }
                     session.fsync(output)
                 }
             }
 
-            _state.value = AppUpdateState.Installing(release, 0.95f, "Installing v${release.version}…")
+            _state.value = AppUpdateState.Installing(release, 0.95f, tr("Installing v${release.version}…", "Instalando v${release.version}…"))
             val callbackIntent = Intent(context, AppUpdateInstallReceiver::class.java).apply {
                 action = ACTION_INSTALL_RESULT
             }
@@ -233,7 +237,7 @@ class AndroidAppUpdater(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
             session.commit(pendingIntent.intentSender)
-            _state.value = AppUpdateState.Installing(release, 1f, "Installing & restarting…")
+            _state.value = AppUpdateState.Installing(release, 1f, tr("Installing & restarting…", "Instalando y reiniciando…"))
         } catch (t: Throwable) {
             runCatching { session?.abandon() }
             runCatching { installer.abandonSession(sessionId) }

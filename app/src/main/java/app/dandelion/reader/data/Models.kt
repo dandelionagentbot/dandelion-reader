@@ -1,6 +1,13 @@
 package app.dandelion.reader.data
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.room.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.SharedLabels
+import app.dandelion.reader.i18n.formatLocalizedWeekdayShort
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.time.Instant
@@ -52,6 +59,12 @@ enum class BookStatusFilter(val label: String) {
     UNREAD("Unread"),
     FINISHED("Finished"),
 }
+
+@Composable @ReadOnlyComposable fun ReadingMode.localizedLabel(): String = SharedLabels.readingMode(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun AppTheme.localizedLabel(): String = SharedLabels.appTheme(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun PageTheme.localizedLabel(): String = SharedLabels.pageTheme(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun BookSort.localizedLabel(): String = SharedLabels.bookSort(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun BookStatusFilter.localizedLabel(): String = SharedLabels.bookStatusFilter(name, LocalAppLanguage.current)
 
 fun findMatchingLibraryBook(
     title: String,
@@ -231,12 +244,12 @@ fun summarizeReadingHistory(
     sessions: List<ReadingSessionEntity>,
     today: LocalDate = LocalDate.now(),
     recentLimit: Int = 30,
+    lang: AppLanguage = AppI18n.currentLanguage,
 ): ReadingHistorySummary {
-    val weekdayFormatter = DateTimeFormatter.ofPattern("EEE", Locale.getDefault())
     if (sessions.isEmpty()) {
         val emptyDaily = (6 downTo 0).map { offset ->
             val day = today.minusDays(offset.toLong())
-            DailyReadingStat(day.format(dayKeyFormatter), day.format(weekdayFormatter).take(2), 0L, 0)
+            DailyReadingStat(day.format(dayKeyFormatter), formatLocalizedWeekdayShort(day, lang), 0L, 0)
         }
         return ReadingHistorySummary(daily = emptyDaily)
     }
@@ -257,7 +270,7 @@ fun summarizeReadingHistory(
         val key = day.format(dayKeyFormatter)
         DailyReadingStat(
             dayKey = key,
-            label = day.format(weekdayFormatter).take(2),
+            label = formatLocalizedWeekdayShort(day, lang),
             durationMs = byDayDuration[key] ?: 0L,
             pagesRead = byDayPages[key] ?: 0,
         )

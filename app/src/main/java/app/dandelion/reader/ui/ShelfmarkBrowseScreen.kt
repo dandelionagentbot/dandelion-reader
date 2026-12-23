@@ -37,6 +37,11 @@ import app.dandelion.reader.R
 import app.dandelion.reader.data.AppMode
 import app.dandelion.reader.data.LibraryBook
 import app.dandelion.reader.data.findMatchingLibraryBook
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.SharedLabels
+import app.dandelion.reader.i18n.localizedLabel
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.*
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -88,12 +93,12 @@ fun ShelfmarkBrowseTab(
                 ),
         ) {
             AppScreenHeader(
-                title = "Browse",
+                title = t("Browse", "Explorar"),
                 activeMode = AppMode.BOOKS,
                 onSwitchMode = onSwitchMode,
                 trailingActions = {
                     IconButton(onSettings) {
-                        Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp))
+                        Icon(Symbols.Settings, t("Settings", "Ajustes"), tint = Ink.Text, modifier = Modifier.size(22.dp))
                     }
                 },
             )
@@ -151,7 +156,7 @@ fun ShelfmarkBrowseTab(
             item(key = "heading", span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
                 Column(Modifier.fillMaxWidth()) {
                     AppScreenHeader(
-                        title = "Browse",
+                        title = t("Browse", "Explorar"),
                         activeMode = AppMode.BOOKS,
                         onSwitchMode = onSwitchMode,
                         leadingActions = {
@@ -159,7 +164,7 @@ fun ShelfmarkBrowseTab(
                                 Box {
                                     Icon(
                                         Symbols.Download,
-                                        "Shelfmark activity",
+                                        t("Shelfmark activity", "Actividad de Shelfmark"),
                                         tint = when {
                                             status.errorCount > 0 -> Ink.Error
                                             status.activeCount > 0 -> Ink.Warm
@@ -188,14 +193,14 @@ fun ShelfmarkBrowseTab(
                         },
                         trailingActions = {
                             IconButton(onSettings) {
-                                Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp))
+                                Icon(Symbols.Settings, t("Settings", "Ajustes"), tint = Ink.Text, modifier = Modifier.size(22.dp))
                             }
                         },
                     )
                     Spacer(Modifier.height(16.dp))
                     SearchField(
                         state = vm.searchState,
-                        placeholder = "Search books via Shelfmark",
+                        placeholder = t("Search books via Shelfmark", "Buscar libros en Shelfmark"),
                         onSearch = {
                             focusManager.clearFocus()
                             vm.submitSearch()
@@ -211,7 +216,7 @@ fun ShelfmarkBrowseTab(
                             ) {
                                 Icon(
                                     Symbols.Forward,
-                                    "Search Shelfmark",
+                                    t("Search Shelfmark", "Buscar en Shelfmark"),
                                     Modifier.size(20.dp),
                                     tint = if (vm.searchState.text.isNotBlank()) Ink.Accent else Ink.Muted.copy(alpha = .5f),
                                 )
@@ -256,7 +261,7 @@ fun ShelfmarkBrowseTab(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Ink.Muted,
                                 )
-                                TextButton(onClick = { vm.refreshStatus(manual = true) }) { Text("Retry") }
+                                TextButton(onClick = { vm.refreshStatus(manual = true) }) { Text(t("Retry", "Reintentar")) }
                             }
                         }
                     }
@@ -265,12 +270,13 @@ fun ShelfmarkBrowseTab(
 
             if (searchUi.hasSearched) {
                 item(key = "sort_row", span = { GridItemSpan(maxLineSpan) }, contentType = "sort_row") {
+                    val lang = LocalAppLanguage.current
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(sortOptions, key = { it.value }) { option ->
                                 val selected = searchUi.sort == option.value
                                 ShelfmarkPillChip(
-                                    label = option.label,
+                                    label = SharedLabels.shelfmarkSortOption(option.value, option.label, lang),
                                     selected = selected,
                                     onSheet = false,
                                     onClick = { vm.setSort(option.value) },
@@ -279,14 +285,14 @@ fun ShelfmarkBrowseTab(
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (searchUi.loading && searchUi.books.isEmpty()) "Searching…" else "Search results",
+                                if (searchUi.loading && searchUi.books.isEmpty()) t("Searching…", "Buscando…") else t("Search results", "Resultados de búsqueda"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Ink.Text,
                             )
                             Spacer(Modifier.weight(1f))
                             if (!searchUi.loading && searchUi.totalFound > 0) {
                                 Text(
-                                    "${searchUi.totalFound} found",
+                                    t("${searchUi.totalFound} found", "${searchUi.totalFound} encontrados"),
                                     color = Ink.Muted,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -314,9 +320,12 @@ fun ShelfmarkBrowseTab(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Search for a book", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Text(t("Search for a book", "Busca un libro"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                                 Text(
-                                    "Find titles by name, author, or ISBN and queue native PDF or EPUB releases directly into your library.",
+                                    t(
+                                        "Find titles by name, author, or ISBN and queue native PDF or EPUB releases directly into your library.",
+                                        "Encuentra títulos por nombre, autor o ISBN y envía versiones en PDF o EPUB directamente a tu biblioteca.",
+                                    ),
                                     color = Ink.Muted,
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center,
@@ -334,7 +343,7 @@ fun ShelfmarkBrowseTab(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             CircularProgressIndicator(Modifier.size(26.dp), color = Ink.Accent, strokeWidth = 2.2.dp)
-                            Text("Searching Shelfmark…", style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                            Text(t("Searching Shelfmark…", "Buscando en Shelfmark…"), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
                         }
                     }
                 }
@@ -346,7 +355,7 @@ fun ShelfmarkBrowseTab(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("Search failed", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                            Text(t("Search failed", "Error en la búsqueda"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                             Text(searchUi.error.orEmpty(), color = Ink.Error, style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(4.dp))
                             OutlinedButton(
@@ -354,7 +363,7 @@ fun ShelfmarkBrowseTab(
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(.5.dp, Ink.Line),
                             ) {
-                                Text("Try again", color = Ink.Accent)
+                                Text(t("Try again", "Reintentar"), color = Ink.Accent)
                             }
                         }
                     }
@@ -366,10 +375,10 @@ fun ShelfmarkBrowseTab(
                             Modifier.fillMaxWidth().padding(vertical = 48.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("No books found", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                            Text(t("No books found", "No se han encontrado libros"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "Try a different title, author, or ISBN.",
+                                t("Try a different title, author, or ISBN.", "Prueba con otro título, autor o ISBN."),
                                 color = Ink.Muted,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -409,7 +418,7 @@ fun ShelfmarkBrowseTab(
                                         border = BorderStroke(.5.dp, Ink.Line),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Accent),
                                     ) {
-                                        Text("Load more results")
+                                        Text(t("Load more results", "Cargar más resultados"))
                                     }
                                 }
                             }
@@ -435,10 +444,13 @@ private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
         Spacer(Modifier.height(6.dp))
         Text("SHELFMARK", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
         Spacer(Modifier.height(8.dp))
-        Text("Find books without leaving Dandelion", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+        Text(t("Find books without leaving Dandelion", "Encuentra libros sin salir de Dandelion"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
         Spacer(Modifier.height(10.dp))
         Text(
-            "Connect your Shelfmark server to search metadata, pick native PDF or EPUB releases across Prowlarr, Soulseek, or IRC, monitor download errors, and send finished books straight into Calibre-Web-Automated.",
+            t(
+                "Connect your Shelfmark server to search metadata, pick native PDF or EPUB releases across Prowlarr, Soulseek, or IRC, monitor download errors, and send finished books straight into Calibre-Web-Automated.",
+                "Conecta tu servidor Shelfmark para buscar metadatos, elegir versiones en PDF o EPUB en Prowlarr, Soulseek o IRC, supervisar errores de descarga y enviar los libros terminados directamente a Calibre-Web-Automated.",
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = Ink.Muted,
         )
@@ -450,7 +462,7 @@ private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = palette.onAccent),
         ) {
-            Text("Connect Shelfmark")
+            Text(t("Connect Shelfmark", "Conectar Shelfmark"))
             Spacer(Modifier.width(10.dp))
             Icon(Symbols.Forward, null, Modifier.size(18.dp))
         }
@@ -467,13 +479,13 @@ private fun ShelfmarkRecentSearches(
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Recent searches",
+                t("Recent searches", "Búsquedas recientes"),
                 style = MaterialTheme.typography.labelMedium,
                 color = Ink.Muted,
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = onClearAll, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                Text("Clear", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Text(t("Clear", "Borrar"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
             }
         }
         recentQueries.forEachIndexed { idx, q ->
@@ -495,7 +507,7 @@ private fun ShelfmarkRecentSearches(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = { onRemoveQuery(q) }) {
-                    Icon(Symbols.Close, "Remove recent search", Modifier.size(15.dp), tint = Ink.Muted.copy(alpha = .75f))
+                    Icon(Symbols.Close, t("Remove recent search", "Quitar búsqueda reciente"), Modifier.size(15.dp), tint = Ink.Muted.copy(alpha = .75f))
                 }
             }
             if (idx < recentQueries.lastIndex) {
@@ -531,13 +543,13 @@ private fun ShelfmarkErrorSummaryStrip(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (errors.size == 1) "Download failed" else "${errors.size} downloads failed",
+                    if (errors.size == 1) t("Download failed", "Error de descarga") else t("${errors.size} downloads failed", "${errors.size} descargas fallidas"),
                     style = MaterialTheme.typography.labelMedium,
                     color = Ink.Error,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    "Activity",
+                    t("Activity", "Actividad"),
                     style = MaterialTheme.typography.labelSmall,
                     color = Ink.Muted,
                 )
@@ -553,7 +565,7 @@ private fun ShelfmarkErrorSummaryStrip(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                primary.statusMessage ?: "Download failed. Try another source or provider.",
+                primary.statusMessage ?: t("Download failed. Try another source or provider.", "Error de descarga. Prueba con otra fuente o proveedor."),
                 style = MaterialTheme.typography.bodySmall,
                 color = Ink.Error.copy(alpha = .9f),
                 maxLines = 2,
@@ -564,14 +576,14 @@ private fun ShelfmarkErrorSummaryStrip(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text(
-                    "Try another release",
+                    t("Try another release", "Probar otra versión"),
                     style = MaterialTheme.typography.labelMedium,
                     color = Ink.Accent,
                     modifier = Modifier.clickable { onTryAnother(primary) }.padding(vertical = 4.dp),
                 )
                 if (errors.size > 1) {
                     Text(
-                        "See all (${errors.size})",
+                        t("See all (${errors.size})", "Ver todo (${errors.size})"),
                         style = MaterialTheme.typography.labelMedium,
                         color = Ink.Muted,
                         modifier = Modifier.clickable(onClick = onOpenActivity).padding(vertical = 4.dp),
@@ -597,7 +609,7 @@ private fun ShelfmarkActiveSummaryStrip(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (active.size == 1) "${current.bucket.label} · ${current.title}" else "${active.size} downloading · ${current.title}",
+                if (active.size == 1) "${current.bucket.localizedLabel()} · ${current.title}" else t("${active.size} downloading · ${current.title}", "${active.size} descargando · ${current.title}"),
                 style = MaterialTheme.typography.bodySmall,
                 color = Ink.Text,
                 maxLines = 1,
@@ -632,7 +644,7 @@ private fun ShelfmarkCompletedSummaryLine(
     completedCount: Int,
     onOpenActivity: () -> Unit,
 ) {
-    val label = if (completedCount == 1) "1 book downloaded" else "$completedCount books downloaded"
+    val label = if (completedCount == 1) t("1 book downloaded", "1 libro descargado") else t("$completedCount books downloaded", "$completedCount libros descargados")
     Row(
         Modifier
             .fillMaxWidth()
@@ -658,11 +670,12 @@ private fun ShelfmarkBookTile(
     inLibrary: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
     val label = buildString {
         append(book.title)
         if (book.authorText.isNotBlank()) append(", ${book.authorText}")
         book.publishYear?.let { append(", $it") }
-        if (inLibrary) append(", in library")
+        if (inLibrary) append(tr(", in library", ", en la biblioteca", lang))
     }
     Column(
         Modifier
@@ -683,7 +696,7 @@ private fun ShelfmarkBookTile(
                     modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
                 ) {
                     Text(
-                        "In library",
+                        t("In library", "En la biblioteca"),
                         color = Ink.Accent,
                         fontSize = 9.sp,
                         lineHeight = 12.sp,
@@ -711,7 +724,7 @@ private fun ShelfmarkBookTile(
                     shape = CircleShape,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(icon, downloadItem.bucket.label, Modifier.size(13.dp), tint = badgeColor)
+                        Icon(icon, downloadItem.bucket.localizedLabel(), Modifier.size(13.dp), tint = badgeColor)
                     }
                 }
             }
@@ -899,7 +912,7 @@ fun ShelfmarkReleasesSheet(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(Symbols.Check, null, Modifier.size(13.dp), tint = Ink.Accent)
-                                        Text("In library · Open", color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                                        Text(t("In library · Open", "En la biblioteca · Abrir"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -915,14 +928,14 @@ fun ShelfmarkReleasesSheet(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "Synopsis",
+                                    t("Synopsis", "Sinopsis"),
                                     Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Ink.Muted,
                                 )
                                 Icon(
                                     if (showSynopsis) Symbols.Up else Symbols.Down,
-                                    if (showSynopsis) "Collapse synopsis" else "Expand synopsis",
+                                    if (showSynopsis) t("Collapse synopsis", "Contraer sinopsis") else t("Expand synopsis", "Desplegar sinopsis"),
                                     Modifier.size(16.dp),
                                     tint = Ink.Muted,
                                 )
@@ -963,7 +976,7 @@ fun ShelfmarkReleasesSheet(
                                 rec.failedIndexer?.takeIf { it.isNotBlank() },
                             ).joinToString(" · ")
                             Text(
-                                if (where.isNotBlank()) "Previous attempt failed on $where" else "Previous download failed",
+                                if (where.isNotBlank()) t("Previous attempt failed on $where", "El intento anterior falló en $where") else t("Previous download failed", "La descarga anterior falló"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Ink.Error,
                             )
@@ -971,7 +984,10 @@ fun ShelfmarkReleasesSheet(
                                 Text(rec.failedMessage, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                             }
                             Text(
-                                "Pick another provider below or switch to a different source tab.",
+                                t(
+                                    "Pick another provider below or switch to a different source tab.",
+                                    "Elige otro proveedor abajo o cambia a otra pestaña de fuente.",
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Ink.Muted,
                             )
@@ -985,7 +1001,7 @@ fun ShelfmarkReleasesSheet(
                 Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "RELEASE SOURCES",
+                            t("RELEASE SOURCES", "FUENTES DE VERSIONES"),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
                             color = Ink.Muted,
@@ -997,19 +1013,19 @@ fun ShelfmarkReleasesSheet(
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
                                 Text(
-                                    if (status.errorCount > 0) "${status.errorCount} failed" else "${status.activeCount} active",
+                                    if (status.errorCount > 0) t("${status.errorCount} failed", "${status.errorCount} con error") else t("${status.activeCount} active", "${status.activeCount} activas"),
                                     color = if (status.errorCount > 0) Ink.Error else Ink.Warm,
                                     style = MaterialTheme.typography.labelMedium,
                                 )
                             }
                         }
                         IconButton(onClick = vm::reloadReleases, enabled = !ui.loading, modifier = Modifier.size(48.dp)) {
-                            Icon(Symbols.Refresh, "Refresh releases", Modifier.size(18.dp), tint = Ink.Muted)
+                            Icon(Symbols.Refresh, t("Refresh releases", "Actualizar versiones"), Modifier.size(18.dp), tint = Ink.Muted)
                         }
                     }
                     if (sources.isEmpty()) {
                         Text(
-                            "No ebook release sources are enabled in Shelfmark.",
+                            t("No ebook release sources are enabled in Shelfmark.", "No hay fuentes de libros electrónicos activadas en Shelfmark."),
                             style = MaterialTheme.typography.bodySmall,
                             color = Ink.Error,
                         )
@@ -1035,7 +1051,7 @@ fun ShelfmarkReleasesSheet(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(ShelfmarkReleaseSort.entries, key = { "sort_${it.name}" }) { sortOption ->
                                 ShelfmarkFilterTag(
-                                    label = sortOption.label,
+                                    label = sortOption.localizedLabel(),
                                     selected = ui.releaseSort == sortOption,
                                     highlight = sortOption == ShelfmarkReleaseSort.PDF_FIRST,
                                     onClick = { vm.setReleaseSort(sortOption) },
@@ -1046,7 +1062,7 @@ fun ShelfmarkReleasesSheet(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 item(key = "fmt_all") {
                                     ShelfmarkFilterTag(
-                                        label = "All (${ui.releases.size})",
+                                        label = t("All (${ui.releases.size})", "Todos (${ui.releases.size})"),
                                         selected = ui.formatFilter == ShelfmarkReleasesUi.ALL_FILTER,
                                         highlight = false,
                                         onClick = { vm.setFormatFilter(ShelfmarkReleasesUi.ALL_FILTER) },
@@ -1067,7 +1083,7 @@ fun ShelfmarkReleasesSheet(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 item(key = "idx_all") {
                                     ShelfmarkFilterTag(
-                                        label = "All providers",
+                                        label = t("All providers", "Todos los proveedores"),
                                         selected = ui.indexerFilter == ShelfmarkReleasesUi.ALL_FILTER,
                                         highlight = false,
                                         onClick = { vm.setIndexerFilter(ShelfmarkReleasesUi.ALL_FILTER) },
@@ -1097,12 +1113,12 @@ fun ShelfmarkReleasesSheet(
                         ) {
                             CircularProgressIndicator(Modifier.size(26.dp), color = Ink.Accent, strokeWidth = 2.2.dp)
                             Text(
-                                if (activeSourceDisplay.isNotBlank()) "Searching $activeSourceDisplay…" else "Searching releases…",
+                                if (activeSourceDisplay.isNotBlank()) t("Searching $activeSourceDisplay…", "Buscando en $activeSourceDisplay…") else t("Searching releases…", "Buscando versiones…"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Ink.Text,
                             )
                             Text(
-                                "Indexer and peer searches can take a few seconds.",
+                                t("Indexer and peer searches can take a few seconds.", "Las búsquedas en indexadores y pares pueden tardar unos segundos."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Ink.Muted,
                             )
@@ -1116,7 +1132,7 @@ fun ShelfmarkReleasesSheet(
                             Modifier.fillMaxWidth().padding(vertical = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("Couldn't load releases from $activeSourceDisplay", style = MaterialTheme.typography.titleMedium, color = Ink.Error)
+                            Text(t("Couldn't load releases from $activeSourceDisplay", "No se pudieron cargar versiones de $activeSourceDisplay"), style = MaterialTheme.typography.titleMedium, color = Ink.Error)
                             Text(ui.error, style = MaterialTheme.typography.bodySmall, color = Ink.Text)
                             Spacer(Modifier.height(2.dp))
                             Surface(
@@ -1131,7 +1147,7 @@ fun ShelfmarkReleasesSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(Symbols.Refresh, null, Modifier.size(16.dp), tint = Ink.Accent)
-                                    Text("Retry", color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                                    Text(t("Retry", "Reintentar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -1146,18 +1162,18 @@ fun ShelfmarkReleasesSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                if (ui.releases.isEmpty()) "No releases on $activeSourceDisplay" else "No releases match this filter",
+                                if (ui.releases.isEmpty()) t("No releases on $activeSourceDisplay", "No hay versiones en $activeSourceDisplay") else t("No releases match this filter", "Ninguna versión coincide con este filtro"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Ink.Text,
                                 textAlign = TextAlign.Center,
                             )
                             Text(
                                 when {
-                                    ui.releases.isNotEmpty() -> "Clear the active filters to see all releases."
-                                    !ui.expandedSearch && sources.size > 1 -> "Broaden the query or pick another source above."
-                                    !ui.expandedSearch -> "Broaden the query to look for alternate editions."
-                                    sources.size > 1 -> "Try selecting another source above."
-                                    else -> "No matching releases were returned."
+                                    ui.releases.isNotEmpty() -> t("Clear the active filters to see all releases.", "Quita los filtros activos para ver todas las versiones.")
+                                    !ui.expandedSearch && sources.size > 1 -> t("Broaden the query or pick another source above.", "Amplía la búsqueda o elige otra fuente arriba.")
+                                    !ui.expandedSearch -> t("Broaden the query to look for alternate editions.", "Amplía la búsqueda para encontrar ediciones alternativas.")
+                                    sources.size > 1 -> t("Try selecting another source above.", "Prueba a seleccionar otra fuente arriba.")
+                                    else -> t("No matching releases were returned.", "No se han encontrado versiones coincidentes.")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Ink.Muted,
@@ -1180,7 +1196,7 @@ fun ShelfmarkReleasesSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Icon(Symbols.Close, null, Modifier.size(15.dp), tint = Ink.Accent)
-                                        Text("Clear filters", color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
+                                        Text(t("Clear filters", "Quitar filtros"), color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             } else if (!ui.expandedSearch) {
@@ -1197,7 +1213,7 @@ fun ShelfmarkReleasesSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Accent)
-                                        Text("Expand search", color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
+                                        Text(t("Expand search", "Ampliar búsqueda"), color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -1233,7 +1249,7 @@ fun ShelfmarkReleasesSheet(
                         item(key = "expand_footer") {
                             Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                                 TextButton(onClick = vm::expandReleaseSearch) {
-                                    Text("Not the right match? Expand search", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+                                    Text(t("Not the right match? Expand search", "¿No es el resultado adecuado? Ampliar búsqueda"), color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -1287,7 +1303,7 @@ private fun ShelfmarkReleaseRow(
                 ) {
                     if (release.displayFormat.isNotBlank()) {
                         Text(
-                            if (release.isPdf) "PDF · Native" else release.displayFormat,
+                            if (release.isPdf) t("PDF · Native", "PDF · Nativo") else release.displayFormat,
                             color = if (release.isPdf) Ink.Accent else Ink.Warm,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -1319,18 +1335,19 @@ private fun ShelfmarkReleaseRow(
                     overflow = TextOverflow.Ellipsis,
                 )
 
+                val lang = LocalAppLanguage.current
                 val statsParts = buildList {
                     release.size?.takeIf { it.isNotBlank() }?.let(::add)
                     if (release.seeders != null) {
-                        add("${release.seeders} seeders")
+                        add(tr("${release.seeders} seeders", "${release.seeders} semillas", lang))
                     } else if (!release.availability.isNullOrBlank()) {
                         add(release.availability)
                     } else if (release.hasFreeSlot == true) {
-                        add("Free slot")
+                        add(tr("Free slot", "Hueco libre", lang))
                     } else if (release.queueLength != null && release.queueLength > 0) {
-                        add("Queue ${release.queueLength}")
+                        add(tr("Queue ${release.queueLength}", "Cola ${release.queueLength}", lang))
                     }
-                    release.fileCount?.takeIf { it > 1 }?.let { add("$it files") }
+                    release.fileCount?.takeIf { it > 1 }?.let { add(tr("$it files", "$it archivos", lang)) }
                     release.language?.takeIf { it.isNotBlank() }?.let { add(it.uppercase()) }
                 }
                 if (statsParts.isNotEmpty()) {
@@ -1345,7 +1362,7 @@ private fun ShelfmarkReleaseRow(
 
                 if (isFailed) {
                     Text(
-                        liveStatus?.statusMessage ?: "Failed — try another provider or switch sources.",
+                        liveStatus?.statusMessage ?: t("Failed — try another provider or switch sources.", "Error: prueba con otro proveedor o cambia de fuente."),
                         style = MaterialTheme.typography.bodySmall,
                         color = Ink.Error,
                         modifier = Modifier.padding(top = 2.dp),
@@ -1387,15 +1404,15 @@ private fun ShelfmarkReleaseRow(
                 }
 
                 isComplete -> Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    Icon(Symbols.Check, "Downloaded", Modifier.size(19.dp), tint = Ink.Accent)
+                    Icon(Symbols.Check, t("Downloaded", "Descargado"), Modifier.size(19.dp), tint = Ink.Accent)
                 }
 
                 isFailed -> IconButton(onClick = onRetry, enabled = !busyAny, modifier = Modifier.size(40.dp)) {
-                    Icon(Symbols.Refresh, "Retry failed release", Modifier.size(19.dp), tint = Ink.Error)
+                    Icon(Symbols.Refresh, t("Retry failed release", "Reintentar versión fallida"), Modifier.size(19.dp), tint = Ink.Error)
                 }
 
                 else -> IconButton(onClick = onDownload, enabled = !busyAny, modifier = Modifier.size(40.dp)) {
-                    Icon(Symbols.Download, "Download release", Modifier.size(19.dp), tint = Ink.Accent)
+                    Icon(Symbols.Download, t("Download release", "Descargar versión"), Modifier.size(19.dp), tint = Ink.Accent)
                 }
             }
         }
@@ -1426,7 +1443,7 @@ fun ShelfmarkActivitySheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Shelfmark activity",
+                t("Shelfmark activity", "Actividad de Shelfmark"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = Ink.Text,
                 modifier = Modifier.weight(1f),
@@ -1436,14 +1453,14 @@ fun ShelfmarkActivitySheet(
                     onClick = vm::clearCompletedActivity,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Text("Clear finished", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                    Text(t("Clear finished", "Borrar completadas"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                 }
             }
             IconButton(onClick = { vm.refreshStatus(manual = true) }, enabled = !refreshing) {
                 if (refreshing) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                 } else {
-                    Icon(Symbols.Refresh, "Refresh status", Modifier.size(20.dp), tint = Ink.Text)
+                    Icon(Symbols.Refresh, t("Refresh status", "Actualizar estado"), Modifier.size(20.dp), tint = Ink.Text)
                 }
             }
         }
@@ -1472,13 +1489,16 @@ fun ShelfmarkActivitySheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "No active downloads",
+                            t("No active downloads", "Sin descargas activas"),
                             style = MaterialTheme.typography.headlineMedium,
                             color = Ink.Text,
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            "Books you queue from Browse will appear here with live progress and any download errors.",
+                            t(
+                                "Books you queue from Browse will appear here with live progress and any download errors.",
+                                "Los libros que pongas en cola desde Explorar aparecerán aquí con su progreso en directo y cualquier error de descarga.",
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink.Muted,
                             textAlign = TextAlign.Center,
@@ -1489,7 +1509,7 @@ fun ShelfmarkActivitySheet(
                 if (status.errors.isNotEmpty()) {
                     item(key = "hdr_errors") {
                         Text(
-                            "NEEDS ATTENTION · ${status.errors.size}",
+                            t("NEEDS ATTENTION · ${status.errors.size}", "REQUIERE ATENCIÓN · ${status.errors.size}"),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
                             color = Ink.Error,
@@ -1513,7 +1533,7 @@ fun ShelfmarkActivitySheet(
                 if (status.active.isNotEmpty()) {
                     item(key = "hdr_active") {
                         Text(
-                            "IN PROGRESS · ${status.active.size}",
+                            t("IN PROGRESS · ${status.active.size}", "EN CURSO · ${status.active.size}"),
                             Modifier.padding(top = if (status.errors.isNotEmpty()) 18.dp else 4.dp, bottom = 6.dp),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
@@ -1537,7 +1557,7 @@ fun ShelfmarkActivitySheet(
                 if (status.completed.isNotEmpty()) {
                     item(key = "hdr_complete") {
                         Text(
-                            "COMPLETED · ${status.completed.size}",
+                            t("COMPLETED · ${status.completed.size}", "COMPLETADAS · ${status.completed.size}"),
                             Modifier.padding(
                                 top = if (status.errors.isNotEmpty() || status.active.isNotEmpty()) 18.dp else 4.dp,
                                 bottom = 6.dp,
@@ -1572,7 +1592,7 @@ fun ShelfmarkActivitySheet(
                 if (status.cancelled.isNotEmpty()) {
                     item(key = "hdr_cancelled") {
                         Text(
-                            "CANCELLED · ${status.cancelled.size}",
+                            t("CANCELLED · ${status.cancelled.size}", "CANCELADAS · ${status.cancelled.size}"),
                             Modifier.padding(top = 18.dp, bottom = 6.dp),
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 1.6.sp,
@@ -1674,7 +1694,7 @@ private fun ShelfmarkActivityRow(
                 if (isActive) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.label,
+                            item.statusMessage?.takeIf { it.isNotBlank() } ?: item.bucket.localizedLabel(),
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = Ink.Warm,
@@ -1704,7 +1724,7 @@ private fun ShelfmarkActivityRow(
 
                 if (isError) {
                     Text(
-                        item.statusMessage ?: "Download failed without a detailed error message.",
+                        item.statusMessage ?: t("Download failed without a detailed error message.", "La descarga ha fallado sin un mensaje de error detallado."),
                         style = MaterialTheme.typography.bodySmall,
                         color = Ink.Error,
                     )
@@ -1712,9 +1732,9 @@ private fun ShelfmarkActivityRow(
 
                 if (isComplete) {
                     Text(
-                        if (matchedLibraryBook != null) "Ready in your Calibre-Web library."
-                        else if (librarySyncing) "Syncing your Calibre-Web library…"
-                        else "Delivered to ingest · Calibre-Web-Automated will add it to your library.",
+                        if (matchedLibraryBook != null) t("Ready in your Calibre-Web library.", "Listo en tu biblioteca de Calibre-Web.")
+                        else if (librarySyncing) t("Syncing your Calibre-Web library…", "Sincronizando tu biblioteca de Calibre-Web…")
+                        else t("Delivered to ingest · Calibre-Web-Automated will add it to your library.", "Enviado a importación · Calibre-Web-Automated lo añadirá a tu biblioteca."),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (matchedLibraryBook != null) Ink.Accent else Ink.Muted,
                     )
@@ -1732,7 +1752,7 @@ private fun ShelfmarkActivityRow(
                                 enabled = !busy,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                Text("Try another release", style = MaterialTheme.typography.labelMedium, color = Ink.Error)
+                                Text(t("Try another release", "Probar otra versión"), style = MaterialTheme.typography.labelMedium, color = Ink.Error)
                             }
                             if (item.retryAvailable) {
                                 TextButton(
@@ -1740,7 +1760,7 @@ private fun ShelfmarkActivityRow(
                                     enabled = !busy,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                 ) {
-                                    Text("Retry", style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+                                    Text(t("Retry", "Reintentar"), style = MaterialTheme.typography.labelMedium, color = Ink.Text)
                                 }
                             }
                             Spacer(Modifier.weight(1f))
@@ -1749,7 +1769,7 @@ private fun ShelfmarkActivityRow(
                                 enabled = !busy,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                Text(t("Dismiss", "Descartar"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                             }
                         }
 
@@ -1760,7 +1780,7 @@ private fun ShelfmarkActivityRow(
                                 enabled = !busy,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                Text("Cancel", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                Text(t("Cancel", "Cancelar"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                             }
                         }
 
@@ -1771,7 +1791,7 @@ private fun ShelfmarkActivityRow(
                                     enabled = !busy,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                 ) {
-                                    Text("Open in Library", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                                    Text(t("Open in Library", "Abrir en Biblioteca"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                                 }
                             } else {
                                 TextButton(
@@ -1779,7 +1799,7 @@ private fun ShelfmarkActivityRow(
                                     enabled = !busy && !librarySyncing,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                 ) {
-                                    Text(if (librarySyncing) "Syncing…" else "Sync library", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                                    Text(if (librarySyncing) t("Syncing…", "Sincronizando…") else t("Sync library", "Sincronizar biblioteca"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                                 }
                             }
                             Spacer(Modifier.weight(1f))
@@ -1788,7 +1808,7 @@ private fun ShelfmarkActivityRow(
                                 enabled = !busy,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                Text(t("Dismiss", "Descartar"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                             }
                         }
 
@@ -1798,7 +1818,7 @@ private fun ShelfmarkActivityRow(
                                 enabled = !busy,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                Text("Try another release", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                                Text(t("Try another release", "Probar otra versión"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                             }
                             Spacer(Modifier.weight(1f))
                             TextButton(
@@ -1806,7 +1826,7 @@ private fun ShelfmarkActivityRow(
                                 enabled = !busy,
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                             ) {
-                                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                Text(t("Dismiss", "Descartar"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                             }
                         }
                     }

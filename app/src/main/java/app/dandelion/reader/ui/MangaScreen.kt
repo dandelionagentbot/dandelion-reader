@@ -39,6 +39,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.R
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.formatLocalizedRelativeDate
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.RemoteMangaExtension
 import app.dandelion.reader.network.RemoteMangaSeries
 import app.dandelion.reader.network.RemoteMangaSource
@@ -59,8 +65,8 @@ import java.util.Locale
 
 private const val ALL_LANGUAGES = "__all__"
 
-internal fun formatLanguageFilterLabel(lang: String): String = when (lang) {
-    ALL_LANGUAGES -> "All languages"
+internal fun formatLanguageFilterLabel(lang: String, appLang: AppLanguage = AppI18n.currentLanguage): String = when (lang) {
+    ALL_LANGUAGES -> tr("All languages", "Todos los idiomas", appLang)
     "all" -> "MULTI"
     "localsourcelang" -> "LOCAL"
     else -> lang.uppercase(Locale.ROOT)
@@ -98,8 +104,9 @@ fun AppScreenHeader(
         if (onSwitchMode != null) {
             val target = if (activeMode == AppMode.BOOKS) AppMode.MANGA else AppMode.BOOKS
             val icon = if (target == AppMode.MANGA) Symbols.Manga else Symbols.Book
+            val targetLabel = target.localizedLabel()
             IconButton({ onSwitchMode(target) }) {
-                Icon(icon, "Switch to ${target.label} mode", tint = Ink.Text, modifier = Modifier.size(22.dp))
+                Icon(icon, t("Switch to $targetLabel mode", "Cambiar al modo $targetLabel"), tint = Ink.Text, modifier = Modifier.size(22.dp))
             }
         }
         trailingActions()
@@ -324,16 +331,16 @@ private fun MangaTabHeader(
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Symbols.Incognito, "Incognito active", Modifier.size(13.dp), tint = Ink.Warm)
+                        Icon(Symbols.Incognito, t("Incognito active", "Modo incógnito activo"), Modifier.size(13.dp), tint = Ink.Warm)
                         Spacer(Modifier.width(4.dp))
-                        Text("Incognito", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                        Text(t("Incognito", "Incógnito"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
         } else null,
         trailingActions = {
             IconButton(onSettings) {
-                Icon(Symbols.Settings, "Manga settings", tint = Ink.Text, modifier = Modifier.size(22.dp))
+                Icon(Symbols.Settings, t("Manga settings", "Ajustes de manga"), tint = Ink.Text, modifier = Modifier.size(22.dp))
             }
         },
     )
@@ -390,7 +397,7 @@ private fun MangaLibraryTab(
 
                 SearchField(
                     state = vm.searchState,
-                    placeholder = "Search title, author, genre…",
+                    placeholder = t("Search title, author, genre…", "Buscar título, autor, género…"),
                     onFilters = onDisplayFilter,
                     filterActive = ui.filter.hasActiveFilters,
                 )
@@ -411,7 +418,7 @@ private fun MangaLibraryTab(
                             if (ui.showAllShelf) {
                                 item(key = "shelf-all") {
                                     ShelfPill(
-                                        label = "All",
+                                        label = t("All", "Todo"),
                                         count = ui.allLibraryCount,
                                         selected = ui.selectedCategoryId == null,
                                         onClick = { vm.selectCategory(null) },
@@ -435,16 +442,16 @@ private fun MangaLibraryTab(
                             if (ui.filter.hasActiveFilters) {
                                 CompactChipFlowRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
                                     if (ui.filter.unreadOnly) {
-                                        InputChip(selected = true, onClick = { vm.setUnreadOnly(false) }, label = { Text("Unread") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        InputChip(selected = true, onClick = { vm.setUnreadOnly(false) }, label = { Text(t("Unread", "Sin leer")) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
                                     }
                                     if (ui.filter.downloadedOnly) {
-                                        InputChip(selected = true, onClick = { vm.setDownloadedOnly(false) }, label = { Text("Downloaded") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        InputChip(selected = true, onClick = { vm.setDownloadedOnly(false) }, label = { Text(t("Downloaded", "Descargados")) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
                                     }
                                     if (ui.filter.bookmarkedOnly) {
-                                        InputChip(selected = true, onClick = { vm.setBookmarkedOnly(false) }, label = { Text("Bookmarked") }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        InputChip(selected = true, onClick = { vm.setBookmarkedOnly(false) }, label = { Text(t("Bookmarked", "Marcados")) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
                                     }
                                     if (ui.filter.status != MangaStatusFilter.ALL) {
-                                        InputChip(selected = true, onClick = { vm.setStatusFilter(MangaStatusFilter.ALL) }, label = { Text(ui.filter.status.label) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        InputChip(selected = true, onClick = { vm.setStatusFilter(MangaStatusFilter.ALL) }, label = { Text(ui.filter.status.localizedLabel()) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
                                     }
                                     if (ui.filter.sourceName.isNotBlank()) {
                                         InputChip(selected = true, onClick = { vm.setSourceFilter("") }, label = { Text(ui.filter.sourceName) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
@@ -458,7 +465,7 @@ private fun MangaLibraryTab(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Symbols.CloudOff, null, Modifier.size(15.dp), tint = Ink.Muted)
                                     Spacer(Modifier.width(8.dp))
-                                    val text = if (ui.pendingSyncCount > 0) "Offline · ${ui.pendingSyncCount} updates queued" else "Offline · cached library"
+                                    val text = if (ui.pendingSyncCount > 0) t("Offline · ${ui.pendingSyncCount} updates queued", "Sin conexión · ${ui.pendingSyncCount} actualizaciones en cola") else t("Offline · cached library", "Sin conexión · biblioteca en caché")
                                     Text(text, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                 }
                             } else if (ui.pendingSyncCount > 0) {
@@ -466,7 +473,10 @@ private fun MangaLibraryTab(
                                     Icon(Symbols.Refresh, null, Modifier.size(14.dp), tint = Ink.Warm)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        "${ui.pendingSyncCount} offline progress updates waiting to sync",
+                                        t(
+                                            "${ui.pendingSyncCount} offline progress updates waiting to sync",
+                                            "${ui.pendingSyncCount} actualizaciones de progreso pendientes de sincronizar",
+                                        ),
                                         color = Ink.Warm,
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f),
@@ -475,7 +485,7 @@ private fun MangaLibraryTab(
                                         onClick = vm::flushPendingSyncNow,
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     ) {
-                                        Text("Sync now", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                        Text(t("Sync now", "Sincronizar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
@@ -483,7 +493,7 @@ private fun MangaLibraryTab(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(sync.error.orEmpty(), Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                     TextButton(if (sync.needsAuthentication) { { vm.editConnection(true) } } else vm::refreshLibraryManual) {
-                                        Text(if (sync.needsAuthentication) "Sign in" else "Retry")
+                                        Text(if (sync.needsAuthentication) t("Sign in", "Iniciar sesión") else t("Retry", "Reintentar"))
                                     }
                                 }
                             }
@@ -502,14 +512,14 @@ private fun MangaLibraryTab(
                     }
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        val shelfName = ui.visibleCategories.firstOrNull { it.id == ui.selectedCategoryId }?.name ?: "All series"
+                        val shelfName = ui.visibleCategories.firstOrNull { it.id == ui.selectedCategoryId }?.name ?: t("All series", "Todas las series")
                         Text(
-                            if (ui.filter.query.isNotBlank()) "Search results" else shelfName,
+                            if (ui.filter.query.isNotBlank()) t("Search results", "Resultados de búsqueda") else shelfName,
                             style = MaterialTheme.typography.titleMedium,
                             color = Ink.Text,
                             modifier = Modifier.weight(1f),
                         )
-                        Text("${ui.series.size} · ${ui.filter.sort.label}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("${ui.series.size} · ${ui.filter.sort.localizedLabel()}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -636,13 +646,14 @@ private fun MangaContinueReadingStrip(
     onResume: () -> Unit,
     onDetails: () -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
     Column {
-        Text("Continue reading", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+        Text(t("Continue reading", "Seguir leyendo"), color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(12.dp))
         Row(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(onClick = onResume, onLongClick = onDetails, onLongClickLabel = "Series details"),
+                .combinedClickable(onClick = onResume, onLongClick = onDetails, onLongClickLabel = t("Series details", "Detalles de la serie")),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(54.dp).height(78.dp))
@@ -651,9 +662,9 @@ private fun MangaContinueReadingStrip(
                 Spacer(Modifier.height(5.dp))
                 val readCount = (series.totalChapters - series.unreadCount).coerceAtLeast(0)
                 val sub = buildList {
-                    if (series.totalChapters > 0) add("$readCount/${series.totalChapters} read")
-                    if (series.unreadCount > 0) add("${series.unreadCount} unread") else add("Caught up")
-                    if (series.downloadedCount > 0) add("${series.downloadedCount} offline")
+                    if (series.totalChapters > 0) add(tr("$readCount/${series.totalChapters} read", "$readCount/${series.totalChapters} leídos", lang))
+                    if (series.unreadCount > 0) add(tr("${series.unreadCount} unread", "${series.unreadCount} sin leer", lang)) else add(tr("Caught up", "Al día", lang))
+                    if (series.downloadedCount > 0) add(tr("${series.downloadedCount} offline", "${series.downloadedCount} sin conexión", lang))
                 }.joinToString(" · ")
                 Text(sub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (series.totalChapters > 0) {
@@ -667,7 +678,7 @@ private fun MangaContinueReadingStrip(
                     )
                 }
             }
-            Icon(Symbols.Forward, "Resume reading", Modifier.size(22.dp), tint = Ink.Accent)
+            Icon(Symbols.Forward, t("Resume reading", "Seguir leyendo"), Modifier.size(22.dp), tint = Ink.Accent)
         }
     }
 }
@@ -681,11 +692,12 @@ private fun MangaSeriesGridTile(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
     Column(
         Modifier
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Resume series")
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = t("Resume series", "Continuar serie"))
             .semantics(mergeDescendants = true) {
-                contentDescription = "${series.title}, ${series.unreadCount} unread chapters"
+                contentDescription = tr("${series.title}, ${series.unreadCount} unread chapters", "${series.title}, ${series.unreadCount} capítulos sin leer", lang)
             },
     ) {
         Box {
@@ -787,15 +799,15 @@ private fun MangaSeriesListRow(
             }
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (series.unreadCount > 0) {
-                    Text("${series.unreadCount} unread", color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                    Text(t("${series.unreadCount} unread", "${series.unreadCount} sin leer"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
                 }
                 if (series.downloadedCount > 0) {
-                    Text("${series.downloadedCount} offline", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                    Text(t("${series.downloadedCount} offline", "${series.downloadedCount} sin conexión"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
         IconButton(onResume) {
-            Icon(Symbols.Forward, "Resume series", Modifier.size(18.dp), tint = Ink.Accent)
+            Icon(Symbols.Forward, t("Resume series", "Continuar serie"), Modifier.size(18.dp), tint = Ink.Accent)
         }
     }
 }
@@ -805,9 +817,9 @@ private fun MangaLibraryEmptyState(ui: MangaLibraryUi, syncing: Boolean, vm: Man
     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             when {
-                ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> "No matching series"
-                syncing -> "Syncing your shelves…"
-                else -> "This shelf is quiet"
+                ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("No matching series", "No hay series que coincidan")
+                syncing -> t("Syncing your shelves…", "Sincronizando tus estanterías…")
+                else -> t("This shelf is quiet", "Esta estantería está vacía")
             },
             style = MaterialTheme.typography.headlineMedium,
             color = Ink.Text,
@@ -815,16 +827,16 @@ private fun MangaLibraryEmptyState(ui: MangaLibraryUi, syncing: Boolean, vm: Man
         Spacer(Modifier.height(10.dp))
         Text(
             when {
-                ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> "Try clearing a filter or searching another title."
-                syncing -> "Fetching categories and series from Suwayomi."
-                else -> "Browse sources to add series, or pull down to refresh."
+                ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
+                syncing -> t("Fetching categories and series from Suwayomi.", "Obteniendo categorías y series desde Suwayomi.")
+                else -> t("Browse sources to add series, or pull down to refresh.", "Explora fuentes para añadir series o desliza hacia abajo para actualizar.")
             },
             color = Ink.Muted,
             style = MaterialTheme.typography.bodyMedium,
         )
         if (ui.filter.hasActiveFilters) {
             Spacer(Modifier.height(14.dp))
-            TextButton(vm::clearFilters) { Text("Clear filters") }
+            TextButton(vm::clearFilters) { Text(t("Clear filters", "Quitar filtros")) }
         }
     }
 }
@@ -915,13 +927,13 @@ private fun ServerUpdateProgressBanner(status: SuwayomiLibraryUpdateStatus) {
                 Icon(Symbols.Updates, null, Modifier.size(14.dp), tint = Ink.Accent)
                 Spacer(Modifier.width(8.dp))
                 val progressText = if (status.totalJobs > 0) {
-                    "Updating library on Suwayomi · ${status.finishedJobs}/${status.totalJobs}"
+                    t("Updating library on Suwayomi · ${status.finishedJobs}/${status.totalJobs}", "Actualizando biblioteca en Suwayomi · ${status.finishedJobs}/${status.totalJobs}")
                 } else {
-                    "Updating library on Suwayomi…"
+                    t("Updating library on Suwayomi…", "Actualizando biblioteca en Suwayomi…")
                 }
                 Text(progressText, color = Ink.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 if (status.failedJobs > 0) {
-                    Text("${status.failedJobs} failed", color = Ink.Error, style = MaterialTheme.typography.labelSmall)
+                    Text(t("${status.failedJobs} failed", "${status.failedJobs} fallidas"), color = Ink.Error, style = MaterialTheme.typography.labelSmall)
                 }
             }
             if (status.totalJobs > 0) {
@@ -1006,23 +1018,13 @@ private fun MangaUpdatesTab(
         isRefreshing = refreshing,
         isRefreshingNow = { vm.updatesRefreshing.value },
     )
-    val grouped = remember(updates) {
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val formatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
+    val lang = LocalAppLanguage.current
+    val grouped = remember(updates, lang) {
+        val earlierLabel = tr("Earlier", "Antes", lang)
         updates.groupBy { entry ->
             val ts = entry.chapter.fetchedAt.takeIf { it > 0L } ?: entry.chapter.uploadDate
-            if (ts <= 0L) "Earlier"
-            else {
-                runCatching {
-                    val date = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
-                    when (date) {
-                        today -> "Today"
-                        today.minusDays(1) -> "Yesterday"
-                        else -> date.format(formatter)
-                    }
-                }.getOrElse { "Earlier" }
-            }
+            if (ts <= 0L) earlierLabel
+            else runCatching { formatLocalizedRelativeDate(ts, includeYear = true, lang = lang) }.getOrElse { earlierLabel }
         }
     }
 
@@ -1054,7 +1056,7 @@ private fun MangaUpdatesTab(
             item(key = "header", contentType = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     MangaTabHeader(
-                        title = "Updates",
+                        title = t("Updates", "Novedades"),
                         incognito = incognito,
                         onSwitchMode = onSwitchMode,
                         onSettings = onSettings,
@@ -1067,12 +1069,12 @@ private fun MangaUpdatesTab(
             if (updates.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No recent updates", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                        Text(t("No recent updates", "No hay novedades recientes"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                         Spacer(Modifier.height(10.dp))
-                        Text("Tap refresh to check Suwayomi for newly fetched chapters.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                        Text(t("Tap refresh to check Suwayomi for newly fetched chapters.", "Pulsa actualizar para comprobar si hay capítulos nuevos en Suwayomi."), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(16.dp))
                         OutlinedButton(onClick = { vm.refreshUpdates(triggerServerUpdate = true) }, shape = RoundedCornerShape(14.dp)) {
-                            Text("Check for updates")
+                            Text(t("Check for updates", "Buscar novedades"))
                         }
                     }
                 }
@@ -1229,13 +1231,14 @@ private fun MangaBrowseTab(
     val filteredInstalled = remember(filteredExtensions) { filteredExtensions.filter { it.isInstalled && !it.hasUpdate } }
     val filteredAvailable = remember(filteredExtensions) { filteredExtensions.filter { !it.isInstalled } }
 
+    val appLang = LocalAppLanguage.current
     val installedSourceIds = remember(sources) { sources.map { it.id }.toSet() }
-    val migrateGroups = remember(librarySeries, installedSourceIds, migrateSearchInput) {
+    val migrateGroups = remember(librarySeries, installedSourceIds, migrateSearchInput, appLang) {
         val needle = normalizeSearch(migrateSearchInput)
         librarySeries
             .groupBy { it.sourceId.ifBlank { it.sourceName.ifBlank { "unknown" } } }
             .mapNotNull { (key, list) ->
-                val displayName = list.firstOrNull { it.sourceName.isNotBlank() }?.sourceName ?: "Unknown provider ($key)"
+                val displayName = list.firstOrNull { it.sourceName.isNotBlank() }?.sourceName ?: tr("Unknown provider ($key)", "Fuente desconocida ($key)", appLang)
                 val missing = key.isBlank() || key == "unknown" || (installedSourceIds.isNotEmpty() && key !in installedSourceIds)
                 val sorted = list.sortedBy { normalizeSearch(it.title) }
                 val filtered = if (needle.isBlank() || normalizeSearch(displayName).contains(needle)) {
@@ -1292,7 +1295,7 @@ private fun MangaBrowseTab(
             item(key = "header", contentType = "header") {
                 Box(Modifier.padding(bottom = 16.dp)) {
                     MangaTabHeader(
-                        title = "Browse",
+                        title = t("Browse", "Explorar"),
                         incognito = incognito,
                         onSwitchMode = onSwitchMode,
                         onSettings = onSettings,
@@ -1324,7 +1327,7 @@ private fun MangaBrowseTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                tab.label,
+                                tab.localizedLabel(),
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
@@ -1356,7 +1359,7 @@ private fun MangaBrowseTab(
                     Box(Modifier.padding(bottom = 12.dp)) {
                         SearchField(
                             state = searchState,
-                            placeholder = "Search sources or titles…",
+                            placeholder = t("Search sources or titles…", "Buscar fuentes o títulos…"),
                             onSearch = {
                                 val q = searchState.text.toString()
                                 if (q.isNotBlank()) vm.runGlobalSearch(q)
@@ -1390,12 +1393,12 @@ private fun MangaBrowseTab(
                                         val highlight = globalActive || currentQuery.isNotBlank()
                                         Icon(
                                             Symbols.Browse,
-                                            "Global search",
+                                            t("Global search", "Búsqueda global"),
                                             Modifier.size(15.dp),
                                             tint = if (highlight) Ink.Accent else Ink.Muted,
                                         )
                                         Text(
-                                            if (globalActive) "Sources" else "Global",
+                                            if (globalActive) t("Sources", "Fuentes") else t("Global", "Global"),
                                             color = if (highlight) Ink.Accent else Ink.Muted,
                                             style = MaterialTheme.typography.labelSmall,
                                         )
@@ -1426,7 +1429,7 @@ private fun MangaBrowseTab(
                                 when {
                                     result.loading -> LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Ink.Accent, trackColor = Ink.Line)
                                     result.error != null -> Text(result.error, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                                    result.items.isEmpty() -> Text("No results", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                    result.items.isEmpty() -> Text(t("No results", "Sin resultados"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                                     else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         items(result.items.distinctBy { it.remoteId }.take(15), key = { "${result.source.id}:${it.remoteId}" }) { manga ->
                                             Column(
@@ -1440,7 +1443,7 @@ private fun MangaBrowseTab(
                                                             shape = RoundedCornerShape(6.dp),
                                                             modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
                                                         ) {
-                                                            Text("In library", color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                                            Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                                                         }
                                                     }
                                                 }
@@ -1469,7 +1472,7 @@ private fun MangaBrowseTab(
                             ) {
                                 items(languages, key = { "lang:$it" }) { lang ->
                                     BrowseFilterPill(
-                                        label = formatLanguageFilterLabel(lang),
+                                        label = formatLanguageFilterLabel(lang, appLang),
                                         selected = selectedLang == lang,
                                         onClick = { selectedLang = lang },
                                     )
@@ -1482,7 +1485,7 @@ private fun MangaBrowseTab(
                         item(key = "err", contentType = "err") {
                             Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(error.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
-                                TextButton(vm::loadSources) { Text("Retry") }
+                                TextButton(vm::loadSources) { Text(t("Retry", "Reintentar")) }
                             }
                         }
                     }
@@ -1490,7 +1493,7 @@ private fun MangaBrowseTab(
                     if (pinnedSources.isNotEmpty()) {
                         item(key = "pinned-header", contentType = "section") {
                             Text(
-                                "Pinned sources",
+                                t("Pinned sources", "Fuentes fijadas"),
                                 color = Ink.Accent,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
@@ -1512,7 +1515,7 @@ private fun MangaBrowseTab(
                     if (otherSources.isNotEmpty()) {
                         item(key = "all-header", contentType = "section") {
                             Text(
-                                if (pinnedSources.isNotEmpty()) "All sources" else "Installed sources",
+                                if (pinnedSources.isNotEmpty()) t("All sources", "Todas las fuentes") else t("Installed sources", "Fuentes instaladas"),
                                 color = Ink.Muted,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(top = if (pinnedSources.isNotEmpty()) 18.dp else 4.dp, bottom = 8.dp),
@@ -1534,12 +1537,12 @@ private fun MangaBrowseTab(
                     if (!loading && sources.isEmpty() && error == null) {
                         item(key = "empty-src", contentType = "empty") {
                             Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("No sources installed", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Text(t("No sources installed", "No hay fuentes instaladas"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                                 Spacer(Modifier.height(10.dp))
-                                Text("Install providers from your Suwayomi repository in the Extensions tab.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                                Text(t("Install providers from your Suwayomi repository in the Extensions tab.", "Instala fuentes desde tu repositorio de Suwayomi en la pestaña Extensiones."), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                                 Spacer(Modifier.height(14.dp))
                                 OutlinedButton(onClick = { vm.requestBrowseSection(BrowseSection.EXTENSIONS) }, shape = RoundedCornerShape(14.dp)) {
-                                    Text("Browse extensions")
+                                    Text(t("Browse extensions", "Ver extensiones"))
                                 }
                             }
                         }
@@ -1552,7 +1555,7 @@ private fun MangaBrowseTab(
                     Box(Modifier.padding(bottom = 12.dp)) {
                         SearchField(
                             state = extSearchState,
-                            placeholder = "Search providers from server repos…",
+                            placeholder = t("Search providers from server repos…", "Buscar extensiones en los repositorios…"),
                         )
                     }
                 }
@@ -1565,7 +1568,7 @@ private fun MangaBrowseTab(
                         ) {
                             items(extLanguages, key = { "extlang:$it" }) { lang ->
                                 BrowseFilterPill(
-                                    label = formatLanguageFilterLabel(lang),
+                                    label = formatLanguageFilterLabel(lang, appLang),
                                     selected = extSelectedLang == lang,
                                     onClick = { extSelectedLang = lang },
                                 )
@@ -1578,7 +1581,7 @@ private fun MangaBrowseTab(
                     item(key = "ext-err", contentType = "err") {
                         Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(extensionsError.orEmpty(), Modifier.weight(1f), color = Ink.Error, style = MaterialTheme.typography.bodySmall)
-                            TextButton({ vm.loadExtensions(refreshOnline = true) }) { Text("Retry") }
+                            TextButton({ vm.loadExtensions(refreshOnline = true) }) { Text(t("Retry", "Reintentar")) }
                         }
                     }
                 }
@@ -1590,13 +1593,13 @@ private fun MangaBrowseTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Updates available (${filteredOutdated.size})",
+                                t("Updates available (${filteredOutdated.size})", "Actualizaciones disponibles (${filteredOutdated.size})"),
                                 color = Ink.Warm,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                "Update all",
+                                t("Update all", "Actualizar todas"),
                                 color = Ink.Accent,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier
@@ -1623,7 +1626,7 @@ private fun MangaBrowseTab(
                 if (filteredInstalled.isNotEmpty()) {
                     item(key = "ext-installed-header", contentType = "section") {
                         Text(
-                            "Installed (${filteredInstalled.size})",
+                            t("Installed (${filteredInstalled.size})", "Instaladas (${filteredInstalled.size})"),
                             color = Ink.Accent,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(top = if (filteredOutdated.isNotEmpty()) 18.dp else 4.dp, bottom = 8.dp),
@@ -1645,7 +1648,7 @@ private fun MangaBrowseTab(
                 if (filteredAvailable.isNotEmpty()) {
                     item(key = "ext-avail-header", contentType = "section") {
                         Text(
-                            "Available in server repo (${filteredAvailable.size})",
+                            t("Available in server repo (${filteredAvailable.size})", "Disponibles en el repositorio (${filteredAvailable.size})"),
                             color = Ink.Muted,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(
@@ -1670,12 +1673,12 @@ private fun MangaBrowseTab(
                 if (!extensionsLoading && extensions.isEmpty() && extensionsError == null) {
                     item(key = "ext-empty", contentType = "empty") {
                         Column(Modifier.fillMaxWidth().padding(vertical = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("No extensions loaded", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                            Text(t("No extensions loaded", "No hay extensiones cargadas"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                             Spacer(Modifier.height(10.dp))
-                            Text("Refresh to fetch available providers from your Suwayomi extension repositories.", color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                            Text(t("Refresh to fetch available providers from your Suwayomi extension repositories.", "Actualiza para cargar las fuentes disponibles en tus repositorios de Suwayomi."), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(14.dp))
                             OutlinedButton(onClick = { vm.loadExtensions(refreshOnline = true) }, shape = RoundedCornerShape(14.dp)) {
-                                Text("Fetch from server repos")
+                                Text(t("Fetch from server repos", "Cargar desde repositorios"))
                             }
                         }
                     }
@@ -1687,7 +1690,7 @@ private fun MangaBrowseTab(
                     Box(Modifier.padding(bottom = 12.dp)) {
                         SearchField(
                             state = migrateSearchState,
-                            placeholder = "Search library providers or titles…",
+                            placeholder = t("Search library providers or titles…", "Buscar fuentes o títulos de tu biblioteca…"),
                         )
                     }
                 }
@@ -1696,14 +1699,14 @@ private fun MangaBrowseTab(
                     item(key = "mig-empty", contentType = "empty") {
                         Column(Modifier.fillMaxWidth().padding(vertical = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                if (migrateSearchInput.isNotBlank()) "No matching providers" else "No library series",
+                                if (migrateSearchInput.isNotBlank()) t("No matching providers", "No hay fuentes que coincidan") else t("No library series", "No hay series en la biblioteca"),
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = Ink.Text,
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                if (migrateSearchInput.isNotBlank()) "Try another provider name or series title."
-                                else "Series in your Suwayomi library will appear here grouped by provider.",
+                                if (migrateSearchInput.isNotBlank()) t("Try another provider name or series title.", "Prueba con otro nombre de fuente o título de serie.")
+                                else t("Series in your Suwayomi library will appear here grouped by provider.", "Las series de tu biblioteca de Suwayomi aparecerán aquí agrupadas por fuente."),
                                 color = Ink.Muted,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -1712,7 +1715,7 @@ private fun MangaBrowseTab(
                 } else {
                     item(key = "mig-header", contentType = "section") {
                         Text(
-                            "Library providers (${migrateGroups.size})",
+                            t("Library providers (${migrateGroups.size})", "Fuentes en biblioteca (${migrateGroups.size})"),
                             color = Ink.Muted,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
@@ -1726,8 +1729,8 @@ private fun MangaBrowseTab(
                             icon = Symbols.Migrate,
                             iconTint = if (isMissing) Ink.Error else Ink.Accent,
                             title = sourceName,
-                            titleBadge = if (isMissing) "Unavailable" else null,
-                            subtitle = "${list.size} series in library",
+                            titleBadge = if (isMissing) t("Unavailable", "No disponible") else null,
+                            subtitle = t("${list.size} series in library", "${list.size} series en la biblioteca"),
                             shape = shape,
                             showDivider = groupIdx < migrateGroups.lastIndex,
                             onClick = { expandedMigrateSource = if (expandedMigrateSource == sourceKey) null else sourceKey },
@@ -1755,12 +1758,12 @@ private fun MangaBrowseTab(
                                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                                 Text(series.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text(
-                                                    "${series.totalChapters} chapters · ${series.unreadCount} unread",
+                                                    t("${series.totalChapters} chapters · ${series.unreadCount} unread", "${series.totalChapters} capítulos · ${series.unreadCount} sin leer"),
                                                     color = Ink.Muted,
                                                     style = MaterialTheme.typography.bodySmall,
                                                 )
                                             }
-                                            Text("Migrate", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                            Text(t("Migrate", "Migrar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                                         }
                                         if (idx < list.lastIndex) {
                                             HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Ink.Line.copy(alpha = .35f), thickness = .5.dp)
@@ -1772,7 +1775,10 @@ private fun MangaBrowseTab(
                     }
                     item(key = "mig-hint", contentType = "section") {
                         Text(
-                            "Pick a provider to move series to another source while keeping your reading progress and shelves.",
+                            t(
+                                "Pick a provider to move series to another source while keeping your reading progress and shelves.",
+                                "Elige una fuente para mover series a otra conservando tu progreso de lectura y tus estanterías.",
+                            ),
                             color = Ink.Muted,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(top = 12.dp),
@@ -1788,15 +1794,22 @@ private fun MangaBrowseTab(
     if (extToUninstall != null) {
         AlertDialog(
             onDismissRequest = { pendingUninstallExt = null },
-            title = { Text("Uninstall ${extToUninstall.name}?") },
-            text = { Text("This removes the extension from your Suwayomi server. Existing series stay in your library until migrated.") },
+            title = { Text(t("Uninstall ${extToUninstall.name}?", "¿Desinstalar ${extToUninstall.name}?")) },
+            text = {
+                Text(
+                    t(
+                        "This removes the extension from your Suwayomi server. Existing series stay in your library until migrated.",
+                        "Esto elimina la extensión de tu servidor Suwayomi. Las series existentes permanecerán en tu biblioteca hasta que las migres.",
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton({
                     pendingUninstallExt = null
                     vm.uninstallExtension(extToUninstall)
-                }) { Text("Uninstall", color = Ink.Error) }
+                }) { Text(t("Uninstall", "Desinstalar"), color = Ink.Error) }
             },
-            dismissButton = { TextButton({ pendingUninstallExt = null }) { Text("Cancel") } },
+            dismissButton = { TextButton({ pendingUninstallExt = null }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -1926,7 +1939,7 @@ private fun ExtensionRow(
             )
         },
         title = ext.name,
-        titleBadge = if (ext.isObsolete) "Obsolete" else null,
+        titleBadge = if (ext.isObsolete) t("Obsolete", "Obsoleta") else null,
         subtitle = meta.ifBlank { null },
         shape = shape,
         showDivider = showDivider,
@@ -1938,16 +1951,16 @@ private fun ExtensionRow(
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val (icon, description, tint) = when (action) {
-                        ExtensionAction.INSTALL -> Triple(Symbols.Download, "Install ${ext.name}", Ink.Accent)
-                        ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, "Uninstall ${ext.name}", Ink.Muted)
-                        ExtensionAction.UPDATE -> Triple(Symbols.Refresh, "Update ${ext.name}", Ink.Warm)
+                        ExtensionAction.INSTALL -> Triple(Symbols.Download, t("Install ${ext.name}", "Instalar ${ext.name}"), Ink.Accent)
+                        ExtensionAction.UNINSTALL -> Triple(Symbols.Delete, t("Uninstall ${ext.name}", "Desinstalar ${ext.name}"), Ink.Muted)
+                        ExtensionAction.UPDATE -> Triple(Symbols.Refresh, t("Update ${ext.name}", "Actualizar ${ext.name}"), Ink.Warm)
                     }
                     IconButton(onClick = onAction) {
                         Icon(icon, description, Modifier.size(20.dp), tint = tint)
                     }
                     if (onSecondaryUninstall != null) {
                         IconButton(onClick = onSecondaryUninstall) {
-                            Icon(Symbols.Delete, "Uninstall ${ext.name}", Modifier.size(19.dp), tint = Ink.Muted)
+                            Icon(Symbols.Delete, t("Uninstall ${ext.name}", "Desinstalar ${ext.name}"), Modifier.size(19.dp), tint = Ink.Muted)
                         }
                     }
                 }
@@ -1966,9 +1979,10 @@ private fun SourceRow(
     onOpen: () -> Unit,
     onPin: () -> Unit,
 ) {
+    val lang = LocalAppLanguage.current
     val subtitle = buildList {
         add(source.lang.uppercase())
-        if (source.supportsLatest) add("Popular & Latest") else add("Popular")
+        if (source.supportsLatest) add(tr("Popular & Latest", "Populares y recientes", lang)) else add(tr("Popular", "Populares", lang))
     }.joinToString(" · ")
     BrowseEntryRow(
         icon = Symbols.Browse,
@@ -1989,7 +2003,7 @@ private fun SourceRow(
         onClick = onOpen,
         trailing = {
             IconButton(onPin) {
-                Icon(Symbols.Pin, if (pinned) "Unpin source" else "Pin source", Modifier.size(19.dp), tint = if (pinned) Ink.Warm else Ink.Muted)
+                Icon(Symbols.Pin, if (pinned) t("Unpin source", "Desfijar fuente") else t("Pin source", "Fijar fuente"), Modifier.size(19.dp), tint = if (pinned) Ink.Warm else Ink.Muted)
             }
         },
     )
@@ -2031,7 +2045,7 @@ private fun SourceBrowseScreen(
     Surface(Modifier.fillMaxSize(), color = Ink.Background) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onBack) { Icon(Symbols.Back, "Back", tint = Ink.Text) }
+                IconButton(onBack) { Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text) }
                 Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(state.source.displayName, style = MaterialTheme.typography.titleLarge, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(state.source.lang.uppercase(), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
@@ -2040,7 +2054,7 @@ private fun SourceBrowseScreen(
 
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BrowseFilterPill(
-                    label = "Popular",
+                    label = t("Popular", "Populares"),
                     selected = state.mode == SourceFetchType.POPULAR,
                     onClick = {
                         lastBrowseMode = SourceFetchType.POPULAR
@@ -2049,7 +2063,7 @@ private fun SourceBrowseScreen(
                 )
                 if (state.source.supportsLatest) {
                     BrowseFilterPill(
-                        label = "Latest",
+                        label = t("Latest", "Recientes"),
                         selected = state.mode == SourceFetchType.LATEST,
                         onClick = {
                             lastBrowseMode = SourceFetchType.LATEST
@@ -2058,7 +2072,7 @@ private fun SourceBrowseScreen(
                     )
                 }
                 BrowseFilterPill(
-                    label = "Search",
+                    label = t("Search", "Buscar"),
                     selected = state.mode == SourceFetchType.SEARCH,
                     onClick = {
                         if (searchText.isNotBlank()) vm.switchSourceMode(SourceFetchType.SEARCH, searchText)
@@ -2070,7 +2084,7 @@ private fun SourceBrowseScreen(
             Box(Modifier.padding(horizontal = 20.dp)) {
                 SearchField(
                     state = searchState,
-                    placeholder = "Search ${state.source.displayName}…",
+                    placeholder = t("Search ${state.source.displayName}…", "Buscar en ${state.source.displayName}…"),
                     onSearch = {
                         focusManager.clearFocus()
                         val q = searchState.text.toString()
@@ -2108,17 +2122,17 @@ private fun SourceBrowseScreen(
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(state.error, color = Ink.Error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                TextButton({ vm.switchSourceMode(state.mode, state.query) }) { Text("Retry") }
+                                TextButton({ vm.switchSourceMode(state.mode, state.query) }) { Text(t("Retry", "Reintentar")) }
                             }
                         }
                     }
                     if (!state.loading && state.items.isEmpty() && state.error == null) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("No titles found", style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+                                Text(t("No titles found", "No se han encontrado títulos"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    if (state.mode == SourceFetchType.SEARCH) "Try a different search query." else "Pull down to refresh this source.",
+                                    if (state.mode == SourceFetchType.SEARCH) t("Try a different search query.", "Prueba con otra búsqueda.") else t("Pull down to refresh this source.", "Desliza hacia abajo para actualizar esta fuente."),
                                     color = Ink.Muted,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
@@ -2135,7 +2149,7 @@ private fun SourceBrowseScreen(
                                         shape = RoundedCornerShape(6.dp),
                                         modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
                                     ) {
-                                        Text("In library", color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                        Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                                     }
                                 }
                             }
@@ -2148,7 +2162,7 @@ private fun SourceBrowseScreen(
                             when {
                                 state.loading -> CircularProgressIndicator(Modifier.size(22.dp), color = Ink.Accent, strokeWidth = 2.dp)
                                 state.hasNextPage -> OutlinedButton(onClick = vm::loadMoreSourcePage, shape = RoundedCornerShape(14.dp)) {
-                                    Text("Load more")
+                                    Text(t("Load more", "Cargar más"))
                                 }
                             }
                         }
@@ -2204,7 +2218,7 @@ private fun MangaDownloadsTab(
         item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
             Column(Modifier.fillMaxWidth()) {
                 MangaTabHeader(
-                    title = "Downloaded",
+                    title = t("Downloaded", "Descargados"),
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
@@ -2212,7 +2226,7 @@ private fun MangaDownloadsTab(
                 Spacer(Modifier.height(16.dp))
                 SearchField(
                     state = searchState,
-                    placeholder = "Search your downloads",
+                    placeholder = t("Search your downloads", "Buscar en tus descargas"),
                 )
                 Spacer(Modifier.height(12.dp))
                 Surface(
@@ -2234,12 +2248,15 @@ private fun MangaDownloadsTab(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Suwayomi server queue", color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                            Text(t("Suwayomi server queue", "Cola del servidor Suwayomi"), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
                             val queueSub = when {
                                 serverDownloadStatus.queue.isNotEmpty() ->
-                                    "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}"
-                                serverDownloadStatus.isRunning -> "Downloader active"
-                                else -> "Inspect or pause server downloads"
+                                    t(
+                                        "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
+                                        "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
+                                    )
+                                serverDownloadStatus.isRunning -> t("Downloader active", "Descargador activo")
+                                else -> t("Inspect or pause server downloads", "Revisa o pausa las descargas del servidor")
                             }
                             Text(queueSub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                         }
@@ -2253,12 +2270,12 @@ private fun MangaDownloadsTab(
             item(key = "queue", span = { GridItemSpan(maxLineSpan) }, contentType = "queue") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("In progress", color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        Text(t("In progress", "En curso"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                         if (activeQueue.any { it.chapter.isDownloadActive }) {
                             TextButton(
                                 onClick = vm::cancelAllDownloads,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) { Text("Cancel all", color = Ink.Error, style = MaterialTheme.typography.labelMedium) }
+                            ) { Text(t("Cancel all", "Cancelar todo"), color = Ink.Error, style = MaterialTheme.typography.labelMedium) }
                         }
                     }
                     activeQueue.forEach { entry ->
@@ -2278,10 +2295,10 @@ private fun MangaDownloadsTab(
                                     Text(series?.title ?: "Manga", color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         when {
-                                            ch.localState == MangaChapterEntity.FAILED -> "${ch.name} · Failed"
-                                            prog != null && prog.totalPages > 0 -> "${ch.name} · ${prog.completedPages}/${prog.totalPages} pages"
-                                            ch.localState == MangaChapterEntity.RUNNING -> "${ch.name} · Downloading…"
-                                            else -> "${ch.name} · Queued"
+                                            ch.localState == MangaChapterEntity.FAILED -> t("${ch.name} · Failed", "${ch.name} · Error")
+                                            prog != null && prog.totalPages > 0 -> t("${ch.name} · ${prog.completedPages}/${prog.totalPages} pages", "${ch.name} · ${prog.completedPages}/${prog.totalPages} páginas")
+                                            ch.localState == MangaChapterEntity.RUNNING -> t("${ch.name} · Downloading…", "${ch.name} · Descargando…")
+                                            else -> t("${ch.name} · Queued", "${ch.name} · En cola")
                                         },
                                         color = if (ch.localState == MangaChapterEntity.FAILED) Ink.Error else Ink.Muted,
                                         style = MaterialTheme.typography.bodySmall,
@@ -2290,10 +2307,10 @@ private fun MangaDownloadsTab(
                                     )
                                 }
                                 if (ch.localState == MangaChapterEntity.FAILED) {
-                                    TextButton({ vm.downloadChapter(ch.id) }) { Text("Retry") }
+                                    TextButton({ vm.downloadChapter(ch.id) }) { Text(t("Retry", "Reintentar")) }
                                 }
                                 IconButton({ vm.cancelChapterDownload(ch.id) }) {
-                                    Icon(Symbols.Close, "Cancel download", Modifier.size(18.dp), tint = Ink.Muted)
+                                    Icon(Symbols.Close, t("Cancel download", "Cancelar descarga"), Modifier.size(18.dp), tint = Ink.Muted)
                                 }
                             }
                             if (ch.isDownloadActive) {
@@ -2318,7 +2335,7 @@ private fun MangaDownloadsTab(
         item(key = "count", span = { GridItemSpan(maxLineSpan) }, contentType = "count") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (searchQuery.isNotBlank()) "Search results" else "On this device",
+                    if (searchQuery.isNotBlank()) t("Search results", "Resultados de búsqueda") else t("On this device", "En este dispositivo"),
                     style = MaterialTheme.typography.titleMedium,
                     color = Ink.Text,
                 )
@@ -2336,14 +2353,14 @@ private fun MangaDownloadsTab(
             item(key = "empty-dl", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        if (searchQuery.isNotBlank()) "No downloads found" else "Ready when you are",
+                        if (searchQuery.isNotBlank()) t("No downloads found", "No se han encontrado descargas") else t("Ready when you are", "Listo cuando quieras"),
                         style = MaterialTheme.typography.headlineMedium,
                         color = Ink.Text,
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        if (searchQuery.isNotBlank()) "Try another title or author."
-                        else "Download chapters from any series to read offline.",
+                        if (searchQuery.isNotBlank()) t("Try another title or author.", "Prueba con otro título o autor.")
+                        else t("Download chapters from any series to read offline.", "Descarga capítulos de cualquier serie para leerlos sin conexión."),
                         color = Ink.Muted,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -2357,7 +2374,7 @@ private fun MangaDownloadsTab(
                 Modifier.combinedClickable(
                     onClick = { vm.openSeriesDetail(series.id) },
                     onLongClick = { vm.resumeSeries(series.id) },
-                    onLongClickLabel = "Resume series",
+                    onLongClickLabel = t("Resume series", "Continuar serie"),
                 ),
             ) {
                 Box {
@@ -2383,7 +2400,7 @@ private fun MangaDownloadsTab(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${chList.size} ch · ${formatBytes(bytes)}",
+                    t("${chList.size} ch · ${formatBytes(bytes)}", "${chList.size} cap. · ${formatBytes(bytes)}"),
                     Modifier.padding(top = 3.dp),
                     color = Ink.Muted,
                     fontSize = 11.sp,
@@ -2407,7 +2424,7 @@ fun ChapterDownloadButton(
     var confirmDelete by remember(chapter.id) { mutableStateOf(false) }
     when (chapter.localState) {
         MangaChapterEntity.READY -> IconButton({ confirmDelete = true }, modifier = Modifier.size(44.dp)) {
-            Icon(Symbols.Downloaded, "Remove offline chapter", Modifier.size(18.dp), tint = Ink.Accent)
+            Icon(Symbols.Downloaded, t("Remove offline chapter", "Eliminar capítulo sin conexión"), Modifier.size(18.dp), tint = Ink.Accent)
         }
         MangaChapterEntity.RUNNING, MangaChapterEntity.QUEUED -> IconButton(onCancel, modifier = Modifier.size(44.dp)) {
             if (progress != null && progress.totalPages > 0) {
@@ -2423,24 +2440,31 @@ fun ChapterDownloadButton(
             }
         }
         MangaChapterEntity.FAILED -> IconButton(onDownload, modifier = Modifier.size(44.dp)) {
-            Icon(Symbols.Refresh, "Retry download", Modifier.size(18.dp), tint = Ink.Error)
+            Icon(Symbols.Refresh, t("Retry download", "Reintentar descarga"), Modifier.size(18.dp), tint = Ink.Error)
         }
         else -> IconButton(onDownload, modifier = Modifier.size(44.dp)) {
-            Icon(Symbols.Download, "Download chapter", Modifier.size(18.dp), tint = Ink.Muted)
+            Icon(Symbols.Download, t("Download chapter", "Descargar capítulo"), Modifier.size(18.dp), tint = Ink.Muted)
         }
     }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Remove offline chapter?") },
-            text = { Text("Remove the downloaded pages for \"${chapter.name}\" from this device? Your reading progress will be kept.") },
+            title = { Text(t("Remove offline chapter?", "¿Eliminar el capítulo sin conexión?")) },
+            text = {
+                Text(
+                    t(
+                        "Remove the downloaded pages for \"${chapter.name}\" from this device? Your reading progress will be kept.",
+                        "¿Eliminar las páginas descargadas de \"${chapter.name}\" de este dispositivo? Se conservará tu progreso de lectura.",
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton({
                     confirmDelete = false
                     onDelete()
-                }) { Text("Remove", color = Ink.Error) }
+                }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
             },
-            dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -2491,7 +2515,7 @@ private fun MangaBottomTabs(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(dest.label, color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                        Text(dest.localizedLabel(), color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }

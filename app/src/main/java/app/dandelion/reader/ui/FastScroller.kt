@@ -191,7 +191,7 @@ private fun FastScrollbarOverlay(
             .fillMaxHeight()
             .width(34.dp)
             .semantics {
-                contentDescription = "Fast scroll bar"
+                contentDescription = app.dandelion.reader.i18n.tr("Fast scroll bar", "Barra de desplazamiento rápido")
                 stateDescription = "${(activeFraction * 100f).roundToInt()}%"
             }
             .onSizeChanged { trackHeightPx = it.height }

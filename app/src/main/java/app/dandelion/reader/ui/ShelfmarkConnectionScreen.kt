@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.R
+import app.dandelion.reader.i18n.t
 import app.dandelion.reader.network.RouteDraft
 import app.dandelion.reader.network.ShelfmarkConnection
 
@@ -79,18 +80,21 @@ fun ShelfmarkConnectionScreen(
             horizontalAlignment = Alignment.Start,
         ) {
             IconButton(onBack, Modifier.padding(top = 4.dp).offset(x = (-12).dp)) {
-                Icon(Symbols.Back, "Back", tint = Ink.Text)
+                Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text)
             }
             Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(96.dp).offset(x = (-16).dp))
             Text("Shelfmark", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(10.dp))
             Text(
-                "Search books and send downloads straight to your Calibre-Web-Automated library.",
+                t(
+                    "Search books and send downloads straight to your Calibre-Web-Automated library.",
+                    "Busca libros y envía descargas directamente a tu biblioteca de Calibre-Web-Automated.",
+                ),
                 style = MaterialTheme.typography.bodyLarge,
                 color = Ink.Muted,
             )
             Spacer(Modifier.height(34.dp))
-            Text("BOOK DOWNLOADER", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
+            Text(t("BOOK DOWNLOADER", "DESCARGA DE LIBROS"), style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
             Spacer(Modifier.height(16.dp))
 
             routes.forEachIndexed { index, draft ->
@@ -100,7 +104,7 @@ fun ShelfmarkConnectionScreen(
                     onChange = { updated ->
                         routes = routes.toMutableList().also { list -> list[index] = list[index].copy(address = updated) }
                     },
-                    label = if (index == 0) "Server URL" else "Backup route ${index + 1} URL",
+                    label = if (index == 0) t("Server URL", "URL del servidor") else t("Backup route ${index + 1} URL", "URL de ruta alternativa ${index + 1}"),
                     placeholder = "shelf.example.com",
                     type = KeyboardType.Uri,
                     action = ImeAction.Next,
@@ -110,7 +114,7 @@ fun ShelfmarkConnectionScreen(
                             IconButton(
                                 onClick = { routes = routes.filterIndexed { i, _ -> i != index } },
                                 enabled = !busy,
-                            ) { Icon(Symbols.Close, "Remove route", Modifier.size(18.dp), tint = Ink.Muted) }
+                            ) { Icon(Symbols.Close, t("Remove route", "Quitar ruta"), Modifier.size(18.dp), tint = Ink.Muted) }
                         }
                     } else null,
                 )
@@ -120,7 +124,7 @@ fun ShelfmarkConnectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "No scheme defaults to HTTPS. Using local HTTP?",
+                            t("No scheme defaults to HTTPS. Using local HTTP?", "Sin protocolo se usa HTTPS. ¿Usas HTTP local?"),
                             Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                             color = Ink.Muted,
@@ -133,7 +137,7 @@ fun ShelfmarkConnectionScreen(
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            Text("Use http://", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                            Text(t("Use http://", "Usar http://"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                         }
                     }
                 }
@@ -154,8 +158,8 @@ fun ShelfmarkConnectionScreen(
                     ) {
                         Checkbox(draft.allowHttp, onCheckedChange = null, enabled = !busy, modifier = Modifier.padding(12.dp))
                         Column {
-                            Text("Trust this HTTP server", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-                            Text("Your API key will travel without encryption.", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                            Text(t("Trust this HTTP server", "Confiar en este servidor HTTP"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                            Text(t("Your API key will travel without encryption.", "Tu clave API viajará sin cifrar."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                         }
                     }
                 }
@@ -170,7 +174,7 @@ fun ShelfmarkConnectionScreen(
                 ) {
                     Icon(Symbols.Add, null, Modifier.size(16.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(6.dp))
-                    Text("Add backup route (LAN, Tailscale…)", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
+                    Text(t("Add backup route (LAN, Tailscale…)", "Añadir ruta alternativa (LAN, Tailscale…)"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
                 }
             }
 
@@ -178,8 +182,8 @@ fun ShelfmarkConnectionScreen(
             ShelfmarkField(
                 value = name,
                 onChange = { name = it },
-                label = "Server name (optional)",
-                placeholder = "Home Shelfmark",
+                label = t("Server name (optional)", "Nombre del servidor (opcional)"),
+                placeholder = t("Home Shelfmark", "Shelfmark de casa"),
                 type = KeyboardType.Text,
                 action = ImeAction.Next,
                 enabled = !busy,
@@ -188,8 +192,8 @@ fun ShelfmarkConnectionScreen(
             ShelfmarkField(
                 value = apiKey,
                 onChange = { apiKey = it },
-                label = "API Key (optional for open LAN)",
-                placeholder = "Paste SHELFMARK_API_KEY",
+                label = t("API Key (optional for open LAN)", "Clave API (opcional en red local abierta)"),
+                placeholder = t("Paste SHELFMARK_API_KEY", "Pega SHELFMARK_API_KEY"),
                 type = KeyboardType.Password,
                 action = ImeAction.Done,
                 password = !showApiKey,
@@ -199,7 +203,7 @@ fun ShelfmarkConnectionScreen(
                     IconButton(onClick = { showApiKey = !showApiKey }, enabled = !busy) {
                         Icon(
                             if (showApiKey) Symbols.EyeOff else Symbols.Eye,
-                            contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                            contentDescription = if (showApiKey) t("Hide API key", "Ocultar clave API") else t("Show API key", "Mostrar clave API"),
                             modifier = Modifier.size(19.dp),
                             tint = Ink.Muted,
                         )
@@ -235,7 +239,7 @@ fun ShelfmarkConnectionScreen(
                 if (busy) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
                 } else {
-                    Text(if (existing != null) "Save Shelfmark" else "Connect Shelfmark")
+                    Text(if (existing != null) t("Save Shelfmark", "Guardar Shelfmark") else t("Connect Shelfmark", "Conectar Shelfmark"))
                     Spacer(Modifier.width(10.dp))
                     Icon(Symbols.Forward, null, Modifier.size(18.dp))
                 }
@@ -254,7 +258,7 @@ fun ShelfmarkConnectionScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Text),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
-                    Text("Test connection", style = MaterialTheme.typography.labelLarge)
+                    Text(t("Test connection", "Probar conexión"), style = MaterialTheme.typography.labelLarge)
                 }
             }
 
@@ -263,7 +267,10 @@ fun ShelfmarkConnectionScreen(
                 Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "Stored encrypted in Android Keystore and isolated from Calibre-Web.",
+                    t(
+                        "Stored encrypted in Android Keystore and isolated from Calibre-Web.",
+                        "Guardado cifrado en Android Keystore y aislado de Calibre-Web.",
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = Ink.Muted,
                 )
@@ -276,7 +283,7 @@ fun ShelfmarkConnectionScreen(
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                 ) {
-                    Text("Disconnect Shelfmark", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                    Text(t("Disconnect Shelfmark", "Desconectar Shelfmark"), color = Ink.Error, style = MaterialTheme.typography.labelLarge)
                 }
             }
             Spacer(Modifier.height(36.dp))
@@ -286,10 +293,17 @@ fun ShelfmarkConnectionScreen(
     if (confirmRemove && onRemove != null) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Disconnect Shelfmark?") },
-            text = { Text("Your saved Shelfmark URL and API key will be removed from this device. Your library books stay untouched.") },
-            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text("Disconnect", color = Ink.Error) } },
-            dismissButton = { TextButton({ confirmRemove = false }) { Text("Cancel") } },
+            title = { Text(t("Disconnect Shelfmark?", "¿Desconectar Shelfmark?")) },
+            text = {
+                Text(
+                    t(
+                        "Your saved Shelfmark URL and API key will be removed from this device. Your library books stay untouched.",
+                        "Se eliminarán de este dispositivo la URL y la clave API de Shelfmark. Los libros de tu biblioteca permanecerán intactos.",
+                    ),
+                )
+            },
+            confirmButton = { TextButton({ confirmRemove = false; onRemove() }) { Text(t("Disconnect", "Desconectar"), color = Ink.Error) } },
+            dismissButton = { TextButton({ confirmRemove = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }

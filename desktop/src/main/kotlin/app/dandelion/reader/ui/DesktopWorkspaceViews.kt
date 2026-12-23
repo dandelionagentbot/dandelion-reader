@@ -34,13 +34,9 @@ import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.DesktopPaths
 import app.dandelion.reader.desktop.WindowsPlatform
+import app.dandelion.reader.i18n.*
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -52,15 +48,16 @@ fun DesktopStatsView(
     sessions: List<ReadingSessionEntity>,
     onClearHistory: () -> Unit,
 ) {
-    var filterMode by remember { mutableStateOf("All") }
+    val lang = LocalAppLanguage.current
+    var filterMode by remember { mutableStateOf("all") }
     val filteredSessions = remember(sessions, filterMode) {
         when (filterMode) {
-            "Books" -> sessions.filter { !it.bookId.startsWith("manga:") && !it.bookId.startsWith("suw:") }
-            "Manga" -> sessions.filter { it.bookId.startsWith("manga:") || it.bookId.startsWith("suw:") }
+            "books" -> sessions.filter { !it.bookId.startsWith("manga:") && !it.bookId.startsWith("suw:") }
+            "manga" -> sessions.filter { it.bookId.startsWith("manga:") || it.bookId.startsWith("suw:") }
             else -> sessions
         }
     }
-    val summary = remember(filteredSessions) { summarizeReadingHistory(filteredSessions) }
+    val summary = remember(filteredSessions, lang) { summarizeReadingHistory(filteredSessions, lang = lang) }
     val maxDay = remember(summary.daily) { summary.daily.maxOfOrNull { it.durationMs }?.coerceAtLeast(1L) ?: 1L }
     val todayKey = remember { localDayKey(System.currentTimeMillis()) }
 
@@ -76,15 +73,24 @@ fun DesktopStatsView(
                 .fillMaxWidth()
                 .padding(horizontal = 36.dp, vertical = 28.dp),
         ) {
-            Text("Reading history", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+            Text(t("Reading history", "Historial de lectura"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
 
             Spacer(Modifier.height(16.dp))
 
             // Clean flat segmented filter tray (All / Books / Manga) — no outlined pills
+            val allLabel = t("All", "Todo")
+            val booksLabel = t("Books", "Libros")
+            val mangaLabel = t("Manga", "Manga")
             CleanSegmentedTray(
-                options = listOf("All", "Books", "Manga"),
+                options = listOf("all", "books", "manga"),
                 selected = filterMode,
-                labelOf = { it },
+                labelOf = {
+                    when (it) {
+                        "books" -> booksLabel
+                        "manga" -> mangaLabel
+                        else -> allLabel
+                    }
+                },
                 onSelect = { filterMode = it },
                 modifier = Modifier.width(260.dp),
             )
@@ -99,12 +105,12 @@ fun DesktopStatsView(
                     .padding(vertical = 18.dp, horizontal = 16.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                FlatStatCell(formatReadingDuration(summary.totalDurationMs), "Total time", Modifier.weight(1f))
-                FlatStatCell(if (summary.streakDays > 0) "${summary.streakDays}d" else "0d", "Streak", Modifier.weight(1f))
-                FlatStatCell(summary.totalPagesRead.toString(), "Pages", Modifier.weight(1f))
+                FlatStatCell(formatReadingDuration(summary.totalDurationMs), t("Total time", "Tiempo total"), Modifier.weight(1f))
+                FlatStatCell(if (summary.streakDays > 0) "${summary.streakDays}d" else "0d", t("Streak", "Racha"), Modifier.weight(1f))
+                FlatStatCell(summary.totalPagesRead.toString(), t("Pages", "Páginas"), Modifier.weight(1f))
             }
 
-            DesktopSectionLabel("Last 7 days")
+            DesktopSectionLabel(t("Last 7 days", "Últimos 7 días"))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -112,7 +118,7 @@ fun DesktopStatsView(
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("This week", color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text(t("This week", "Esta semana"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Text(formatReadingDuration(summary.weekDurationMs), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.height(18.dp))
@@ -154,10 +160,13 @@ fun DesktopStatsView(
                 }
             }
 
-            DesktopSectionLabel("Recent sessions")
+            DesktopSectionLabel(t("Recent sessions", "Sesiones recientes"))
             if (summary.recentSessions.isEmpty()) {
                 Text(
-                    "No reading sessions recorded yet. Open a PDF or manga chapter and read for a bit to start tracking your history.",
+                    t(
+                        "No reading sessions recorded yet. Open a PDF or manga chapter and read for a bit to start tracking your history.",
+                        "Todavía no hay sesiones de lectura registradas. Abre un PDF o un capítulo de manga y lee un poco para empezar a registrar tu historial.",
+                    ),
                     color = Ink.Muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -170,10 +179,10 @@ fun DesktopStatsView(
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(s.bookTitle, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(2.dp))
-                            val pagesText = "${s.pagesRead} ${if (s.pagesRead == 1) "page" else "pages"}"
+                            val pagesText = if (s.pagesRead == 1) t("1 page", "1 página") else t("${s.pagesRead} pages", "${s.pagesRead} páginas")
                             Text("$pagesText · ${formatReadingDuration(s.durationMs)}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        Text(formatHistoryDate(s.endedAt), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                        Text(formatLocalizedRelativeDate(s.endedAt, lang = lang), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                     }
                     if (idx < summary.recentSessions.lastIndex) {
                         HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
@@ -184,21 +193,10 @@ fun DesktopStatsView(
                     onClick = onClearHistory,
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                 ) {
-                    Text("Clear reading history", color = Ink.Error, style = MaterialTheme.typography.labelLarge)
+                    Text(t("Clear reading history", "Borrar historial de lectura"), color = Ink.Error, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
-    }
-}
-
-private fun formatHistoryDate(epochMs: Long): String {
-    val zone = ZoneId.systemDefault()
-    val date = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
-    val today = LocalDate.now(zone)
-    return when (date) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
-        else -> date.format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()))
     }
 }
 
@@ -243,22 +241,22 @@ fun DesktopSettingsView(
                 .fillMaxWidth()
                 .padding(horizontal = 36.dp, vertical = 28.dp),
         ) {
-            Text("Settings", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+            Text(t("Settings", "Ajustes"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
 
             // 1. Reading (same section order & labels as Android SettingsSheet)
-            DesktopSectionLabel("Reading", topPadding = 22.dp)
-            Text("Default reading mode", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
+            Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
 
             Spacer(Modifier.height(18.dp))
-            Text("Page appearance", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Page appearance", "Apariencia de la página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
 
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                 Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
@@ -268,86 +266,118 @@ fun DesktopSettingsView(
             )
 
             Spacer(Modifier.height(4.dp))
-            DesktopSettingsSwitchRow("Crop white margins", "Trim empty page borders while reading", preferences.cropMargins) { v ->
+            DesktopSettingsSwitchRow(
+                t("Crop white margins", "Recortar márgenes blancos"),
+                t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"),
+                preferences.cropMargins,
+            ) { v ->
                 onUpdatePreferences { it.copy(cropMargins = v) }
             }
-            DesktopSettingsSwitchRow("Double-page on wide windows", "Auto-pair pages side-by-side on wide screens", preferences.pdfDoublePageAutoWide) { v ->
+            DesktopSettingsSwitchRow(
+                t("Double-page on wide windows", "Doble página en ventanas anchas"),
+                t("Auto-pair pages side-by-side on wide screens", "Empareja páginas lado a lado automáticamente en pantallas anchas"),
+                preferences.pdfDoublePageAutoWide,
+            ) { v ->
                 onUpdatePreferences { it.copy(pdfDoublePageAutoWide = v) }
             }
             if (preferences.mode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageAutoWide) {
-                DesktopSettingsSwitchRow("Right-to-left spreads", "Order paired pages right to left", preferences.pdfDoublePageRtl) { v ->
+                DesktopSettingsSwitchRow(
+                    t("Right-to-left spreads", "Páginas dobles de derecha a izquierda"),
+                    t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"),
+                    preferences.pdfDoublePageRtl,
+                ) { v ->
                     onUpdatePreferences { it.copy(pdfDoublePageRtl = v) }
                 }
             }
-            DesktopSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", preferences.keepAwake) { v ->
+            DesktopSettingsSwitchRow(
+                t("Keep screen awake", "Mantener la pantalla encendida"),
+                t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
+                preferences.keepAwake,
+            ) { v ->
                 onUpdatePreferences { it.copy(keepAwake = v) }
             }
 
             HorizontalDivider(Modifier.padding(top = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
             // 2. Downloads (Documents\DandelionReader)
-            DesktopSectionLabel("Downloads")
+            DesktopSectionLabel(t("Downloads", "Descargas"))
             Text(paths.downloadsRootDir.absolutePath, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-            Text("Downloaded books and manga chapters are stored here.", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Downloaded books and manga chapters are stored here.", "Los libros y capítulos de manga descargados se guardan aquí."), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(6.dp))
-            DesktopActionRow("Open downloads folder", Symbols.Export) {
+            DesktopActionRow(t("Open downloads folder", "Abrir carpeta de descargas"), Symbols.Export) {
                 WindowsPlatform.openInFileManager(paths.downloadsRootDir)
             }
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
             // 3. Left column configuration
-            DesktopSectionLabel("Left column")
+            DesktopSectionLabel(t("Left column", "Columna izquierda"))
+            val lang = LocalAppLanguage.current
             val sidebarSummary = if (preferences.sidebarCollapsed) {
-                "Icon Rail (68dp)"
+                t("Icon Rail (68dp)", "Barra de iconos (68dp)")
             } else {
-                "${preferences.sidebarWidthPreset.label} (${preferences.sidebarWidthPreset.widthDp}dp)"
+                "${SharedLabels.desktopSidebarWidth(preferences.sidebarWidthPreset.name, lang)} (${preferences.sidebarWidthPreset.widthDp}dp)"
             }
-            DesktopActionRow("Customize left column", Symbols.Edit, sidebarSummary, onClick = onOpenLeftColumnCustomizer)
+            DesktopActionRow(t("Customize left column", "Personalizar columna izquierda"), Symbols.Edit, sidebarSummary, onClick = onOpenLeftColumnCustomizer)
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
             // 4. Library & Servers
-            DesktopSectionLabel("Library")
+            DesktopSectionLabel(t("Library", "Biblioteca"))
             if (activeCalibre != null) {
                 Text(activeCalibre.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
                 Text(activeCalibre.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             } else {
-                Text("No Calibre-Web server connected", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             if (shelfmarkConnection != null) {
                 Spacer(Modifier.height(6.dp))
-                Text("Browse (Shelfmark): ${shelfmarkConnection.displayName}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(t("Browse (Shelfmark): ${shelfmarkConnection.displayName}", "Explorar (Shelfmark): ${shelfmarkConnection.displayName}"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             if (activeSuwayomi != null) {
                 Spacer(Modifier.height(6.dp))
                 Text("Manga (Suwayomi): ${activeSuwayomi.displayName}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(6.dp))
-            DesktopActionRow("Manage servers", Symbols.Server, onClick = onOpenServers)
-            DesktopActionRow("Open local PDF", Symbols.File, "Import one or more PDFs from this computer", onClick = onImportPdf)
+            DesktopActionRow(t("Manage servers", "Gestionar servidores"), Symbols.Server, onClick = onOpenServers)
+            DesktopActionRow(
+                t("Open local PDF", "Abrir PDF local"),
+                Symbols.File,
+                t("Import one or more PDFs from this computer", "Importa uno o más PDF desde este ordenador"),
+                onClick = onImportPdf,
+            )
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
-            // 5. Global settings (exact Android AppThemePicker & wording)
-            DesktopSectionLabel("Global settings")
-            Text("App theme", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            // 5. Global settings (exact Android AppThemePicker, Language picker & wording)
+            DesktopSectionLabel(t("Global settings", "Ajustes globales"))
+            Text(t("App theme", "Tema de la aplicación"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
-            DesktopAppThemePicker(preferences.appTheme) { t -> onUpdatePreferences { it.copy(appTheme = t) } }
+            DesktopAppThemePicker(preferences.appTheme) { theme -> onUpdatePreferences { it.copy(appTheme = theme) } }
+            Spacer(Modifier.height(14.dp))
+            Text(t("Language", "Idioma"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            CleanSegmentedTray(
+                options = AppLanguage.entries,
+                selected = preferences.appLanguage,
+                labelOf = { it.nativeLabel },
+                onSelect = { selectedLang -> onUpdatePreferences { it.copy(appLanguage = selectedLang) } },
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(12.dp))
             DesktopSettingsSwitchRow(
-                "Always-on mini-HUD",
-                "Show subtle page, clock, and battery strip while reading",
+                t("Always-on mini-HUD", "Mini-HUD siempre visible"),
+                t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con la página, el reloj y la batería al leer"),
                 preferences.readerMiniHud,
             ) { v -> onUpdatePreferences { it.copy(readerMiniHud = v) } }
             DesktopSettingsSwitchRow(
-                "New chapter notifications",
-                "Check Suwayomi periodically for unread updates",
+                t("New chapter notifications", "Notificaciones de nuevos capítulos"),
+                t("Check Suwayomi periodically for unread updates", "Comprueba Suwayomi periódicamente en busca de novedades sin leer"),
                 preferences.mangaNotifyNewChapters,
             ) { v -> onUpdatePreferences { it.copy(mangaNotifyNewChapters = v) } }
             DesktopSettingsSwitchRow(
-                "Show \"All\" shelf",
-                "Show a combined shelf across all Manga categories",
+                t("Show \"All\" shelf", "Mostrar estantería «Todos»"),
+                t("Show a combined shelf across all Manga categories", "Muestra una estantería combinada con todas las categorías de manga"),
                 preferences.mangaShowAllShelf,
             ) { v -> onUpdatePreferences { it.copy(mangaShowAllShelf = v) } }
             DesktopCheckForUpdatesRow(
@@ -360,14 +390,14 @@ fun DesktopSettingsView(
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
             // 6. About
-            DesktopSectionLabel("About")
+            DesktopSectionLabel(t("About", "Acerca de"))
             val platformLabel = when {
-                DesktopPaths.isWindows -> "Windows Desktop"
-                DesktopPaths.isMac -> "macOS Desktop"
-                else -> "Linux Desktop"
+                DesktopPaths.isWindows -> t("Windows Desktop", "Escritorio de Windows")
+                DesktopPaths.isMac -> t("macOS Desktop", "Escritorio de macOS")
+                else -> t("Linux Desktop", "Escritorio de Linux")
             }
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-            Text("Version ${BuildConfig.VERSION_NAME} · $platformLabel", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Version ${BuildConfig.VERSION_NAME} · $platformLabel", "Versión ${BuildConfig.VERSION_NAME} · $platformLabel"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -380,11 +410,11 @@ fun DesktopCheckForUpdatesRow(
     onInstall: () -> Unit,
 ) {
     val subtitle = when (state) {
-        AppUpdateState.Idle -> "Version $currentVersion · Click to check"
-        AppUpdateState.Checking -> "Checking GitHub releases…"
-        is AppUpdateState.UpToDate -> "Up to date (v${state.currentVersion})"
-        is AppUpdateState.UpdateAvailable -> "v${state.release.version} available · Click cloud to update"
-        is AppUpdateState.Downloading -> "Downloading v${state.release.version}… ${(state.progress * 100f).roundToInt()}%"
+        AppUpdateState.Idle -> t("Version $currentVersion · Click to check", "Versión $currentVersion · Haz clic para comprobar")
+        AppUpdateState.Checking -> t("Checking GitHub releases…", "Buscando versiones en GitHub…")
+        is AppUpdateState.UpToDate -> t("Up to date (v${state.currentVersion})", "Al día (v${state.currentVersion})")
+        is AppUpdateState.UpdateAvailable -> t("v${state.release.version} available · Click cloud to update", "v${state.release.version} disponible · Haz clic en la nube para actualizar")
+        is AppUpdateState.Downloading -> t("Downloading v${state.release.version}… ${(state.progress * 100f).roundToInt()}%", "Descargando v${state.release.version}… ${(state.progress * 100f).roundToInt()}%")
         is AppUpdateState.Installing -> state.status
         is AppUpdateState.NeedsPermission -> state.message
         is AppUpdateState.Error -> state.message
@@ -421,7 +451,7 @@ fun DesktopCheckForUpdatesRow(
                 .padding(vertical = 4.dp)
                 .padding(end = 12.dp),
         ) {
-            Text("Check for updates", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+            Text(t("Check for updates", "Buscar actualizaciones"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -475,10 +505,10 @@ fun DesktopUpdateCloudButton(
         else -> muted.copy(alpha = 0.42f)
     }
     val description = when {
-        canClick -> "Download and install update"
-        ringProgress != null -> "Updating application"
-        state is AppUpdateState.Checking -> "Checking for updates"
-        else -> "No update available"
+        canClick -> t("Download and install update", "Descargar e instalar actualización")
+        ringProgress != null -> t("Updating application", "Actualizando aplicación")
+        state is AppUpdateState.Checking -> t("Checking for updates", "Buscando actualizaciones")
+        else -> t("No update available", "No hay actualizaciones disponibles")
     }
 
     Box(
@@ -583,10 +613,11 @@ fun DesktopUpdateCloudButton(
 
 @Composable
 private fun DesktopModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
+    val lang = LocalAppLanguage.current
     CleanSegmentedTray(
         options = ReadingMode.entries,
         selected = selected,
-        labelOf = { it.label },
+        labelOf = { SharedLabels.readingMode(it.name, lang) },
         onSelect = onSelect,
         modifier = Modifier.fillMaxWidth(),
     )
@@ -619,7 +650,7 @@ private fun DesktopPageThemePicker(selected: PageTheme, onSelect: (PageTheme) ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(15.dp).clip(CircleShape).background(fill).border(1.2.dp, ring, CircleShape))
                     Spacer(Modifier.height(4.dp))
-                    Text(theme.label, style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Muted)
+                    Text(theme.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Muted)
                 }
             }
         }
@@ -654,7 +685,7 @@ private fun DesktopAppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Un
                     }
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        theme.label,
+                        theme.localizedLabel(),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (active) Ink.Accent else Ink.Muted,
                         maxLines = 1,
@@ -718,9 +749,12 @@ fun DesktopServersView(
                 .padding(horizontal = 36.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Servers", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
+            Text(t("Servers", "Servidores"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Text(
-                "Credentials are encrypted with Windows DPAPI and isolated per origin.",
+                t(
+                    "Credentials are encrypted with Windows DPAPI and isolated per origin.",
+                    "Las credenciales se cifran con Windows DPAPI y se aíslan por origen.",
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = Ink.Muted,
             )
@@ -745,41 +779,41 @@ fun DesktopServersView(
                     var allowHttp by remember { mutableStateOf(activeCalibre?.allowHttp ?: false) }
 
                     DesktopSectionLabel("Calibre-Web OPDS", topPadding = 8.dp)
-                    OutlinedTextField(name, { name = it }, label = { Text("Display name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(url, { url = it }, label = { Text("Server or OPDS URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(name, { name = it }, label = { Text(t("Display name (optional)", "Nombre visible (opcional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(url, { url = it }, label = { Text(t("Server or OPDS URL", "URL del servidor o de OPDS")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(user, { user = it }, label = { Text(t("Username", "Usuario")) }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(pass, { pass = it }, label = { Text(t("Password", "Contraseña")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(allowHttp, { allowHttp = it })
-                        Text("Approve plain HTTP for this trusted route", style = MaterialTheme.typography.bodySmall)
+                        Text(t("Approve plain HTTP for this trusted route", "Permitir HTTP sin cifrar en esta ruta de confianza"), style = MaterialTheme.typography.bodySmall)
                     }
                     Button(
                         onClick = {
                             scope.launch {
                                 busy = true; statusMsg = null; errorMsg = null
                                 onSaveCalibre(name, url, user, pass, allowHttp)
-                                    .onSuccess { statusMsg = "Connected & synced Calibre-Web." }
-                                    .onFailure { errorMsg = it.message ?: "Connection failed." }
+                                    .onSuccess { statusMsg = tr("Connected & synced Calibre-Web.", "Conectado y sincronizado con Calibre-Web.") }
+                                    .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
                                 busy = false
                             }
                         },
                         enabled = !busy && url.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                    ) { Text(if (busy) "Testing…" else "Connect") }
+                    ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
 
                     if (calibreServers.isNotEmpty()) {
                         HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
-                        DesktopSectionLabel("Saved servers", topPadding = 8.dp)
+                        DesktopSectionLabel(t("Saved servers", "Servidores guardados"), topPadding = 8.dp)
                         calibreServers.forEach { s ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(s.displayName, style = MaterialTheme.typography.bodyMedium, color = if (s.id == activeCalibre?.id) Ink.Accent else Ink.Text)
                                     Text(s.endpoint, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                                 }
-                                if (s.id != activeCalibre?.id) TextButton(onClick = { onSelectCalibre(s.id) }) { Text("Use") }
-                                TextButton(onClick = { onRemoveCalibre(s.id) }) { Text("Remove", color = Ink.Error) }
+                                if (s.id != activeCalibre?.id) TextButton(onClick = { onSelectCalibre(s.id) }) { Text(t("Use", "Usar")) }
+                                TextButton(onClick = { onRemoveCalibre(s.id) }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
                             }
                             HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                         }
@@ -792,13 +826,13 @@ fun DesktopServersView(
                     var apiKey by remember { mutableStateOf(shelfmarkConnection?.apiKey.orEmpty()) }
                     var allowHttp by remember { mutableStateOf(shelfmarkConnection?.allowHttp ?: false) }
 
-                    DesktopSectionLabel("Shelfmark (Browse)", topPadding = 8.dp)
-                    OutlinedTextField(name, { name = it }, label = { Text("Display name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(url, { url = it }, label = { Text("Shelfmark URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    DesktopSectionLabel(t("Shelfmark (Browse)", "Shelfmark (Explorar)"), topPadding = 8.dp)
+                    OutlinedTextField(name, { name = it }, label = { Text(t("Display name (optional)", "Nombre visible (opcional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(url, { url = it }, label = { Text(t("Shelfmark URL", "URL de Shelfmark")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text(t("API key", "Clave API")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(allowHttp, { allowHttp = it })
-                        Text("Approve plain HTTP for this trusted route", style = MaterialTheme.typography.bodySmall)
+                        Text(t("Approve plain HTTP for this trusted route", "Permitir HTTP sin cifrar en esta ruta de confianza"), style = MaterialTheme.typography.bodySmall)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
@@ -806,16 +840,16 @@ fun DesktopServersView(
                                 scope.launch {
                                     busy = true; statusMsg = null; errorMsg = null
                                     onSaveShelfmark(name, url, apiKey, allowHttp)
-                                        .onSuccess { statusMsg = "Connected to Shelfmark." }
-                                        .onFailure { errorMsg = it.message ?: "Connection failed." }
+                                        .onSuccess { statusMsg = tr("Connected to Shelfmark.", "Conectado a Shelfmark.") }
+                                        .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
                                     busy = false
                                 }
                             },
                             enabled = !busy && url.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                        ) { Text(if (busy) "Testing…" else "Connect") }
+                        ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
                         if (shelfmarkConnection != null) {
-                            TextButton(onClick = onClearShelfmark) { Text("Disconnect", color = Ink.Error) }
+                            TextButton(onClick = onClearShelfmark) { Text(t("Disconnect", "Desconectar"), color = Ink.Error) }
                         }
                     }
                 }
@@ -828,54 +862,55 @@ fun DesktopServersView(
                     var pass by remember { mutableStateOf(activeSuwayomi?.password.orEmpty()) }
                     var token by remember { mutableStateOf(activeSuwayomi?.bearerToken.orEmpty()) }
                     var allowHttp by remember { mutableStateOf(activeSuwayomi?.allowHttp ?: false) }
+                    val lang = LocalAppLanguage.current
 
                     DesktopSectionLabel("Suwayomi-Server", topPadding = 8.dp)
-                    OutlinedTextField(name, { name = it }, label = { Text("Display name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(url, { url = it }, label = { Text("Suwayomi URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(name, { name = it }, label = { Text(t("Display name (optional)", "Nombre visible (opcional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(url, { url = it }, label = { Text(t("Suwayomi URL", "URL de Suwayomi")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     CleanSegmentedTray(
                         options = SuwayomiAuthMode.entries,
                         selected = authMode,
-                        labelOf = { it.label.substringBefore(" (") },
+                        labelOf = { SharedLabels.suwayomiAuthLabel(it, lang).substringBefore(" (") },
                         onSelect = { authMode = it },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN || authMode == SuwayomiAuthMode.COOKIE_LOGIN) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(pass, { pass = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(user, { user = it }, label = { Text(t("Username", "Usuario")) }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(pass, { pass = it }, label = { Text(t("Password", "Contraseña")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
                         }
                     } else if (authMode == SuwayomiAuthMode.BEARER) {
-                        OutlinedTextField(token, { token = it }, label = { Text("Bearer token") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(token, { token = it }, label = { Text(t("Bearer token", "Token Bearer")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(allowHttp, { allowHttp = it })
-                        Text("Approve plain HTTP for this trusted route", style = MaterialTheme.typography.bodySmall)
+                        Text(t("Approve plain HTTP for this trusted route", "Permitir HTTP sin cifrar en esta ruta de confianza"), style = MaterialTheme.typography.bodySmall)
                     }
                     Button(
                         onClick = {
                             scope.launch {
                                 busy = true; statusMsg = null; errorMsg = null
                                 onSaveSuwayomi(name, url, authMode, user, pass, token, allowHttp)
-                                    .onSuccess { statusMsg = "Connected & synced Suwayomi." }
-                                    .onFailure { errorMsg = it.message ?: "Connection failed." }
+                                    .onSuccess { statusMsg = tr("Connected & synced Suwayomi.", "Conectado y sincronizado con Suwayomi.") }
+                                    .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
                                 busy = false
                             }
                         },
                         enabled = !busy && url.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                    ) { Text(if (busy) "Testing…" else "Connect") }
+                    ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
 
                     if (suwayomiServers.isNotEmpty()) {
                         HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
-                        DesktopSectionLabel("Saved servers", topPadding = 8.dp)
+                        DesktopSectionLabel(t("Saved servers", "Servidores guardados"), topPadding = 8.dp)
                         suwayomiServers.forEach { s ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(s.displayName, style = MaterialTheme.typography.bodyMedium, color = if (s.id == activeSuwayomi?.id) Ink.Accent else Ink.Text)
-                                    Text("${s.endpoint} · ${s.authMode.label}", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                    Text("${s.endpoint} · ${s.authMode.localizedLabel()}", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                                 }
-                                if (s.id != activeSuwayomi?.id) TextButton(onClick = { onSelectSuwayomi(s.id) }) { Text("Use") }
-                                TextButton(onClick = { onRemoveSuwayomi(s.id) }) { Text("Remove", color = Ink.Error) }
+                                if (s.id != activeSuwayomi?.id) TextButton(onClick = { onSelectSuwayomi(s.id) }) { Text(t("Use", "Usar")) }
+                                TextButton(onClick = { onRemoveSuwayomi(s.id) }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
                             }
                             HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                         }

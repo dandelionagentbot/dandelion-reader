@@ -37,6 +37,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.dandelion.reader.R
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -174,7 +178,9 @@ fun LibraryScreen(
                         ui.query.text.isBlank() &&
                         ui.query.effectiveSeries.isBlank() &&
                         pageBooks.any { it.book.series.isNotBlank() }
-                    val groupedBooks = remember(pageBooks, showSeriesGroups) {
+                    val lang = LocalAppLanguage.current
+                    val standaloneLabel = tr("Standalone", "Independientes", lang)
+                    val groupedBooks = remember(pageBooks, showSeriesGroups, standaloneLabel) {
                         if (!showSeriesGroups) emptyList()
                         else {
                             val withSeries = pageBooks.filter { it.book.series.isNotBlank() }
@@ -183,32 +189,32 @@ fun LibraryScreen(
                                 .sortedBy { normalizeSearch(it.key) }
                                 .map { it.key to it.value }
                             val standalone = pageBooks.filter { it.book.series.isBlank() }
-                            if (standalone.isNotEmpty()) withSeries + ("Standalone" to standalone) else withSeries
+                            if (standalone.isNotEmpty()) withSeries + (standaloneLabel to standalone) else withSeries
                         }
                     }
 
                     val headerContent: @Composable () -> Unit = {
                         Column(Modifier.fillMaxWidth()) {
                             AppScreenHeader(
-                                title = pageDestination.label,
+                                title = pageDestination.localizedLabel(),
                                 activeMode = AppMode.BOOKS,
                                 onSwitchMode = onSwitchMode,
                                 leadingActions = if (connection == null || importingLocal) {
                                     {
                                         IconButton(onOpenLocalPdf, enabled = !importingLocal) {
                                             if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                            else Icon(Symbols.Add, "Open local PDF", tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                                            else Icon(Symbols.Add, t("Open local PDF", "Abrir PDF local"), tint = Ink.Accent, modifier = Modifier.size(22.dp))
                                         }
                                     }
                                 } else null,
                                 trailingActions = {
-                                    IconButton(onSettings) { Icon(Symbols.Settings, "Settings", tint = Ink.Text, modifier = Modifier.size(22.dp)) }
+                                    IconButton(onSettings) { Icon(Symbols.Settings, t("Settings", "Ajustes"), tint = Ink.Text, modifier = Modifier.size(22.dp)) }
                                 },
                             )
                             Spacer(Modifier.height(16.dp))
                             SearchField(
                                 state = vm.searchState,
-                                placeholder = "Search your library",
+                                placeholder = t("Search your library", "Buscar en tu biblioteca"),
                                 onFilters = onFilters,
                                 filterActive = ui.query.hasActiveFilters || ui.query.groupBySeries,
                             )
@@ -222,24 +228,24 @@ fun LibraryScreen(
                                                 InputChip(
                                                     selected = true,
                                                     onClick = { vm.setStatusFilter(BookStatusFilter.ALL) },
-                                                    label = { Text(ui.query.effectiveStatus.label) },
-                                                    trailingIcon = { Icon(Symbols.Close, "Clear status filter", Modifier.size(14.dp)) },
+                                                    label = { Text(ui.query.effectiveStatus.localizedLabel()) },
+                                                    trailingIcon = { Icon(Symbols.Close, t("Clear status filter", "Quitar filtro de estado"), Modifier.size(14.dp)) },
                                                 )
                                             }
                                             if (ui.query.downloadedOnly) {
                                                 InputChip(
                                                     selected = true,
                                                     onClick = { vm.setDownloadedOnly(false) },
-                                                    label = { Text("Downloaded") },
-                                                    trailingIcon = { Icon(Symbols.Close, "Clear downloaded filter", Modifier.size(14.dp)) },
+                                                    label = { Text(t("Downloaded", "Descargados")) },
+                                                    trailingIcon = { Icon(Symbols.Close, t("Clear downloaded filter", "Quitar filtro de descargados"), Modifier.size(14.dp)) },
                                                 )
                                             }
                                             if (ui.query.hideNonPdf) {
                                                 InputChip(
                                                     selected = true,
                                                     onClick = { vm.setBookHideNonPdf(false) },
-                                                    label = { Text("PDF only") },
-                                                    trailingIcon = { Icon(Symbols.Close, "Clear PDF-only filter", Modifier.size(14.dp)) },
+                                                    label = { Text(t("PDF only", "Solo PDF")) },
+                                                    trailingIcon = { Icon(Symbols.Close, t("Clear PDF-only filter", "Quitar filtro de solo PDF"), Modifier.size(14.dp)) },
                                                 )
                                             }
                                             if (ui.query.effectiveAuthor.isNotBlank()) {
@@ -247,15 +253,15 @@ fun LibraryScreen(
                                                     selected = true,
                                                     onClick = { vm.setAuthorFilter("") },
                                                     label = { Text(ui.query.effectiveAuthor) },
-                                                    trailingIcon = { Icon(Symbols.Close, "Clear author filter", Modifier.size(14.dp)) },
+                                                    trailingIcon = { Icon(Symbols.Close, t("Clear author filter", "Quitar filtro de autor"), Modifier.size(14.dp)) },
                                                 )
                                             }
                                             if (ui.query.effectiveSeries.isNotBlank()) {
                                                 InputChip(
                                                     selected = true,
                                                     onClick = { vm.setSeriesFilter("") },
-                                                    label = { Text("Series: ${ui.query.effectiveSeries}") },
-                                                    trailingIcon = { Icon(Symbols.Close, "Clear series filter", Modifier.size(14.dp)) },
+                                                    label = { Text(t("Series: ${ui.query.effectiveSeries}", "Serie: ${ui.query.effectiveSeries}")) },
+                                                    trailingIcon = { Icon(Symbols.Close, t("Clear series filter", "Quitar filtro de serie"), Modifier.size(14.dp)) },
                                                 )
                                             }
                                             if (ui.query.effectiveTag.isNotBlank()) {
@@ -263,16 +269,16 @@ fun LibraryScreen(
                                                     selected = true,
                                                     onClick = { vm.setTagFilter("") },
                                                     label = { Text(ui.query.effectiveTag) },
-                                                    trailingIcon = { Icon(Symbols.Close, "Clear tag filter", Modifier.size(14.dp)) },
+                                                    trailingIcon = { Icon(Symbols.Close, t("Clear tag filter", "Quitar filtro de etiqueta"), Modifier.size(14.dp)) },
                                                 )
                                             }
                                         }
                                     }
-                                    if (!ui.online) StatusLine(Symbols.CloudOff, "Offline · saved library")
+                                    if (!ui.online) StatusLine(Symbols.CloudOff, t("Offline · saved library", "Sin conexión · biblioteca guardada"))
                                     else if (status.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(status.error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                                        TextButton(if (status.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refresh) { Text(if (status.needsAuthentication) "Sign in" else "Retry") }
-                                    } else if (status.active && ui.allBooks.isEmpty()) StatusLine(Symbols.Refresh, "Finding your books…")
+                                        TextButton(if (status.needsAuthentication) { { vm.editConnection(true) } } else vm.repository::refresh) { Text(if (status.needsAuthentication) t("Sign in", "Iniciar sesión") else t("Retry", "Reintentar")) }
+                                    } else if (status.active && ui.allBooks.isEmpty()) StatusLine(Symbols.Refresh, t("Finding your books…", "Buscando tus libros…"))
                                 }
                             }
 
@@ -286,16 +292,16 @@ fun LibraryScreen(
 
                             Spacer(Modifier.height(16.dp))
                             val sortLabel = if (pageDestination == Destination.READING && ui.query.sort == BookSort.ALPHABETICAL && ui.query.ascending) {
-                                "Recent"
+                                t("Recent", "Recientes")
                             } else {
-                                ui.query.sort.label
+                                ui.query.sort.localizedLabel()
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(when {
-                                    ui.query.text.isNotEmpty() -> "Search results"
-                                    pageDestination == Destination.LIBRARY -> if (showSeriesGroups) "By series" else "All books"
-                                    pageDestination == Destination.READING -> "In progress"
-                                    else -> "On this device"
+                                    ui.query.text.isNotEmpty() -> t("Search results", "Resultados de búsqueda")
+                                    pageDestination == Destination.LIBRARY -> if (showSeriesGroups) t("By series", "Por serie") else t("All books", "Todos los libros")
+                                    pageDestination == Destination.READING -> t("In progress", "En curso")
+                                    else -> t("On this device", "En este dispositivo")
                                 }, style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                                 Text("${pageBooks.size} · $sortLabel", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                             }
@@ -305,34 +311,34 @@ fun LibraryScreen(
                     val emptyContent: @Composable () -> Unit = {
                         Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(when {
-                                ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> "No books found"
-                                status.active -> "Your library is on its way"
-                                pageDestination == Destination.READING -> "A fresh page awaits"
-                                pageDestination == Destination.DOWNLOADED -> "Ready when you are"
-                                else -> "Your shelves are quiet"
+                                ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> t("No books found", "No se han encontrado libros")
+                                status.active -> t("Your library is on its way", "Tu biblioteca está en camino")
+                                pageDestination == Destination.READING -> t("A fresh page awaits", "Te espera una página en blanco")
+                                pageDestination == Destination.DOWNLOADED -> t("Ready when you are", "Listo cuando quieras")
+                                else -> t("Your shelves are quiet", "Tus estanterías están vacías")
                             }, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                             Spacer(Modifier.height(10.dp))
                             Text(when {
-                                ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> "Try clearing a filter or searching another title."
-                                pageDestination == Destination.READING -> "Books you start will appear here."
-                                pageDestination == Destination.DOWNLOADED -> "Open a PDF to keep it for offline reading."
-                                status.active -> "You can browse as books arrive."
-                                connection == null -> "Import a local PDF or connect a Calibre-Web server."
-                                else -> "Pull down to refresh your library."
+                                ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
+                                pageDestination == Destination.READING -> t("Books you start will appear here.", "Los libros que empieces aparecerán aquí.")
+                                pageDestination == Destination.DOWNLOADED -> t("Open a PDF to keep it for offline reading.", "Abre un PDF para guardarlo y leerlo sin conexión.")
+                                status.active -> t("You can browse as books arrive.", "Puedes ir explorando mientras llegan los libros.")
+                                connection == null -> t("Import a local PDF or connect a Calibre-Web server.", "Importa un PDF local o conecta un servidor Calibre-Web.")
+                                else -> t("Pull down to refresh your library.", "Desliza hacia abajo para actualizar tu biblioteca.")
                             }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                             if (ui.query.hasActiveFilters) {
                                 Spacer(Modifier.height(14.dp))
-                                TextButton(vm::clearFilters) { Text("Clear filters") }
+                                TextButton(vm::clearFilters) { Text(t("Clear filters", "Quitar filtros")) }
                             } else if (connection == null && pageDestination == Destination.LIBRARY) {
                                 Spacer(Modifier.height(16.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     FilledTonalButton(onClick = onOpenLocalPdf, shape = RoundedCornerShape(12.dp)) {
                                         Icon(Symbols.File, null, Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Import PDF")
+                                        Text(t("Import PDF", "Importar PDF"))
                                     }
                                     OutlinedButton(onClick = { vm.addServer(true) }, shape = RoundedCornerShape(12.dp)) {
-                                        Text("Connect server")
+                                        Text(t("Connect server", "Conectar servidor"))
                                     }
                                 }
                             }
@@ -386,7 +392,7 @@ fun LibraryScreen(
                                                 SeriesSectionHeader(
                                                     title = seriesName,
                                                     count = booksInSeries.size,
-                                                    onClick = if (seriesName != "Standalone") { { vm.setSeriesFilter(seriesName) } } else null,
+                                                    onClick = if (seriesName != standaloneLabel) { { vm.setSeriesFilter(seriesName) } } else null,
                                                 )
                                             }
                                             items(booksInSeries, key = { it.book.id }, contentType = { "book_row" }) { item ->
@@ -409,7 +415,7 @@ fun LibraryScreen(
                                         .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
                                     labelForItem = { idx ->
                                         val b = fastScrollBooks.getOrNull(idx) ?: return@LazyListFastScrollbar ""
-                                        fastScrollLabelForBook(b, ui.query.sort, showSeriesGroups)
+                                        fastScrollLabelForBook(b, ui.query.sort, showSeriesGroups, lang)
                                     },
                                 )
                             } else {
@@ -435,7 +441,7 @@ fun LibraryScreen(
                                                 SeriesSectionHeader(
                                                     title = seriesName,
                                                     count = booksInSeries.size,
-                                                    onClick = if (seriesName != "Standalone") { { vm.setSeriesFilter(seriesName) } } else null,
+                                                    onClick = if (seriesName != standaloneLabel) { { vm.setSeriesFilter(seriesName) } } else null,
                                                 )
                                             }
                                             items(booksInSeries, key = { it.book.id }, contentType = { "book" }) { item ->
@@ -458,7 +464,7 @@ fun LibraryScreen(
                                         .padding(top = insets.calculateTopPadding() + 12.dp, bottom = insets.calculateBottomPadding() + 12.dp),
                                     labelForItem = { idx ->
                                         val b = fastScrollBooks.getOrNull(idx) ?: return@LazyGridFastScrollbar ""
-                                        fastScrollLabelForBook(b, ui.query.sort, showSeriesGroups)
+                                        fastScrollLabelForBook(b, ui.query.sort, showSeriesGroups, lang)
                                     },
                                 )
                             }
@@ -550,13 +556,13 @@ fun SearchField(
                 state.clearText()
                 onClear?.invoke()
             }) {
-                Icon(Symbols.Cancel, "Clear search", Modifier.size(19.dp), tint = Ink.Muted)
+                Icon(Symbols.Cancel, t("Clear search", "Borrar búsqueda"), Modifier.size(19.dp), tint = Ink.Muted)
             }
         }
         when {
             trailing != null -> trailing()
             onFilters != null -> IconButton(onFilters) {
-                Icon(Symbols.Filter, "Display, sort and filter", Modifier.size(22.dp), tint = if (filterActive) Ink.Accent else Ink.Muted)
+                Icon(Symbols.Filter, t("Display, sort and filter", "Vista, orden y filtros"), Modifier.size(22.dp), tint = if (filterActive) Ink.Accent else Ink.Muted)
             }
             else -> Spacer(Modifier.width(12.dp))
         }
@@ -593,25 +599,26 @@ private fun SeriesSectionHeader(title: String, count: Int, onClick: (() -> Unit)
     }
 }
 
-private fun fastScrollLabelForBook(item: LibraryBook, sort: BookSort, groupedBySeries: Boolean): String {
-    if (groupedBySeries) return item.book.series.trim().ifBlank { "Standalone" }
+private fun fastScrollLabelForBook(item: LibraryBook, sort: BookSort, groupedBySeries: Boolean, lang: AppLanguage): String {
+    if (groupedBySeries) return item.book.series.trim().ifBlank { tr("Standalone", "Independientes", lang) }
     return when (sort) {
         BookSort.AUTHOR -> item.book.author.trim().take(1).uppercase().ifBlank { "#" }
-        BookSort.SERIES -> item.book.series.trim().ifBlank { "Standalone" }
+        BookSort.SERIES -> item.book.series.trim().ifBlank { tr("Standalone", "Independientes", lang) }
         BookSort.UNREAD_FIRST -> when {
-            item.progress == null || !item.progress.started -> "Unread"
-            !item.progress.finished -> "Reading"
-            else -> "Finished"
+            item.progress == null || !item.progress.started -> tr("Unread", "Sin leer", lang)
+            !item.progress.finished -> tr("Reading", "Leyendo", lang)
+            else -> tr("Finished", "Terminados", lang)
         }
-        BookSort.LAST_READ -> if (item.progress?.started == true) "Read" else "Unread"
+        BookSort.LAST_READ -> if (item.progress?.started == true) tr("Read", "Leído", lang) else tr("Unread", "Sin leer", lang)
         BookSort.RECENTLY_ADDED -> item.book.title.trim().take(1).uppercase().ifBlank { "#" }
         BookSort.ALPHABETICAL -> item.book.title.trim().take(1).uppercase().ifBlank { "#" }
     }
 }
 
-private fun unavailableFormatLabel(book: BookEntity): String {
+private fun unavailableFormatLabel(book: BookEntity, lang: AppLanguage): String {
     val nonPdf = book.formats.filterNot { it.equals("PDF", ignoreCase = true) }
-    return if (nonPdf.isNotEmpty()) "${nonPdf.joinToString("/")} only" else "PDF unavailable"
+    return if (nonPdf.isNotEmpty()) tr("${nonPdf.joinToString("/")} only", "Solo ${nonPdf.joinToString("/")}", lang)
+    else tr("PDF unavailable", "PDF no disponible", lang)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -626,18 +633,19 @@ private fun BookListRow(
     val downloaded = item.download?.state == DownloadEntity.READY
     val downloadFailed = item.download?.state == DownloadEntity.FAILED
     val downloadActive = item.download?.active == true
+    val lang = LocalAppLanguage.current
     val rowDescription = buildString {
         append(item.book.title)
         if (item.book.author.isNotBlank()) append(", ${item.book.author}")
-        if (downloaded) append(", offline")
-        if (downloadFailed) append(", download failed")
+        if (downloaded) append(tr(", offline", ", sin conexión", lang))
+        if (downloadFailed) append(tr(", download failed", ", error de descarga", lang))
     }
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Ink.Surface.copy(alpha = .65f))
-            .combinedClickable(onClick = onClick, onLongClick = onDetails, onLongClickLabel = "Book details")
+            .combinedClickable(onClick = onClick, onLongClick = onDetails, onLongClickLabel = t("Book details", "Detalles del libro"))
             .semantics(mergeDescendants = true) { contentDescription = rowDescription }
             .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -666,7 +674,7 @@ private fun BookListRow(
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
             Text(item.book.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val meta = buildList {
-                if (item.book.author.isNotBlank()) add(item.book.author) else if (item.book.isLocal) add("Local PDF")
+                if (item.book.author.isNotBlank()) add(item.book.author) else if (item.book.isLocal) add(t("Local PDF", "PDF local"))
                 if (item.book.series.isNotBlank()) add(item.book.series)
             }.joinToString(" · ")
             if (meta.isNotBlank()) {
@@ -674,21 +682,21 @@ private fun BookListRow(
             }
             Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (item.book.pdfUrl == null && !downloaded) {
-                    Text(unavailableFormatLabel(item.book), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                    Text(unavailableFormatLabel(item.book, lang), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                 } else if (downloadActive) {
-                    Text("Downloading…", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                    Text(t("Downloading…", "Descargando…"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
                 } else if (downloadFailed) {
-                    Text("Download failed", color = Ink.Error, style = MaterialTheme.typography.labelSmall)
+                    Text(t("Download failed", "Error de descarga"), color = Ink.Error, style = MaterialTheme.typography.labelSmall)
                 } else if (progress?.started == true) {
-                    Text(if (progress.finished) "Finished" else "${(progress.fraction * 100).roundToInt()}% read", color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                    Text(if (progress.finished) t("Finished", "Terminado") else t("${(progress.fraction * 100).roundToInt()}% read", "${(progress.fraction * 100).roundToInt()}% leído"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
                 }
                 if (downloaded) {
-                    Text("Offline", color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                    Text(t("Offline", "Sin conexión"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
         IconButton(onClick = onDetails) {
-            Icon(Symbols.More, "Book details", Modifier.size(18.dp), tint = Ink.Muted)
+            Icon(Symbols.More, t("Book details", "Detalles del libro"), Modifier.size(18.dp), tint = Ink.Muted)
         }
     }
 }
@@ -705,14 +713,15 @@ private fun BookTile(
     val progress = item.progress
     val downloaded = item.download?.state == DownloadEntity.READY
     val downloadFailed = item.download?.state == DownloadEntity.FAILED
+    val lang = LocalAppLanguage.current
     val label = buildString {
         append(item.book.title); if (item.book.author.isNotEmpty()) append(", ${item.book.author}")
-        if (downloaded) append(", downloaded")
-        if (downloadFailed) append(", download failed")
-        if (item.book.pdfUrl == null && !downloaded) append(", ${unavailableFormatLabel(item.book)}")
-        if (progress?.started == true) append(if (progress.finished) ", finished" else ", ${(progress.fraction * 100).roundToInt()} percent read")
+        if (downloaded) append(tr(", downloaded", ", descargado", lang))
+        if (downloadFailed) append(tr(", download failed", ", error de descarga", lang))
+        if (item.book.pdfUrl == null && !downloaded) append(", ${unavailableFormatLabel(item.book, lang)}")
+        if (progress?.started == true) append(if (progress.finished) tr(", finished", ", terminado", lang) else tr(", ${(progress.fraction * 100).roundToInt()} percent read", ", ${(progress.fraction * 100).roundToInt()} por ciento leído", lang))
     }
-    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Book details")
+    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = t("Book details", "Detalles del libro"))
         .semantics(mergeDescendants = true) { contentDescription = label }) {
         Box {
             BookCover(item.book, context, Modifier.fillMaxWidth().aspectRatio(2f / 3))
@@ -735,11 +744,11 @@ private fun BookTile(
         Text(item.book.title, color = Ink.Text, fontSize = if (dense) 11.5.sp else 13.sp, lineHeight = if (dense) 15.sp else 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (!dense) {
             if (item.book.author.isNotEmpty()) Text(item.book.author, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            else if (item.book.isLocal) Text("Local PDF", Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else if (item.book.isLocal) Text(t("Local PDF", "PDF local"), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (item.book.pdfUrl == null && !downloaded) Text(unavailableFormatLabel(item.book), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
-        else if (downloadFailed) Text("Download failed", Modifier.padding(top = 3.dp), color = Ink.Error, fontSize = 10.sp, lineHeight = 14.sp)
-        else if (progress?.finished == true) Text("Finished", Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
+        if (item.book.pdfUrl == null && !downloaded) Text(unavailableFormatLabel(item.book, lang), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
+        else if (downloadFailed) Text(t("Download failed", "Error de descarga"), Modifier.padding(top = 3.dp), color = Ink.Error, fontSize = 10.sp, lineHeight = 14.sp)
+        else if (progress?.finished == true) Text(t("Finished", "Terminado"), Modifier.padding(top = 3.dp), color = Ink.Accent.copy(alpha = .85f), fontSize = 10.sp, lineHeight = 14.sp)
     }
 }
 
@@ -764,19 +773,26 @@ fun BookCover(book: BookEntity, context: android.content.Context, modifier: Modi
 @Composable
 private fun ContinueReading(item: LibraryBook, context: android.content.Context, open: () -> Unit, details: () -> Unit) {
     Column {
-        Text("Continue reading", color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
+        Text(t("Continue reading", "Seguir leyendo"), color = Ink.Muted, style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = details, onLongClickLabel = "Book details"), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = details, onLongClickLabel = t("Book details", "Detalles del libro")), verticalAlignment = Alignment.CenterVertically) {
             BookCover(item.book, context, Modifier.width(54.dp).height(78.dp))
             Column(Modifier.weight(1f).padding(start = 16.dp, end = 4.dp)) {
                 Text(item.book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(5.dp))
-                Text("Page ${(item.progress?.page ?: 0) + 1} · ${((item.progress?.fraction ?: 0f) * 100).roundToInt()}% read", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    t(
+                        "Page ${(item.progress?.page ?: 0) + 1} · ${((item.progress?.fraction ?: 0f) * 100).roundToInt()}% read",
+                        "Página ${(item.progress?.page ?: 0) + 1} · ${((item.progress?.fraction ?: 0f) * 100).roundToInt()}% leído",
+                    ),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             IconButton(onClick = details) {
-                Icon(Symbols.More, "Book details", Modifier.size(18.dp), tint = Ink.Muted)
+                Icon(Symbols.More, t("Book details", "Detalles del libro"), Modifier.size(18.dp), tint = Ink.Muted)
             }
-            Icon(Symbols.Forward, "Resume reading", Modifier.size(20.dp), tint = Ink.Accent)
+            Icon(Symbols.Forward, t("Resume reading", "Seguir leyendo"), Modifier.size(20.dp), tint = Ink.Accent)
         }
     }
 }
@@ -815,7 +831,7 @@ private fun LibraryTabs(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text(destination.label, color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                        Text(destination.localizedLabel(), color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }

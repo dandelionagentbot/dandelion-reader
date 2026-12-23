@@ -3,6 +3,8 @@ package app.dandelion.reader.data
 import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
@@ -17,6 +19,7 @@ data class SyncValidator(
 
 data class AppPreferences(
     val appTheme: AppTheme = AppTheme.GREEN,
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val volumeKeyNavigation: Boolean = true,
     val readerMiniHud: Boolean = false,
     val hapticChapterSwipe: Boolean = true,
@@ -67,6 +70,7 @@ class Preferences(context: Context) {
     val values = store.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }.map {
         AppPreferences(
             appTheme = runCatching { AppTheme.valueOf(it[APP_THEME].orEmpty()) }.getOrDefault(AppTheme.GREEN),
+            appLanguage = AppLanguage.fromStored(it[APP_LANGUAGE]),
             volumeKeyNavigation = it[VOLUME_KEY_NAV] ?: true,
             readerMiniHud = it[READER_MINI_HUD] ?: false,
             hapticChapterSwipe = it[HAPTIC_CHAPTER_SWIPE] ?: true,
@@ -114,6 +118,10 @@ class Preferences(context: Context) {
     }
 
     suspend fun appTheme(theme: AppTheme) { store.edit { it[APP_THEME] = theme.name } }
+    suspend fun appLanguage(language: AppLanguage) {
+        AppI18n.currentLanguage = language
+        store.edit { it[APP_LANGUAGE] = language.code }
+    }
     suspend fun volumeKeyNavigation(value: Boolean) { store.edit { it[VOLUME_KEY_NAV] = value } }
     suspend fun readerMiniHud(value: Boolean) { store.edit { it[READER_MINI_HUD] = value } }
     suspend fun hapticChapterSwipe(value: Boolean) { store.edit { it[HAPTIC_CHAPTER_SWIPE] = value } }
@@ -200,6 +208,7 @@ class Preferences(context: Context) {
 
     companion object {
         private val APP_THEME = stringPreferencesKey("app_theme")
+        private val APP_LANGUAGE = stringPreferencesKey("app_language")
         private val VOLUME_KEY_NAV = booleanPreferencesKey("volume_key_nav")
         private val READER_MINI_HUD = booleanPreferencesKey("reader_mini_hud")
         private val HAPTIC_CHAPTER_SWIPE = booleanPreferencesKey("haptic_chapter_swipe")

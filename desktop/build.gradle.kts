@@ -14,6 +14,7 @@ val syncSharedSources by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/java")) {
         include("app/dandelion/reader/network/**")
         include("app/dandelion/reader/ui/Symbols.kt")
+        include("app/dandelion/reader/i18n/**")
     }
     into(layout.buildDirectory.dir("generated/shared-src"))
 }
@@ -89,7 +90,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.0.2"
+            packageVersion = "3.1.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

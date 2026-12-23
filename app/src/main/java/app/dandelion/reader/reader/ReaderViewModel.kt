@@ -13,6 +13,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.tr
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -180,13 +181,13 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
             } catch (e: Exception) {
                 if (e is SecurityException) {
                     passwordRequired.value = true
-                    passwordError.value = if (password != null) "Incorrect password. Try again." else null
+                    passwordError.value = if (password != null) tr("Incorrect password. Try again.", "Contraseña incorrecta. Inténtalo de nuevo.") else null
                     error.value = null
                 } else {
                     passwordRequired.value = false
                     error.value = when (e) {
-                        is IllegalArgumentException -> e.message ?: "This PDF could not be opened."
-                        else -> "This PDF could not be opened. Remove its download and try again."
+                        is IllegalArgumentException -> e.message ?: tr("This PDF could not be opened.", "No se ha podido abrir este PDF.")
+                        else -> tr("This PDF could not be opened. Remove its download and try again.", "No se ha podido abrir este PDF. Elimina la descarga e inténtalo de nuevo.")
                     }
                 }
             } finally {

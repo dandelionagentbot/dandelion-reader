@@ -1,6 +1,7 @@
 package app.dandelion.reader.desktop
 
 import app.dandelion.reader.BuildConfig
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.AppUpdateState
 import app.dandelion.reader.network.GitHubReleaseClient
 import app.dandelion.reader.network.ReleaseUpdateInfo
@@ -54,11 +55,11 @@ class DesktopAppUpdater(
                         is UpdateCheckResult.Available ->
                             AppUpdateState.UpdateAvailable(check.release)
                         is UpdateCheckResult.NoCompatibleAsset ->
-                            AppUpdateState.Error("Release v${check.latestVersion} has no package for this platform.")
+                            AppUpdateState.Error(tr("Release v${check.latestVersion} has no package for this platform.", "La versión v${check.latestVersion} no tiene paquete para esta plataforma."))
                     }
                 },
                 onFailure = { err ->
-                    _state.value = AppUpdateState.Error(err.message ?: "Could not check for updates.")
+                    _state.value = AppUpdateState.Error(err.message ?: tr("Could not check for updates.", "No se han podido comprobar las actualizaciones."))
                 },
             )
         }
@@ -93,7 +94,7 @@ class DesktopAppUpdater(
 
             val downloaded = downloadResult.getOrElse { err ->
                 _state.value = AppUpdateState.Error(
-                    message = err.message ?: "Update download failed.",
+                    message = err.message ?: tr("Update download failed.", "Error al descargar la actualización."),
                     release = release,
                 )
                 return@launch
@@ -102,13 +103,13 @@ class DesktopAppUpdater(
             try {
                 val shouldExit = installDownloadedUpdate(release, downloaded)
                 if (shouldExit) {
-                    _state.value = AppUpdateState.Installing(release, 1f, "Restarting…")
+                    _state.value = AppUpdateState.Installing(release, 1f, tr("Restarting…", "Reiniciando…"))
                     delay(350L)
                     onRequestAppExit()
                 }
             } catch (t: Throwable) {
                 _state.value = AppUpdateState.Error(
-                    message = t.message ?: "Could not install update.",
+                    message = t.message ?: tr("Could not install update.", "No se pudo instalar la actualización."),
                     release = release,
                 )
             }
@@ -118,19 +119,19 @@ class DesktopAppUpdater(
     private suspend fun installDownloadedUpdate(release: ReleaseUpdateInfo, file: File): Boolean =
         withContext(Dispatchers.IO) {
             if (!file.isFile || file.length() <= 0L) {
-                throw IOException("Downloaded update file is missing or empty.")
+                throw IOException(tr("Downloaded update file is missing or empty.", "El archivo de actualización descargado no existe o está vacío."))
             }
             val platform = detectPlatform()
             when (platform) {
                 UpdatePlatform.WINDOWS_EXE -> installWindowsExe(release, file)
                 UpdatePlatform.LINUX_APPIMAGE -> installLinuxAppImage(release, file)
                 UpdatePlatform.LINUX_DEB -> installLinuxDeb(release, file)
-                UpdatePlatform.ANDROID -> throw IOException("Unsupported desktop platform.")
+                UpdatePlatform.ANDROID -> throw IOException(tr("Unsupported desktop platform.", "Plataforma de escritorio no compatible."))
             }
         }
 
     private fun installWindowsExe(release: ReleaseUpdateInfo, installerExe: File): Boolean {
-        _state.value = AppUpdateState.Installing(release, 0.55f, "Installing v${release.version}…")
+        _state.value = AppUpdateState.Installing(release, 0.55f, tr("Installing v${release.version}…", "Instalando v${release.version}…"))
         val pid = ProcessHandle.current().pid().toString()
         val cmd = mutableListOf(
             installerExe.absolutePath,
@@ -149,7 +150,7 @@ class DesktopAppUpdater(
     }
 
     private fun installLinuxAppImage(release: ReleaseUpdateInfo, downloadedAppImage: File): Boolean {
-        _state.value = AppUpdateState.Installing(release, 0.45f, "Staging AppImage…")
+        _state.value = AppUpdateState.Installing(release, 0.45f, tr("Staging AppImage…", "Preparando AppImage…"))
         downloadedAppImage.setExecutable(true, false)
 
         val currentAppImagePath = System.getenv("APPIMAGE")?.takeIf { it.isNotBlank() }
@@ -162,7 +163,7 @@ class DesktopAppUpdater(
             staged.setExecutable(true, false)
             downloadedAppImage.delete()
 
-            _state.value = AppUpdateState.Installing(release, 0.85f, "Applying update & restarting…")
+            _state.value = AppUpdateState.Installing(release, 0.85f, tr("Applying update & restarting…", "Aplicando actualización y reiniciando…"))
             val script = """
                 pid="$1"
                 staged="$2"
@@ -180,19 +181,22 @@ class DesktopAppUpdater(
         }
 
         // Not launched via AppImage (e.g. dev run): launch the downloaded AppImage directly and exit
-        _state.value = AppUpdateState.Installing(release, 0.85f, "Launching v${release.version}…")
+        _state.value = AppUpdateState.Installing(release, 0.85f, tr("Launching v${release.version}…", "Abriendo v${release.version}…"))
         ProcessBuilder("/bin/sh", "-c", """nohup "$1" >/dev/null 2>&1 &""", "dandelion-updater", downloadedAppImage.absolutePath)
             .start()
         return true
     }
 
     private fun installLinuxDeb(release: ReleaseUpdateInfo, debFile: File): Boolean {
-        _state.value = AppUpdateState.Installing(release, 0.45f, "Installing package…")
+        _state.value = AppUpdateState.Installing(release, 0.45f, tr("Installing package…", "Instalando paquete…"))
         val hasPkexec = isCommandAvailable("pkexec")
         if (!hasPkexec) {
             WindowsPlatform.openInFileManager(debFile)
             _state.value = AppUpdateState.Error(
-                message = "Downloaded ${debFile.name}. Install with: sudo apt install ${debFile.absolutePath}",
+                message = tr(
+                    "Downloaded ${debFile.name}. Install with: sudo apt install ${debFile.absolutePath}",
+                    "Descargado ${debFile.name}. Instálalo con: sudo apt install ${debFile.absolutePath}",
+                ),
                 release = release,
             )
             return false
@@ -213,10 +217,10 @@ class DesktopAppUpdater(
             return false
         }
         if (exitCode != 0) {
-            throw IOException("Package installation failed (exit code $exitCode).")
+            throw IOException(tr("Package installation failed (exit code $exitCode).", "Error al instalar el paquete (código de salida $exitCode)."))
         }
 
-        _state.value = AppUpdateState.Installing(release, 0.9f, "Restarting…")
+        _state.value = AppUpdateState.Installing(release, 0.9f, tr("Restarting…", "Reiniciando…"))
         val launcher = findInstalledDebBinary()
         if (launcher != null) {
             val pid = ProcessHandle.current().pid()

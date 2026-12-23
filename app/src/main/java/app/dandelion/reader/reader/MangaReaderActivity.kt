@@ -74,6 +74,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.t
+import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -229,7 +234,7 @@ private fun MangaReaderScreen(
                 Modifier.align(Alignment.Center).safeDrawingPadding().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Unable to open chapter", style = MaterialTheme.typography.headlineMedium, color = canvasTextColor)
+                Text(t("Unable to open chapter", "No se puede abrir el capítulo"), style = MaterialTheme.typography.headlineMedium, color = canvasTextColor)
                 Spacer(Modifier.height(12.dp))
                 Text(state.error.orEmpty(), color = canvasMutedColor, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(20.dp))
@@ -238,12 +243,12 @@ private fun MangaReaderScreen(
                         onClick = { activity.finish() },
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(.5.dp, canvasLineColor),
-                    ) { Text("Back", color = canvasTextColor) }
+                    ) { Text(t("Back", "Atrás"), color = canvasTextColor) }
                     Button(
                         onClick = vm::retryChapter,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                    ) { Text("Retry") }
+                    ) { Text(t("Retry", "Reintentar")) }
                 }
             }
 
@@ -254,7 +259,7 @@ private fun MangaReaderScreen(
                 CircularProgressIndicator(Modifier.size(26.dp), color = Ink.Accent, strokeWidth = 2.dp)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    state.currentChapter?.name ?: "Loading chapter…",
+                    state.currentChapter?.name ?: t("Loading chapter…", "Cargando capítulo…"),
                     color = canvasMutedColor,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
@@ -376,7 +381,7 @@ private fun MangaReaderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton({ activity.finish() }) {
-                        Icon(Symbols.Back, "Back", tint = Ink.Text)
+                        Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text)
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                         Text(
@@ -401,7 +406,7 @@ private fun MangaReaderScreen(
                                     shape = RoundedCornerShape(6.dp),
                                 ) {
                                     Text(
-                                        "Incognito",
+                                        t("Incognito", "Incógnito"),
                                         color = Ink.Warm,
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
@@ -414,7 +419,7 @@ private fun MangaReaderScreen(
                                     shape = RoundedCornerShape(6.dp),
                                 ) {
                                     Text(
-                                        "Offline",
+                                        t("Offline", "Sin conexión"),
                                         color = Ink.Accent,
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
@@ -426,13 +431,13 @@ private fun MangaReaderScreen(
                     IconButton(vm::toggleBookmarkCurrentChapter) {
                         Icon(
                             Symbols.Bookmark,
-                            "Bookmark chapter",
+                            t("Bookmark chapter", "Marcar capítulo"),
                             tint = if (state.currentChapter?.isBookmarked == true) Ink.Warm else Ink.Muted,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                     IconButton({ showChapters = true }) {
-                        Icon(Symbols.Toc, "Chapters", tint = Ink.Text, modifier = Modifier.size(21.dp))
+                        Icon(Symbols.Toc, t("Chapters", "Capítulos"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                     }
                 }
             }
@@ -465,7 +470,7 @@ private fun MangaReaderScreen(
                         ) {
                             Icon(
                                 Symbols.Back,
-                                "Previous chapter",
+                                t("Previous chapter", "Capítulo anterior"),
                                 tint = if (state.hasPrevChapter) Ink.Text else Ink.Muted.copy(alpha = .35f),
                                 modifier = Modifier.size(20.dp),
                             )
@@ -495,7 +500,7 @@ private fun MangaReaderScreen(
                                     tint = Ink.Accent,
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(effectiveMode.label, color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                Text(effectiveMode.localizedLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                             }
                             DropdownMenu(
                                 expanded = showModeMenu,
@@ -508,12 +513,12 @@ private fun MangaReaderScreen(
                                         text = {
                                             Column {
                                                 Text(
-                                                    choice.label,
+                                                    choice.localizedLabel(),
                                                     color = if (isSelected) Ink.Accent else Ink.Text,
                                                 )
                                                 if (isLandscapeAutoDouble && choice == MangaReaderMode.DOUBLE_PAGE) {
                                                     Text(
-                                                        "Auto in landscape",
+                                                        t("Auto in landscape", "Automático en horizontal"),
                                                         color = Ink.Muted,
                                                         style = MaterialTheme.typography.labelSmall,
                                                     )
@@ -535,7 +540,7 @@ private fun MangaReaderScreen(
                             }
                         }
                         IconButton({ showSettings = true }) {
-                            Icon(Symbols.Settings, "Reader settings", tint = Ink.Text, modifier = Modifier.size(20.dp))
+                            Icon(Symbols.Settings, t("Reader settings", "Ajustes del lector"), tint = Ink.Text, modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = vm::loadNextChapter,
@@ -543,7 +548,7 @@ private fun MangaReaderScreen(
                         ) {
                             Icon(
                                 Symbols.Forward,
-                                "Next chapter",
+                                t("Next chapter", "Capítulo siguiente"),
                                 tint = if (state.hasNextChapter) Ink.Text else Ink.Muted.copy(alpha = .35f),
                                 modifier = Modifier.size(20.dp),
                             )
@@ -553,6 +558,7 @@ private fun MangaReaderScreen(
                     val isRtlScrubber = effectiveMode == MangaReaderMode.PAGED_RTL ||
                         (effectiveMode == MangaReaderMode.DOUBLE_PAGE && effectiveRtl)
                     val scrubberDirection = if (isRtlScrubber) LayoutDirection.Rtl else LocalLayoutDirection.current
+                    val scrubberDesc = t("Manga page scrubber", "Barra de páginas del manga")
                     CompositionLocalProvider(LocalLayoutDirection provides scrubberDirection) {
                         Slider(
                             value = slider ?: state.currentPage.toFloat(),
@@ -575,7 +581,7 @@ private fun MangaReaderScreen(
                                     Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(Ink.Accent, CircleShape))
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = "Manga page scrubber" },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = scrubberDesc },
                         )
                     }
                 }
@@ -642,19 +648,19 @@ private fun MangaReaderScreen(
         }
         AlertDialog(
             onDismissRequest = { showJump = false },
-            title = { Text("Go to page") },
+            title = { Text(t("Go to page", "Ir a la página")) },
             text = {
                 OutlinedTextField(
                     value = pageText,
                     onValueChange = { pageText = it.filter(Char::isDigit).take(6) },
-                    label = { Text("Page 1–$pageCount") },
+                    label = { Text(t("Page 1–$pageCount", "Página 1–$pageCount")) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { jump() }),
                 )
             },
-            confirmButton = { TextButton({ jump() }, enabled = valid) { Text("Go") } },
-            dismissButton = { TextButton({ showJump = false }) { Text("Cancel") } },
+            confirmButton = { TextButton({ jump() }, enabled = valid) { Text(t("Go", "Ir")) } },
+            dismissButton = { TextButton({ showJump = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }
@@ -1135,8 +1141,9 @@ private fun WebtoonReaderCanvas(
                 when (row) {
                     is WebtoonRowItem.StartBoundary -> {
                         val prev = row.prevChapter
+                        val lang = LocalAppLanguage.current
                         if (prev != null) {
-                            val (title, subtitle) = formatChapterBoundary("Previous", prev)
+                            val (title, subtitle) = formatChapterBoundary(tr("Previous", "Anterior", lang), prev, lang)
                             MinimalChapterBoundary(
                                 label = title,
                                 subtitle = subtitle,
@@ -1149,7 +1156,7 @@ private fun WebtoonReaderCanvas(
                             )
                         } else {
                             MinimalChapterBoundary(
-                                label = "No previous chapter",
+                                label = t("No previous chapter", "No hay capítulo anterior"),
                                 muted = true,
                                 textColor = canvasTextColor,
                                 mutedColor = canvasMutedColor,
@@ -1159,7 +1166,8 @@ private fun WebtoonReaderCanvas(
                         }
                     }
                     is WebtoonRowItem.ChapterDivider -> {
-                        val (title, subtitle) = formatChapterBoundary("Next", row.nextChapter)
+                        val lang = LocalAppLanguage.current
+                        val (title, subtitle) = formatChapterBoundary(tr("Next", "Siguiente", lang), row.nextChapter, lang)
                         MinimalChapterBoundary(
                             label = title,
                             subtitle = subtitle,
@@ -1193,8 +1201,9 @@ private fun WebtoonReaderCanvas(
                     }
                     is WebtoonRowItem.EndBoundary -> {
                         val next = row.nextChapter
+                        val lang = LocalAppLanguage.current
                         if (next != null) {
-                            val (title, subtitle) = formatChapterBoundary("Next", next)
+                            val (title, subtitle) = formatChapterBoundary(tr("Next", "Siguiente", lang), next, lang)
                             MinimalChapterBoundary(
                                 label = title,
                                 subtitle = subtitle,
@@ -1210,7 +1219,7 @@ private fun WebtoonReaderCanvas(
                             )
                         } else {
                             MinimalChapterBoundary(
-                                label = "No next chapter",
+                                label = t("No next chapter", "No hay capítulo siguiente"),
                                 muted = true,
                                 textColor = canvasTextColor,
                                 mutedColor = canvasMutedColor,
@@ -1281,15 +1290,15 @@ private fun WebtoonSliceTile(
         when {
             bmp != null && !bmp.isRecycled -> Image(
                 bitmap = bmp.asImageBitmap(),
-                contentDescription = "Page ${page.index + 1}",
+                contentDescription = t("Page ${page.index + 1}", "Página ${page.index + 1}"),
                 contentScale = ContentScale.FillWidth,
                 modifier = Modifier.fillMaxSize(),
             )
             decodeFailed -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                Text("Page ${page.index + 1} could not be decoded", color = mutedColor, style = MaterialTheme.typography.bodySmall)
+                Text(t("Page ${page.index + 1} could not be decoded", "No se pudo decodificar la página ${page.index + 1}"), color = mutedColor, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(6.dp))
                 OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
-                    Text("Retry", style = MaterialTheme.typography.labelMedium)
+                    Text(t("Retry", "Reintentar"), style = MaterialTheme.typography.labelMedium)
                 }
             }
             else -> CircularProgressIndicator(Modifier.size(20.dp), color = Ink.Accent.copy(alpha = .5f), strokeWidth = 1.6.dp)
@@ -1492,7 +1501,8 @@ private fun PagedReaderCanvas(
                 }
                 is PagedSlot.StartBoundary -> {
                     val prev = slot.prevChapter
-                    val (title, subtitle) = if (prev != null) formatChapterBoundary("Previous", prev) else ("No previous chapter" to null)
+                    val lang = LocalAppLanguage.current
+                    val (title, subtitle) = if (prev != null) formatChapterBoundary(tr("Previous", "Anterior", lang), prev, lang) else (t("No previous chapter", "No hay capítulo anterior") to null)
                     PagedBoundarySlot(
                         label = title,
                         subtitle = subtitle,
@@ -1500,7 +1510,7 @@ private fun PagedReaderCanvas(
                         textColor = canvasTextColor,
                         mutedColor = canvasMutedColor,
                         lineColor = canvasLineColor,
-                        actionLabel = if (prev != null) "Open previous chapter" else null,
+                        actionLabel = if (prev != null) t("Open previous chapter", "Abrir capítulo anterior") else null,
                         onAction = if (prev != null) onLoadPreviousAtEnd else null,
                         tapZones = tapZones,
                         isRtl = isRtl,
@@ -1510,7 +1520,8 @@ private fun PagedReaderCanvas(
                     )
                 }
                 is PagedSlot.ChapterDivider -> {
-                    val (title, subtitle) = formatChapterBoundary("Next", slot.nextChapter)
+                    val lang = LocalAppLanguage.current
+                    val (title, subtitle) = formatChapterBoundary(tr("Next", "Siguiente", lang), slot.nextChapter, lang)
                     PagedBoundarySlot(
                         label = title,
                         subtitle = subtitle,
@@ -1527,7 +1538,8 @@ private fun PagedReaderCanvas(
                 }
                 is PagedSlot.EndBoundary -> {
                     val next = slot.nextChapter
-                    val (title, subtitle) = if (next != null) formatChapterBoundary("Next", next) else ("No next chapter" to null)
+                    val lang = LocalAppLanguage.current
+                    val (title, subtitle) = if (next != null) formatChapterBoundary(tr("Next", "Siguiente", lang), next, lang) else (t("No next chapter", "No hay capítulo siguiente") to null)
                     PagedBoundarySlot(
                         label = title,
                         subtitle = subtitle,
@@ -2071,15 +2083,15 @@ private fun DecodedPageImage(
     when {
         bmp != null && !bmp.isRecycled -> Image(
             bitmap = bmp.asImageBitmap(),
-            contentDescription = "Page ${page.index + 1}",
+            contentDescription = t("Page ${page.index + 1}", "Página ${page.index + 1}"),
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
         decodeFailed -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-            Text("Page ${page.index + 1} could not be decoded", color = mutedColor, style = MaterialTheme.typography.bodySmall)
+            Text(t("Page ${page.index + 1} could not be decoded", "No se pudo decodificar la página ${page.index + 1}"), color = mutedColor, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
-                Text("Retry", style = MaterialTheme.typography.labelMedium)
+                Text(t("Retry", "Reintentar"), style = MaterialTheme.typography.labelMedium)
             }
         }
         else -> CircularProgressIndicator(Modifier.size(24.dp), color = Ink.Accent, strokeWidth = 2.dp)
@@ -2096,10 +2108,10 @@ private fun MangaPagePlaceholder(
     Box(modifier, contentAlignment = Alignment.Center) {
         if (page.error != null) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                Text("Page ${page.index + 1} failed to load", color = mutedColor, style = MaterialTheme.typography.bodySmall)
+                Text(t("Page ${page.index + 1} failed to load", "Error al cargar la página ${page.index + 1}"), color = mutedColor, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
-                    Text("Retry", style = MaterialTheme.typography.labelMedium)
+                    Text(t("Retry", "Reintentar"), style = MaterialTheme.typography.labelMedium)
                 }
             }
         } else {
@@ -2112,14 +2124,18 @@ private fun MangaPagePlaceholder(
     }
 }
 
-internal fun formatChapterBoundary(prefix: String, chapter: MangaChapterEntity): Pair<String, String?> {
-    val numLabel = formatChapterNumber(chapter.chapterNumber)
+internal fun formatChapterBoundary(
+    prefix: String,
+    chapter: MangaChapterEntity,
+    lang: AppLanguage = AppI18n.currentLanguage,
+): Pair<String, String?> {
+    val numLabel = formatChapterNumber(chapter.chapterNumber, lang)
     if (numLabel.isBlank()) {
         return "$prefix · ${chapter.name}" to null
     }
-    val numToken = Regex.escape(numLabel.removePrefix("Ch. ").trim())
+    val numToken = Regex.escape(numLabel.substringAfter(". ").trim())
     val stripped = chapter.name.trim()
-        .replace(Regex("""^(?i)(?:ch(?:apter)?\.?\s*)?$numToken(?:\s*[:\-–—·]\s*|\s+)?"""), "")
+        .replace(Regex("""^(?i)(?:ch(?:apter)?\.?\s*|cap(?:[ií]tulo)?\.?\s*)?$numToken(?:\s*[:\-–—·]\s*|\s+)?"""), "")
         .trim()
     return "$prefix · $numLabel" to stripped.ifBlank { null }
 }
@@ -2179,7 +2195,7 @@ private fun MinimalChapterBoundary(
         } else if (error != null && onRetry != null) {
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = onRetry) {
-                Text("Retry", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                Text(t("Retry", "Reintentar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
             }
         } else if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(10.dp))
@@ -2214,9 +2230,10 @@ private fun MangaChapterPickerSheet(
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (currentIdx - 2).coerceIn(0, (chapters.lastIndex).coerceAtLeast(0)),
     )
+    val lang = LocalAppLanguage.current
     ReaderSheet(dismiss) {
         Column(Modifier.padding(horizontal = 24.dp)) {
-            Text("Chapters", style = MaterialTheme.typography.headlineMedium)
+            Text(t("Chapters", "Capítulos"), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
             LazyColumn(state = listState, modifier = Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
                 items(chapters, key = { it.id }, contentType = { "chapter" }) { chapter ->
@@ -2242,8 +2259,8 @@ private fun MangaChapterPickerSheet(
                             )
                             val sub = buildList {
                                 if (chapter.scanlator.isNotBlank()) add(chapter.scanlator)
-                                if (chapter.isDownloaded) add("Offline")
-                                if (!chapter.isRead && chapter.lastPageRead > 0) add("Page ${chapter.lastPageRead + 1}")
+                                if (chapter.isDownloaded) add(tr("Offline", "Sin conexión", lang))
+                                if (!chapter.isRead && chapter.lastPageRead > 0) add(tr("Page ${chapter.lastPageRead + 1}", "Página ${chapter.lastPageRead + 1}", lang))
                             }.joinToString(" · ")
                             if (sub.isNotBlank()) {
                                 Text(sub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2253,7 +2270,7 @@ private fun MangaChapterPickerSheet(
                             Icon(Symbols.Bookmark, null, Modifier.size(16.dp).padding(end = 4.dp), tint = Ink.Warm)
                         }
                         if (current) {
-                            Icon(Symbols.Check, "Current chapter", Modifier.size(18.dp), tint = Ink.Accent)
+                            Icon(Symbols.Check, t("Current chapter", "Capítulo actual"), Modifier.size(18.dp), tint = Ink.Accent)
                         }
                     }
                     HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
@@ -2284,10 +2301,11 @@ private fun MangaReaderSettingsSheet(
 ) {
     var localDimming by remember(prefs.mangaDimming) { mutableFloatStateOf(prefs.mangaDimming) }
     ReaderSheet(dismiss) {
-        Text("Reader settings", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
+        Text(t("Reader settings", "Ajustes del lector"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text(
-                if (isLandscapeAutoDouble) "Reading mode (auto double-page in landscape)" else "Reading mode (saved for this series)",
+                if (isLandscapeAutoDouble) t("Reading mode (auto double-page in landscape)", "Modo de lectura (doble página automática en horizontal)")
+                else t("Reading mode (saved for this series)", "Modo de lectura (guardado para esta serie)"),
                 color = Ink.Muted,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -2295,7 +2313,7 @@ private fun MangaReaderSettingsSheet(
             MangaReaderModePicker(mode, onMode)
 
             Spacer(Modifier.height(18.dp))
-            Text("Background", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Background", "Fondo"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             val bgRows = remember { MangaBackground.entries.chunked(2) }
             Column(
@@ -2331,7 +2349,7 @@ private fun MangaReaderSettingsSheet(
                                             .border(.5.dp, Ink.Line, CircleShape),
                                     )
                                     Spacer(Modifier.width(7.dp))
-                                    Text(bg.label, color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    Text(bg.localizedLabel(), color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
                             }
                         }
@@ -2341,10 +2359,10 @@ private fun MangaReaderSettingsSheet(
 
             if (mode == MangaReaderMode.WEBTOON) {
                 Spacer(Modifier.height(18.dp))
-                Text("Webtoon side padding", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Text(t("Webtoon side padding", "Márgenes laterales de Webtoon"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to "None", 12 to "Small", 24 to "Medium", 36 to "Wide").forEach { (dpVal, label) ->
+                    listOf(0 to t("None", "Ninguno"), 12 to t("Small", "Pequeño"), 24 to t("Medium", "Medio"), 36 to t("Wide", "Ancho")).forEach { (dpVal, label) ->
                         FilterChip(
                             selected = prefs.mangaWebtoonSidePadding == dpVal,
                             onClick = { onSidePadding(dpVal) },
@@ -2356,7 +2374,7 @@ private fun MangaReaderSettingsSheet(
 
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Brightness dimming", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Text("${(localDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             }
             Slider(
@@ -2370,7 +2388,7 @@ private fun MangaReaderSettingsSheet(
             )
 
             Spacer(Modifier.height(8.dp))
-            Text("Preload pages ahead (${prefs.mangaPreloadPages})", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(t("Preload pages ahead (${prefs.mangaPreloadPages})", "Precargar páginas siguientes (${prefs.mangaPreloadPages})"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(1, 3, 5, 8).forEach { count ->
@@ -2383,19 +2401,19 @@ private fun MangaReaderSettingsSheet(
             }
 
             Spacer(Modifier.height(12.dp))
-            ReaderSettingsSwitchRow("Tap zones", "Tap left/right edges to turn pages", prefs.mangaTapZones, onTapZones)
-            ReaderSettingsSwitchRow("Crop borders", "Trim solid white or black edges", prefs.mangaCropBorders, onCropBorders)
-            ReaderSettingsSwitchRow("Double-page in landscape", "Auto-pair pages side-by-side on wide screens", prefs.mangaDoublePageLandscape, onDoublePageLandscape)
+            ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.mangaTapZones, onTapZones)
+            ReaderSettingsSwitchRow(t("Crop borders", "Recortar bordes"), t("Trim solid white or black edges", "Recorta bordes sólidos blancos o negros"), prefs.mangaCropBorders, onCropBorders)
+            ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.mangaDoublePageLandscape, onDoublePageLandscape)
             if (mode == MangaReaderMode.DOUBLE_PAGE || prefs.mangaDoublePageLandscape) {
                 ReaderSettingsSwitchRow(
-                    "Right-to-left spreads",
-                    "Turn off for Western comics or left-to-right double pages",
+                    t("Right-to-left spreads", "Doble página de derecha a izquierda"),
+                    t("Turn off for Western comics or left-to-right double pages", "Desactívalo para cómics occidentales o doble página de izquierda a derecha"),
                     prefs.mangaDoublePageRtl,
                     onDoublePageRtl,
                 )
             }
-            ReaderSettingsSwitchRow("Keep screen awake", "Prevent display sleep while reading", prefs.keepAwake, onKeepAwake)
-            ReaderSettingsSwitchRow("Incognito mode", "Pause history & progress sync", prefs.mangaIncognito, onIncognito)
+            ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
+            ReaderSettingsSwitchRow(t("Incognito mode", "Modo incógnito"), t("Pause history & progress sync", "Pausa el historial y la sincronización de progreso"), prefs.mangaIncognito, onIncognito)
         }
     }
 }

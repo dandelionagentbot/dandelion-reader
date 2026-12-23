@@ -1,6 +1,12 @@
 package app.dandelion.reader.data
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.room.*
+import app.dandelion.reader.i18n.AppI18n
+import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.i18n.LocalAppLanguage
+import app.dandelion.reader.i18n.SharedLabels
 import org.json.JSONArray
 import java.util.Locale
 
@@ -36,6 +42,13 @@ enum class MangaStatusFilter(val label: String) {
     ONGOING("Ongoing"),
     COMPLETED("Completed"),
 }
+
+@Composable @ReadOnlyComposable fun AppMode.localizedLabel(): String = SharedLabels.appMode(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun MangaReaderMode.localizedLabel(): String = SharedLabels.mangaReaderMode(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun MangaBackground.localizedLabel(): String = SharedLabels.mangaBackground(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun MangaSort.localizedLabel(): String = SharedLabels.mangaSort(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun MangaStatusFilter.localizedLabel(): String = SharedLabels.mangaStatusFilter(name, LocalAppLanguage.current)
+@Composable @ReadOnlyComposable fun MangaSeriesEntity.localizedStatusLabel(): String = SharedLabels.mangaStatus(status, LocalAppLanguage.current)
 
 @Entity(
     tableName = "manga_categories",
@@ -218,15 +231,8 @@ fun buildMangaSearchText(
     },
 )
 
-fun formatMangaStatus(raw: String): String = when (raw.uppercase(Locale.ROOT)) {
-    "ONGOING" -> "Ongoing"
-    "COMPLETED" -> "Completed"
-    "LICENSED" -> "Licensed"
-    "PUBLISHING_FINISHED" -> "Publishing finished"
-    "CANCELLED" -> "Cancelled"
-    "ON_HIATUS" -> "On hiatus"
-    else -> "Unknown"
-}
+fun formatMangaStatus(raw: String, lang: AppLanguage = AppI18n.currentLanguage): String =
+    SharedLabels.mangaStatus(raw, lang)
 
 /**
  * Infers a smart default reading mode based on Suwayomi shelf/category names.
@@ -316,8 +322,5 @@ fun sortMangaChaptersAscending(chapters: List<MangaChapterEntity>): List<MangaCh
 fun sortMangaChaptersDescending(chapters: List<MangaChapterEntity>): List<MangaChapterEntity> =
     sortMangaChaptersAscending(chapters).asReversed()
 
-fun formatChapterNumber(chapterNumber: Float): String {
-    if (chapterNumber < 0f) return ""
-    val intPart = chapterNumber.toInt()
-    return if (chapterNumber == intPart.toFloat()) "Ch. $intPart" else "Ch. ${"%.1f".format(Locale.US, chapterNumber)}"
-}
+fun formatChapterNumber(chapterNumber: Float, lang: AppLanguage = AppI18n.currentLanguage): String =
+    SharedLabels.chapterNumber(chapterNumber, lang)
