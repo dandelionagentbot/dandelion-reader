@@ -6,6 +6,7 @@ import app.dandelion.reader.data.downloadFormats
 import app.dandelion.reader.data.readable
 import app.dandelion.reader.epub.EpubBlock
 import app.dandelion.reader.epub.EpubBook
+import app.dandelion.reader.epub.EpubCustomFonts
 import app.dandelion.reader.epub.InvalidEpub
 import app.dandelion.reader.network.OpdsParser
 import org.junit.Assert.*
@@ -203,5 +204,61 @@ class EpubAndOpdsFormatTest {
         val octetEpub = feed.books[2]
         assertTrue(octetEpub.readable)
         assertEquals("https://cwa.example.com/opds/download/12/epub/", octetEpub.epubUrl)
+    }
+
+    @Test
+    fun customTtfFontManagerValidatesImportsListsAndDeletesSafely() {
+        val fontsDir = File(temp.root, "fonts")
+
+        // Header checks
+        assertTrue(EpubCustomFonts.isValidFontHeader(byteArrayOf(0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0)))
+        assertTrue(EpubCustomFonts.isValidFontHeader("OTTO00000000".toByteArray()))
+        assertTrue(EpubCustomFonts.isValidFontHeader("true00000000".toByteArray()))
+        assertTrue(EpubCustomFonts.isValidFontHeader("ttcf00000000".toByteArray()))
+        assertFalse(EpubCustomFonts.isValidFontHeader("not a font file".toByteArray()))
+
+        // Reject invalid file
+        val invalid = EpubCustomFonts.importFont(
+            source = "plain text".byteInputStream(),
+            originalFileName = "broken.ttf",
+            fontsDir = fontsDir,
+        )
+        assertTrue(invalid.isFailure)
+        assertTrue(EpubCustomFonts.listCustomFonts(fontsDir).isEmpty())
+
+        // Import valid synthetic TrueType header payload
+        val fakeTtf = ByteArray(64).apply {
+            this[0] = 0x00; this[1] = 0x01; this[2] = 0x00; this[3] = 0x00
+        }
+        val imported = EpubCustomFonts.importFont(
+            source = fakeTtf.inputStream(),
+            originalFileName = "Literata_Regular.ttf",
+            fontsDir = fontsDir,
+        ).getOrThrow()
+        assertEquals("Literata_Regular.ttf", imported.fileName)
+        assertEquals("Literata Regular", imported.displayName)
+        assertTrue(imported.file.isFile)
+
+        // Stored key & path traversal safety
+        val key = EpubCustomFonts.storedKey(imported.fileName)
+        assertEquals("CUSTOM:Literata_Regular.ttf", key)
+        assertEquals("Literata_Regular.ttf", EpubCustomFonts.customFileNameOrNull(key))
+        assertNull(EpubCustomFonts.customFileNameOrNull("CUSTOM:../evil.ttf"))
+        assertNull(EpubCustomFonts.customFileNameOrNull("SERIF"))
+        assertEquals(imported.file.canonicalFile, EpubCustomFonts.resolveStoredFontFile(key, fontsDir)?.canonicalFile)
+
+        // Duplicate import gets unique name
+        val dup = EpubCustomFonts.importFont(
+            source = fakeTtf.inputStream(),
+            originalFileName = "Literata_Regular.ttf",
+            fontsDir = fontsDir,
+        ).getOrThrow()
+        assertEquals("Literata_Regular (2).ttf", dup.fileName)
+        assertEquals(2, EpubCustomFonts.listCustomFonts(fontsDir).size)
+
+        // Delete font
+        assertTrue(EpubCustomFonts.deleteFont(imported.fileName, fontsDir))
+        assertFalse(EpubCustomFonts.deleteFont("../outside.ttf", fontsDir))
+        assertEquals(1, EpubCustomFonts.listCustomFonts(fontsDir).size)
     }
 }

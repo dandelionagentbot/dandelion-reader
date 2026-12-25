@@ -7,9 +7,12 @@ import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.ShelfmarkConnection
 import app.dandelion.reader.network.SuwayomiAuthMode
 import app.dandelion.reader.network.SuwayomiConnection
+import app.dandelion.reader.epub.EpubCustomFonts
+import app.dandelion.reader.reader.DesktopCustomFontLoader
 import app.dandelion.reader.reader.DesktopEpubReader
 import app.dandelion.reader.reader.DesktopPdfReader
 import app.dandelion.reader.reader.ReaderLeftTab
+import app.dandelion.reader.reader.ReaderZoomPreset
 import app.dandelion.reader.ui.DesktopDestination
 import app.dandelion.reader.ui.DesktopDandelionTheme
 import kotlinx.coroutines.delay
@@ -136,7 +139,7 @@ fun main(args: Array<String>) {
             }
         }
 
-        // 8. Desktop EPUB Reader — Foliate-style 2-Column Spread + Hierarchical TOC Sidebar
+        // 8. Desktop EPUB Reader — Unified Rail + Foliate-style 2-Column Spread + Hierarchical TOC Sidebar
         val epubBook = requireNotNull(container.db.getLibraryBook("book:botanical-essays"))
         container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.DOUBLE_PAGE, pageTheme = PageTheme.SEPIA, readerMiniHud = false) }
         renderPng(File(outDir, "08-epub-reader-spread.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
@@ -152,13 +155,95 @@ fun main(args: Array<String>) {
                     onRecordSession = {},
                     onToggleFullscreen = {},
                     onClose = {},
+                    fontsDir = paths.fontsDir,
                     initialLeftPanelTab = ReaderLeftTab.TOC,
                     initialLeftPanelOpen = true,
                 )
             }
         }
 
-        println("Rendered 8 desktop screenshots into ${outDir.absolutePath}")
+        // 9. Desktop EPUB Reader — Display Settings with Custom .ttf Font Imported & Active
+        val sampleTtf = listOf(
+            File("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            File("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+        ).firstOrNull { it.isFile }
+        val importedFont = sampleTtf?.let {
+            EpubCustomFonts.importFontFile(it, paths.fontsDir, DesktopCustomFontLoader::validate).getOrNull()
+        }
+        val activeFontKey = importedFont?.let { EpubCustomFonts.storedKey(it.fileName) } ?: "SERIF"
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.DOUBLE_PAGE,
+                pageTheme = PageTheme.ORIGINAL,
+                epubFontFamily = activeFontKey,
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "09-epub-reader-custom-ttf-settings.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopEpubReader(
+                    book = epubBook.book,
+                    epubFile = sampleEpub,
+                    initialProgress = ReadingProgress("book:botanical-essays", page = 0, pageCount = 3, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    fontsDir = paths.fontsDir,
+                    initialLeftPanelTab = ReaderLeftTab.DISPLAY,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+
+        // 10. Desktop PDF Reader — Fit Width (Fill Screen Horizontally)
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.BOOK, pageTheme = PageTheme.ORIGINAL, readerMiniHud = false) }
+        renderPng(File(outDir, "10-pdf-reader-fit-width.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = fieldBook.book,
+                    pdfFile = samplePdf,
+                    initialProgress = ReadingProgress("book:field-notes", page = 0, pageCount = 6, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.TOC,
+                    initialLeftPanelOpen = false,
+                    initialZoomPreset = ReaderZoomPreset.FIT_WIDTH,
+                )
+            }
+        }
+
+        // 11. Desktop PDF Reader — Fit Height (Fill Screen Vertically)
+        renderPng(File(outDir, "11-pdf-reader-fit-height.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = fieldBook.book,
+                    pdfFile = samplePdf,
+                    initialProgress = ReadingProgress("book:field-notes", page = 0, pageCount = 6, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.TOC,
+                    initialLeftPanelOpen = false,
+                    initialZoomPreset = ReaderZoomPreset.FIT_HEIGHT,
+                )
+            }
+        }
+
+        println("Rendered 11 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()

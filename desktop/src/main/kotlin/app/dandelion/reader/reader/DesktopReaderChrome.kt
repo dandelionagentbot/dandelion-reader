@@ -14,17 +14,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.platform.Font as PlatformFileFont
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.Symbols
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 @Composable
@@ -715,4 +722,299 @@ internal fun computeCenteredColumnZoomScroll(
     val newCenter = (newColW + startPadPx - endPadPx) / 2f
     val dxFromCenter = (currentScrollPx + cursorPx) - oldCenter
     return (newCenter + dxFromCenter * ratio - cursorPx).roundToInt().coerceAtLeast(0)
+}
+
+/**
+ * 3-state zoom preset cycle for the reader zoom percentage button:
+ * 100% -> Fit Width (fill screen horizontally) -> Fit Height (fill screen vertically) -> 100%.
+ */
+enum class ReaderZoomPreset {
+    ACTUAL_100,
+    FIT_WIDTH,
+    FIT_HEIGHT,
+    CUSTOM,
+}
+
+fun nextZoomPreset(current: ReaderZoomPreset): ReaderZoomPreset = when (current) {
+    ReaderZoomPreset.ACTUAL_100 -> ReaderZoomPreset.FIT_WIDTH
+    ReaderZoomPreset.FIT_WIDTH -> ReaderZoomPreset.FIT_HEIGHT
+    ReaderZoomPreset.FIT_HEIGHT -> ReaderZoomPreset.ACTUAL_100
+    ReaderZoomPreset.CUSTOM -> ReaderZoomPreset.ACTUAL_100
+}
+
+fun ReaderZoomPreset.toastLabel(zoom: Float): String {
+    val pct = "${(zoom * 100f).roundToInt()}%"
+    return when (this) {
+        ReaderZoomPreset.ACTUAL_100 -> tr("Zoom: 100%", "Zoom: 100%")
+        ReaderZoomPreset.FIT_WIDTH -> tr("Fit width ($pct)", "Ajustar al ancho ($pct)")
+        ReaderZoomPreset.FIT_HEIGHT -> tr("Fit height ($pct)", "Ajustar al alto ($pct)")
+        ReaderZoomPreset.CUSTOM -> tr("Zoom: $pct", "Zoom: $pct")
+    }
+}
+
+/**
+ * Computes the exact zoom multiplier needed to fill [viewportW] horizontally or [viewportH] vertically
+ * for a page/spread whose baseline 100% dimensions are [baseContentW] x [baseContentH] plus [fixedGapW]
+ * (the non-scaled gap between paired pages).
+ */
+internal fun computeFitZoom(
+    preset: ReaderZoomPreset,
+    viewportW: Float,
+    viewportH: Float,
+    baseContentW: Float,
+    baseContentH: Float,
+    fixedGapW: Float = 0f,
+    minZoom: Float = 0.25f,
+    maxZoom: Float = 6.0f,
+): Float = when (preset) {
+    ReaderZoomPreset.ACTUAL_100 -> 1f
+    ReaderZoomPreset.FIT_WIDTH -> {
+        val availW = (viewportW - fixedGapW - 2f).coerceAtLeast(40f)
+        (availW / baseContentW.coerceAtLeast(1f)).coerceIn(minZoom, maxZoom)
+    }
+    ReaderZoomPreset.FIT_HEIGHT -> {
+        val availH = (viewportH - 2f).coerceAtLeast(40f)
+        (availH / baseContentH.coerceAtLeast(1f)).coerceIn(minZoom, maxZoom)
+    }
+    ReaderZoomPreset.CUSTOM -> 1f
+}
+
+/** Shared 56dp left-rail icon button across PDF, EPUB, and Manga desktop readers. */
+@Composable
+internal fun ReaderRailIconButton(
+    icon: ImageVector,
+    tooltip: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) Ink.Raised else Color.Transparent)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = tooltip,
+            tint = if (active) Ink.Accent else Ink.Muted,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+/**
+ * Unified zoom percentage button + zoom-in/zoom-out rail controls.
+ * Clicking the percentage pill cycles 100% -> Fit Width -> Fit Height -> 100%.
+ */
+@Composable
+internal fun ReaderRailZoomControls(
+    zoom: Float,
+    preset: ReaderZoomPreset,
+    onCyclePreset: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    zoomInTooltip: String = t("Zoom in (Ctrl++)", "Acercar (Ctrl++)"),
+    zoomOutTooltip: String = t("Zoom out (Ctrl+-)", "Alejar (Ctrl+-)"),
+) {
+    val isFitPreset = preset == ReaderZoomPreset.FIT_WIDTH || preset == ReaderZoomPreset.FIT_HEIGHT
+    val badge = when (preset) {
+        ReaderZoomPreset.FIT_WIDTH -> t("Width", "Ancho")
+        ReaderZoomPreset.FIT_HEIGHT -> t("Height", "Alto")
+        else -> null
+    }
+    Column(
+        modifier = Modifier
+            .width(46.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFitPreset) Ink.Accent.copy(alpha = 0.14f) else Ink.Raised.copy(alpha = 0.55f))
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onCyclePreset)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "${(zoom * 100f).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (isFitPreset) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (isFitPreset) Ink.Accent else Ink.Text,
+            maxLines = 1,
+            softWrap = false,
+        )
+        if (badge != null) {
+            Text(
+                text = badge,
+                fontSize = 9.sp,
+                lineHeight = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = Ink.Accent,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+    ReaderRailIconButton(Symbols.Add, zoomInTooltip, onClick = onZoomIn)
+    ReaderRailIconButton(Symbols.Minus, zoomOutTooltip, onClick = onZoomOut)
+}
+
+/** Unified docked left-panel container used by both Desktop PDF and EPUB readers. */
+@Composable
+internal fun DesktopReaderLeftPanelShell(
+    title: String,
+    subtitle: String,
+    widthDp: Float,
+    onClose: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        color = Ink.Background,
+        modifier = Modifier.width(widthDp.dp).fillMaxHeight(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Ink.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Symbols.Close,
+                        contentDescription = t("Close panel", "Cerrar panel"),
+                        tint = Ink.Muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = Ink.Line)
+            Spacer(Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+/** Unified top-end return pill after TOC / internal link / search jumps. */
+@Composable
+internal fun BoxScope.DesktopReaderReturnPill(
+    label: String,
+    onReturn: () -> Unit,
+    onDismiss: (() -> Unit)? = null,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Ink.Surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, Ink.Line),
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = if (onDismiss != null) 6.dp else 14.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(onClick = onReturn)
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Symbols.Back, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Text)
+            }
+            if (onDismiss != null) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
+                    Icon(Symbols.Close, t("Dismiss", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(13.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Unified top-start Mini-HUD overlay across PDF and EPUB readers. */
+@Composable
+internal fun BoxScope.DesktopReaderMiniHud(label: String) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFFEAECE6),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/** Unified bottom-end toast notification across PDF and EPUB readers. */
+@Composable
+internal fun BoxScope.DesktopReaderToast(message: String) {
+    Surface(
+        color = Ink.Raised,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Ink.Line),
+        modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+    ) {
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = Ink.Text,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/**
+ * Loads and caches custom `.ttf`/`.otf` [FontFamily] instances on Compose Desktop (Skiko).
+ */
+object DesktopCustomFontLoader {
+    private val cache = ConcurrentHashMap<String, FontFamily>()
+
+    fun validate(file: File): Boolean = runCatching {
+        java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, file)
+        true
+    }.getOrDefault(false)
+
+    fun load(file: File): FontFamily? {
+        if (!file.isFile || file.length() <= 12) return null
+        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        cache[key]?.let { return it }
+        return runCatching {
+            // Validate with AWT first so corrupt fonts never crash Skiko native layer
+            java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, file)
+            val family = FontFamily(
+                PlatformFileFont(file = file, weight = FontWeight.Normal, style = FontStyle.Normal),
+                PlatformFileFont(file = file, weight = FontWeight.Medium, style = FontStyle.Normal),
+                PlatformFileFont(file = file, weight = FontWeight.SemiBold, style = FontStyle.Normal),
+                PlatformFileFont(file = file, weight = FontWeight.Bold, style = FontStyle.Normal),
+                PlatformFileFont(file = file, weight = FontWeight.Normal, style = FontStyle.Italic),
+                PlatformFileFont(file = file, weight = FontWeight.Bold, style = FontStyle.Italic),
+            )
+            cache[key] = family
+            family
+        }.getOrNull()
+    }
 }

@@ -34,11 +34,14 @@ enum class EpubFontFamily(val label: String, val composeFamily: FontFamily) {
 
 data class EpubTypography(
     val fontFamily: EpubFontFamily = EpubFontFamily.SERIF,
+    val customFontFamily: FontFamily? = null,
+    val customFontKey: String? = null,
     val fontSizeSp: Float = 18f,
     val lineHeightMultiplier: Float = 1.55f,
     val marginLevel: Int = 1, // 0 = Compact, 1 = Comfortable, 2 = Wide
     val justify: Boolean = true,
 ) {
+    val resolvedFontFamily: FontFamily get() = customFontFamily ?: fontFamily.composeFamily
     val clampedFontSizeSp: Float get() = fontSizeSp.coerceIn(13f, 32f)
     val clampedLineHeight: Float get() = lineHeightMultiplier.coerceIn(1.2f, 2.1f)
     val clampedMarginLevel: Int get() = marginLevel.coerceIn(0, 2)
@@ -184,7 +187,7 @@ object EpubPaginator {
         }
         val size = (base * scale).sp
         return TextStyle(
-            fontFamily = typography.fontFamily.composeFamily,
+            fontFamily = typography.resolvedFontFamily,
             fontSize = size,
             lineHeight = (base * scale * 1.28f).sp,
             fontWeight = FontWeight.SemiBold,
@@ -208,7 +211,7 @@ object EpubPaginator {
             EpubTextAlign.DEFAULT -> if (typography.justify) TextAlign.Justify else TextAlign.Start
         }
         return TextStyle(
-            fontFamily = typography.fontFamily.composeFamily,
+            fontFamily = typography.resolvedFontFamily,
             fontSize = base.sp,
             lineHeight = (base * typography.clampedLineHeight).sp,
             fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
