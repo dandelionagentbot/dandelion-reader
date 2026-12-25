@@ -69,7 +69,7 @@ enum class ReaderLeftTab(val label: String) {
 }
 
 @Composable
-private fun ReaderLeftTab.localizedLabel(): String = when (this) {
+internal fun ReaderLeftTab.localizedLabel(): String = when (this) {
     ReaderLeftTab.TOC -> t("Contents", "Índice")
     ReaderLeftTab.BOOKMARKS -> t("Bookmarks", "Marcadores")
     ReaderLeftTab.SEARCH -> t("Search", "Buscar")
@@ -92,9 +92,11 @@ fun DesktopPdfReader(
     initialLeftPanelTab: ReaderLeftTab? = null,
     initialLeftPanelOpen: Boolean? = null,
     initialSearchQuery: String = "",
+    initialZoomPreset: ReaderZoomPreset = ReaderZoomPreset.ACTUAL_100,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val density = LocalDensity.current
     val focusRequester = remember { FocusRequester() }
 
     var engine by remember(pdfFile) { mutableStateOf<DesktopPdfEngine?>(null) }
@@ -111,7 +113,9 @@ fun DesktopPdfReader(
     var progressBarPosition by remember { mutableStateOf(preferences.readerProgressBarPosition) }
 
     var currentPage by remember { mutableStateOf((initialProgress?.page ?: 0).coerceAtLeast(0)) }
-    var zoom by remember { mutableStateOf(1f) }
+    var zoomPreset by remember { mutableStateOf(initialZoomPreset) }
+    var customZoom by remember { mutableStateOf(1f) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var leftPanelOpen by remember { mutableStateOf(initialLeftPanelOpen ?: preferences.readerLeftPanelOpen) }
     var leftTab by remember { mutableStateOf(initialLeftPanelTab ?: ReaderLeftTab.TOC) }
     var returnPage by remember { mutableStateOf<Int?>(null) }
@@ -290,6 +294,73 @@ fun DesktopPdfReader(
     val backdrop = DesktopPageThemeFilter.backdropColor(pageTheme)
     val isRtlMode = mode == ReadingMode.BOOK_RTL || (paired && doublePageRtl)
 
+    val canvasWDp = with(density) { canvasSize.width.toDp().value }.coerceAtLeast(160f)
+    val canvasHDp = with(density) { canvasSize.height.toDp().value }.coerceAtLeast(160f)
+    val pagedTopPadDp = if (progressBarPosition == ReaderProgressBarPosition.TOP) 74f else 22f
+    val pagedBotPadDp = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76f else 22f
+    val pagedStartPadDp = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68f else 32f
+    val pagedEndPadDp = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68f else 32f
+
+    fun fitZoomFor(preset: ReaderZoomPreset): Float {
+        if (preset == ReaderZoomPreset.ACTUAL_100) return 1f
+        if (preset == ReaderZoomPreset.CUSTOM) return customZoom
+        if (eng == null || canvasSize.width <= 0 || canvasSize.height <= 0) return 1f
+        return if (mode == ReadingMode.CONTINUOUS) {
+            val sz = eng.effectivePageSize(currentPage, cropMargins)
+            val aspect = sz.width / sz.height.coerceAtLeast(1f)
+            val baseW = 820f
+            val baseH = baseW / aspect.coerceAtLeast(0.1f)
+            computeFitZoom(preset, canvasWDp, canvasHDp, baseW, baseH)
+        } else {
+            val spread = spreads.getOrNull(currentSlot) ?: DoublePageSpread(listOf(currentPage))
+            val comfortW = (canvasWDp - pagedStartPadDp - pagedEndPadDp).coerceAtLeast(160f)
+            val comfortH = (canvasHDp - pagedTopPadDp - pagedBotPadDp).coerceAtLeast(240f)
+            val gapW = if (spread.pageIndices.size == 2) 10f else 0f
+            val perPageW = if (spread.pageIndices.size == 2) (comfortW - gapW) / 2f else comfortW
+            var sumBaseW = 0f
+            var maxBaseH = 0f
+            for (p in spread.pageIndices) {
+                val sz = eng.effectivePageSize(p, cropMargins)
+                val aspect = sz.width / sz.height.coerceAtLeast(1f)
+                val bH = min(comfortH, perPageW / aspect)
+                sumBaseW += bH * aspect
+                maxBaseH = max(maxBaseH, bH)
+            }
+            computeFitZoom(preset, canvasWDp, canvasHDp, sumBaseW, maxBaseH, fixedGapW = gapW)
+        }
+    }
+
+    val effectiveZoom = when (zoomPreset) {
+        ReaderZoomPreset.ACTUAL_100 -> 1f
+        ReaderZoomPreset.FIT_WIDTH -> fitZoomFor(ReaderZoomPreset.FIT_WIDTH)
+        ReaderZoomPreset.FIT_HEIGHT -> fitZoomFor(ReaderZoomPreset.FIT_HEIGHT)
+        ReaderZoomPreset.CUSTOM -> customZoom
+    }
+
+    fun setCustomZoom(target: Float) {
+        customZoom = target.coerceIn(0.25f, 6.0f)
+        zoomPreset = ReaderZoomPreset.CUSTOM
+    }
+
+    fun cycleZoomPreset() {
+        val next = nextZoomPreset(zoomPreset)
+        zoomPreset = next
+        val nextZoom = fitZoomFor(next)
+        if (next == ReaderZoomPreset.ACTUAL_100) customZoom = 1f
+        toastMessage = next.toastLabel(nextZoom)
+    }
+
+    fun toggleLeftTab(tab: ReaderLeftTab) {
+        if (leftPanelOpen && leftTab == tab) {
+            leftPanelOpen = false
+            onUpdatePreferences { it.copy(readerLeftPanelOpen = false) }
+        } else {
+            leftPanelOpen = true
+            leftTab = tab
+            onUpdatePreferences { it.copy(readerLeftPanelOpen = true) }
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -310,13 +381,15 @@ fun DesktopPdfReader(
                         true
                     }
                     ev.isCtrlPressed && (ev.key == Key.Equals || ev.key == Key.NumPadAdd) -> {
-                        zoom = (zoom + 0.15f).coerceAtMost(4.0f); true
+                        setCustomZoom(effectiveZoom + 0.15f); true
                     }
                     ev.isCtrlPressed && (ev.key == Key.Minus || ev.key == Key.NumPadSubtract) -> {
-                        zoom = (zoom - 0.15f).coerceAtLeast(0.5f); true
+                        setCustomZoom(effectiveZoom - 0.15f); true
                     }
                     ev.isCtrlPressed && ev.key == Key.Zero -> {
-                        zoom = 1f; true
+                        zoomPreset = ReaderZoomPreset.ACTUAL_100
+                        customZoom = 1f
+                        true
                     }
                     ev.key == Key.F11 -> {
                         onToggleFullscreen(); true
@@ -346,7 +419,7 @@ fun DesktopPdfReader(
             },
     ) {
         // =====================================================================
-        // Left Column Tool Strip (all reader actions moved to left column!)
+        // Left Column Tool Strip (unified across PDF & EPUB readers)
         // =====================================================================
         Surface(
             color = Ink.Surface,
@@ -363,37 +436,25 @@ fun DesktopPdfReader(
                     icon = Symbols.Toc,
                     tooltip = t("Table of Contents", "Índice"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.TOC,
-                    onClick = {
-                        if (leftPanelOpen && leftTab == ReaderLeftTab.TOC) leftPanelOpen = false
-                        else { leftPanelOpen = true; leftTab = ReaderLeftTab.TOC }
-                    },
+                    onClick = { toggleLeftTab(ReaderLeftTab.TOC) },
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Bookmark,
                     tooltip = t("Bookmarks", "Marcadores"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.BOOKMARKS,
-                    onClick = {
-                        if (leftPanelOpen && leftTab == ReaderLeftTab.BOOKMARKS) leftPanelOpen = false
-                        else { leftPanelOpen = true; leftTab = ReaderLeftTab.BOOKMARKS }
-                    },
+                    onClick = { toggleLeftTab(ReaderLeftTab.BOOKMARKS) },
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Search,
                     tooltip = t("Search in book (Ctrl+F)", "Buscar en el libro (Ctrl+F)"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.SEARCH,
-                    onClick = {
-                        if (leftPanelOpen && leftTab == ReaderLeftTab.SEARCH) leftPanelOpen = false
-                        else { leftPanelOpen = true; leftTab = ReaderLeftTab.SEARCH }
-                    },
+                    onClick = { toggleLeftTab(ReaderLeftTab.SEARCH) },
                 )
                 ReaderRailIconButton(
                     icon = Symbols.Settings,
                     tooltip = t("Reading & Display settings", "Ajustes de lectura y visualización"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY,
-                    onClick = {
-                        if (leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY) leftPanelOpen = false
-                        else { leftPanelOpen = true; leftTab = ReaderLeftTab.DISPLAY }
-                    },
+                    onClick = { toggleLeftTab(ReaderLeftTab.DISPLAY) },
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
@@ -444,15 +505,14 @@ fun DesktopPdfReader(
 
                 Spacer(Modifier.weight(1f))
 
-                // Zoom controls & File actions
-                Text(
-                    text = "${(zoom * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Ink.Muted,
-                    modifier = Modifier.clickable { zoom = 1f }.padding(vertical = 2.dp),
+                // Zoom controls (click % to cycle 100% -> Fit Width -> Fit Height) & File actions
+                ReaderRailZoomControls(
+                    zoom = effectiveZoom,
+                    preset = zoomPreset,
+                    onCyclePreset = ::cycleZoomPreset,
+                    onZoomIn = { setCustomZoom(effectiveZoom + 0.15f) },
+                    onZoomOut = { setCustomZoom(effectiveZoom - 0.15f) },
                 )
-                ReaderRailIconButton(Symbols.Add, t("Zoom in (Ctrl++)", "Acercar (Ctrl++)"), onClick = { zoom = (zoom + 0.15f).coerceAtMost(4f) })
-                ReaderRailIconButton(Symbols.Minus, t("Zoom out (Ctrl+-)", "Alejar (Ctrl+-)"), onClick = { zoom = (zoom - 0.15f).coerceAtLeast(0.5f) })
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
                 ReaderRailIconButton(Symbols.Export, t("Reveal PDF in Explorer", "Mostrar PDF en el explorador"), onClick = { WindowsPlatform.openInFileManager(pdfFile) })
             }
@@ -466,37 +526,15 @@ fun DesktopPdfReader(
             var leftPanelWidthDp by remember(preferences.readerPanelWidthDp) {
                 mutableStateOf(preferences.effectiveReaderPanelWidthDp.toFloat())
             }
-            Surface(
-                color = Ink.Background,
-                modifier = Modifier.width(leftPanelWidthDp.dp).fillMaxHeight(),
+            DesktopReaderLeftPanelShell(
+                title = book.title,
+                subtitle = leftTab.localizedLabel() + if (pageCount > 0) " · ${t("Page ${currentPage + 1} / $pageCount", "Página ${currentPage + 1} / $pageCount")}" else "",
+                widthDp = leftPanelWidthDp,
+                onClose = {
+                    leftPanelOpen = false
+                    onUpdatePreferences { it.copy(readerLeftPanelOpen = false) }
+                },
             ) {
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = book.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Ink.Text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = leftTab.localizedLabel() + if (pageCount > 0) " · ${t("Page ${currentPage + 1} / $pageCount", "Página ${currentPage + 1} / $pageCount")}" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Ink.Muted,
-                            )
-                        }
-                        IconButton(onClick = { leftPanelOpen = false }, modifier = Modifier.size(28.dp)) {
-                            Icon(Symbols.Close, contentDescription = t("Close panel", "Cerrar panel"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider(color = Ink.Line)
-                    Spacer(Modifier.height(12.dp))
 
                     when (leftTab) {
                         ReaderLeftTab.TOC -> {
@@ -735,7 +773,6 @@ fun DesktopPdfReader(
                             }
                         }
                     }
-                }
             }
             ResizablePanelDivider(
                 currentWidthDp = leftPanelWidthDp,
@@ -759,7 +796,10 @@ fun DesktopPdfReader(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .onSizeChanged { wide = it.width > it.height }
+                .onSizeChanged {
+                    canvasSize = it
+                    wide = it.width > it.height
+                }
                 .background(backdrop)
                 .pointerInput(Unit) {
                     detectTapGestures {
@@ -823,9 +863,18 @@ fun DesktopPdfReader(
 
                     val contTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 72.dp else 24.dp
                     val contBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76.dp else 24.dp
-                    val contStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 36.dp
-                    val contEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 36.dp
-                    val density = LocalDensity.current
+                    val contStartPad = if (zoomPreset == ReaderZoomPreset.ACTUAL_100) {
+                        if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 36.dp
+                    } else 0.dp
+                    val contEndPad = if (zoomPreset == ReaderZoomPreset.ACTUAL_100) {
+                        if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 36.dp
+                    } else 0.dp
+
+                    LaunchedEffect(zoomPreset) {
+                        if (zoomPreset != ReaderZoomPreset.CUSTOM) {
+                            contHScroll.scrollTo(0)
+                        }
+                    }
 
                     BoxWithConstraints(
                         modifier = Modifier
@@ -835,9 +884,9 @@ fun DesktopPdfReader(
                                 val change = ev.changes.firstOrNull() ?: return@onPointerEvent
                                 if (!ev.keyboardModifiers.isCtrlPressed) return@onPointerEvent
                                 val deltaY = change.scrollDelta.y
-                                val oldZoom = zoom
+                                val oldZoom = effectiveZoom
                                 val factor = (1f - deltaY * 0.14f).coerceIn(0.65f, 1.45f)
-                                val newZoom = (oldZoom * factor).coerceIn(0.5f, 4.0f)
+                                val newZoom = (oldZoom * factor).coerceIn(0.25f, 6.0f)
                                 if (abs(newZoom - oldZoom) > 0.001f) {
                                     val ratio = newZoom / oldZoom
                                     val vpW = contViewportSize.width.toFloat().coerceAtLeast(1f)
@@ -869,12 +918,12 @@ fun DesktopPdfReader(
                                         pendingContPrevW = contContentWidth
                                         pendingContZoom = Triple(hitItem.index, targetOffset, targetX)
                                     }
-                                    zoom = newZoom
+                                    setCustomZoom(newZoom)
                                 }
                                 change.consume()
                             },
                     ) {
-                        val pageWidthDp = (820f * zoom).dp
+                        val pageWidthDp = (820f * effectiveZoom).dp
                         val columnWidthDp = maxOf(maxWidth, pageWidthDp + contStartPad + contEndPad)
                         Box(
                             modifier = Modifier
@@ -935,9 +984,11 @@ fun DesktopPdfReader(
                     var pagedContentSize by remember { mutableStateOf(IntSize.Zero) }
                     var pendingZoomScroll by remember { mutableStateOf<Triple<Int, Int, IntSize>?>(null) }
 
-                    LaunchedEffect(currentSlot) {
-                        pagedHScroll.scrollTo(0)
-                        pagedVScroll.scrollTo(0)
+                    LaunchedEffect(currentSlot, zoomPreset) {
+                        if (zoomPreset != ReaderZoomPreset.CUSTOM) {
+                            pagedHScroll.scrollTo(0)
+                            pagedVScroll.scrollTo(0)
+                        }
                     }
 
                     LaunchedEffect(pendingZoomScroll) {
@@ -952,22 +1003,21 @@ fun DesktopPdfReader(
                         pendingZoomScroll = null
                     }
 
-                    val pagedTopPad = if (progressBarPosition == ReaderProgressBarPosition.TOP) 74.dp else 22.dp
-                    val pagedBotPad = if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 76.dp else 22.dp
-                    val pagedStartPad = if (progressBarPosition == ReaderProgressBarPosition.LEFT) 68.dp else 32.dp
-                    val pagedEndPad = if (progressBarPosition == ReaderProgressBarPosition.RIGHT) 68.dp else 32.dp
+                    val pagedTopPad = pagedTopPadDp.dp
+                    val pagedBotPad = pagedBotPadDp.dp
+                    val pagedStartPad = pagedStartPadDp.dp
+                    val pagedEndPad = pagedEndPadDp.dp
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = pagedStartPad, end = pagedEndPad, top = pagedTopPad, bottom = pagedBotPad)
                             .onSizeChanged { pagedViewportSize = it }
                             .onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { ev ->
                                 val change = ev.changes.firstOrNull() ?: return@onPointerEvent
                                 if (!ev.keyboardModifiers.isCtrlPressed) return@onPointerEvent
                                 val deltaY = change.scrollDelta.y
-                                val oldZoom = zoom
+                                val oldZoom = effectiveZoom
                                 val factor = (1f - deltaY * 0.14f).coerceIn(0.65f, 1.45f)
-                                val newZoom = (oldZoom * factor).coerceIn(0.5f, 4.0f)
+                                val newZoom = (oldZoom * factor).coerceIn(0.25f, 6.0f)
                                 if (abs(newZoom - oldZoom) > 0.001f) {
                                     val ratio = newZoom / oldZoom
                                     val targetX = computeCursorZoomScroll(
@@ -985,55 +1035,67 @@ fun DesktopPdfReader(
                                         ratio = ratio,
                                     )
                                     pendingZoomScroll = Triple(targetX, targetY, pagedContentSize)
-                                    zoom = newZoom
+                                    setCustomZoom(newZoom)
                                 }
                                 change.consume()
                             },
-                        contentAlignment = Alignment.Center,
                     ) {
-                        val availW = maxWidth
-                        val availH = maxHeight.coerceAtLeast(240.dp)
+                        val comfortW = (maxWidth - pagedStartPad - pagedEndPad).coerceAtLeast(160.dp)
+                        val comfortH = (maxHeight - pagedTopPad - pagedBotPad).coerceAtLeast(240.dp)
                         Box(
                             modifier = Modifier
-                                .horizontalScroll(pagedHScroll)
-                                .verticalScroll(pagedVScroll),
+                                .fillMaxSize()
+                                .then(
+                                    if (zoomPreset == ReaderZoomPreset.ACTUAL_100) {
+                                        Modifier.padding(start = pagedStartPad, end = pagedEndPad, top = pagedTopPad, bottom = pagedBotPad)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.onSizeChanged { pagedContentSize = it },
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Box(
+                                modifier = Modifier
+                                    .horizontalScroll(pagedHScroll)
+                                    .verticalScroll(pagedVScroll),
                             ) {
-                                for (p in orderedPages) {
-                                    val size = eng.effectivePageSize(p, cropMargins)
-                                    val aspect = size.width / size.height.coerceAtLeast(1f)
-                                    val perPageMaxW = if (orderedPages.size == 2) (availW - 10.dp) / 2f else availW
-                                    val fitH = min(availH.value, perPageMaxW.value / aspect) * zoom
-                                    val fitW = fitH * aspect
-                                    PdfPageSurface(
-                                        engine = eng,
-                                        pageIndex = p,
-                                        pageTheme = pageTheme,
-                                        cropMargins = cropMargins,
-                                        maxWidthDp = fitW.dp,
-                                        onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
-                                        onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
-                                        hasSelection = hasSelection,
-                                        onClearSelection = clearSelection,
-                                        searchMatches = searchResults.filter { it.page == p },
-                                        activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
-                                        selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
-                                        onTextSelected = { text, rects ->
-                                            selectedText = text
-                                            selectedBounds = if (text.isBlank()) null else p to rects
-                                        },
-                                        onLinkClicked = { link ->
-                                            clearSelection()
-                                            when (val t = link.target) {
-                                                is PdfLinkTarget.InternalPage -> jumpToPage(t.page, recordReturn = true)
-                                                is PdfLinkTarget.ExternalUri -> WindowsPlatform.openExternalUri(t.uri)
-                                            }
-                                        },
-                                    )
+                                Row(
+                                    modifier = Modifier.onSizeChanged { pagedContentSize = it },
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    for (p in orderedPages) {
+                                        val size = eng.effectivePageSize(p, cropMargins)
+                                        val aspect = size.width / size.height.coerceAtLeast(1f)
+                                        val perPageMaxW = if (orderedPages.size == 2) (comfortW - 10.dp) / 2f else comfortW
+                                        val fitH = min(comfortH.value, perPageMaxW.value / aspect) * effectiveZoom
+                                        val fitW = fitH * aspect
+                                        PdfPageSurface(
+                                            engine = eng,
+                                            pageIndex = p,
+                                            pageTheme = pageTheme,
+                                            cropMargins = cropMargins,
+                                            maxWidthDp = fitW.dp,
+                                            onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
+                                            onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
+                                            hasSelection = hasSelection,
+                                            onClearSelection = clearSelection,
+                                            searchMatches = searchResults.filter { it.page == p },
+                                            activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
+                                            selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
+                                            onTextSelected = { text, rects ->
+                                                selectedText = text
+                                                selectedBounds = if (text.isBlank()) null else p to rects
+                                            },
+                                            onLinkClicked = { link ->
+                                                clearSelection()
+                                                when (val t = link.target) {
+                                                    is PdfLinkTarget.InternalPage -> jumpToPage(t.page, recordReturn = true)
+                                                    is PdfLinkTarget.ExternalUri -> WindowsPlatform.openExternalUri(t.uri)
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1052,28 +1114,15 @@ fun DesktopPdfReader(
 
             // Return pill after following a TOC / Link jump
             if (returnPage != null) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Ink.Surface.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, Ink.Line),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .clickable {
-                            val target = returnPage!!
-                            returnPage = null
-                            jumpToPage(target)
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Symbols.Back, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(t("Return to p. ${returnPage!! + 1}", "Volver a la pág. ${returnPage!! + 1}"), style = MaterialTheme.typography.labelMedium, color = Ink.Text)
-                    }
-                }
+                DesktopReaderReturnPill(
+                    label = t("Return to p. ${returnPage!! + 1}", "Volver a la pág. ${returnPage!! + 1}"),
+                    onReturn = {
+                        val target = returnPage!!
+                        returnPage = null
+                        jumpToPage(target)
+                    },
+                    onDismiss = { returnPage = null },
+                )
             }
 
             // Selected text copy pill
@@ -1125,40 +1174,17 @@ fun DesktopPdfReader(
             if (miniHud && pageCount > 0) {
                 val timeStr = remember(currentPage) { LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")) }
                 val battery = remember { WindowsPlatform.getBatteryPercent() }
-                Surface(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
-                ) {
-                    val label = buildString {
-                        append("${currentPage + 1}/$pageCount")
-                        append("  ·  ")
-                        append(timeStr)
-                        if (battery != null) append("  ·  $battery%")
-                    }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFEAECE6),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                val label = buildString {
+                    append("${currentPage + 1}/$pageCount")
+                    append("  ·  ")
+                    append(timeStr)
+                    if (battery != null) append("  ·  $battery%")
                 }
+                DesktopReaderMiniHud(label)
             }
 
             if (toastMessage != null) {
-                Surface(
-                    color = Ink.Raised,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Ink.Line),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-                ) {
-                    Text(
-                        toastMessage!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Ink.Text,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
+                DesktopReaderToast(toastMessage!!)
             }
         }
     }
@@ -1409,29 +1435,5 @@ private fun PdfPageSurface(
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun ReaderRailIconButton(
-    icon: ImageVector,
-    tooltip: String,
-    active: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) Ink.Raised else Color.Transparent)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = tooltip,
-            tint = if (active) Ink.Accent else Ink.Muted,
-            modifier = Modifier.size(19.dp),
-        )
     }
 }

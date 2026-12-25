@@ -1,13 +1,20 @@
 package app.dandelion.reader.reader
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
@@ -19,6 +26,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,16 +45,26 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,23 +75,70 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.ReadingMode
+import app.dandelion.reader.data.localizedLabel
 import app.dandelion.reader.epub.*
 import app.dandelion.reader.i18n.t
-import app.dandelion.reader.ui.Ink
-import app.dandelion.reader.ui.ReaderSheet
-import app.dandelion.reader.ui.Symbols
+import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Foliate-inspired Android EPUB Reader integrated inside [ReaderActivity].
+ * Loads and caches custom `.ttf`/`.otf` [FontFamily] instances on Android.
  */
+object AndroidCustomFontLoader {
+    private val cache = ConcurrentHashMap<String, FontFamily>()
+
+    fun fontsDir(context: Context): File = File(context.filesDir, "fonts").apply { mkdirs() }
+
+    fun validate(file: File): Boolean = runCatching {
+        Typeface.createFromFile(file) != null
+    }.getOrDefault(false)
+
+    fun load(file: File): FontFamily? {
+        if (!file.isFile || file.length() <= 12) return null
+        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        cache[key]?.let { return it }
+        return runCatching {
+            // Validate first so corrupt font files never crash Compose's font resolver.
+            Typeface.createFromFile(file)
+            // Passing a single Normal FileFont lets Compose's FontSynthesis.All synthesize
+            // bold headings and italic blockquotes cleanly on API 28+.
+            val family = FontFamily(Font(file = file, weight = FontWeight.Normal, style = FontStyle.Normal))
+            cache[key] = family
+            family
+        }.getOrNull()
+    }
+
+    fun queryDisplayName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "custom-font.ttf" } ?: "custom-font.ttf"
+    }
+}
+
+/**
+ * Unified Android EPUB Reader inside [ReaderActivity], sharing the exact top bar, bottom HUD,
+ * mode dropdown, scrub preview bubble, Mini-HUD, return pill, contents sheet, and settings sheet
+ * styling with the Android PDF reader, plus custom `.ttf` font import and typography controls.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AndroidEpubReaderScreen(
     activity: ReaderActivity,
@@ -87,8 +153,13 @@ fun AndroidEpubReaderScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
+    val appPalette = LocalAppPalette.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 48)
     val coroutineScope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
+    val fontsDir = remember(context) { AndroidCustomFontLoader.fontsDir(context) }
+    var customFonts by remember(fontsDir) { mutableStateOf(EpubCustomFonts.listCustomFonts(fontsDir)) }
 
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val autoDoublePage = isLandscape && preferences.pdfDoublePageLandscape && (mode == ReadingMode.BOOK || mode == ReadingMode.BOOK_RTL)
@@ -98,15 +169,25 @@ fun AndroidEpubReaderScreen(
         (effectiveMode == ReadingMode.DOUBLE_PAGE && preferences.pdfDoublePageRtl) ||
         (doc.epub.rtl && mode != ReadingMode.BOOK)
 
+    val resolvedCustomFile = remember(preferences.epubFontFamily, customFonts, fontsDir) {
+        EpubCustomFonts.resolveStoredFontFile(preferences.epubFontFamily, fontsDir)
+    }
+    val resolvedCustomFamily = remember(resolvedCustomFile) {
+        resolvedCustomFile?.let { AndroidCustomFontLoader.load(it) }
+    }
     val typography = remember(
         preferences.epubFontFamily,
+        resolvedCustomFamily,
         preferences.epubFontSizeSp,
         preferences.epubLineHeight,
         preferences.epubMargins,
         preferences.epubJustify,
     ) {
+        val customKey = EpubCustomFonts.customFileNameOrNull(preferences.epubFontFamily)?.takeIf { resolvedCustomFamily != null }
         EpubTypography(
             fontFamily = EpubFontFamily.fromStored(preferences.epubFontFamily),
+            customFontFamily = resolvedCustomFamily,
+            customFontKey = customKey,
             fontSizeSp = preferences.epubFontSizeSp,
             lineHeightMultiplier = preferences.epubLineHeight,
             marginLevel = preferences.epubMargins,
@@ -119,7 +200,11 @@ fun AndroidEpubReaderScreen(
     var showContents by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
+    var showJump by rememberSaveable { mutableStateOf(false) }
     var contentsTab by rememberSaveable { mutableStateOf(0) } // 0 = TOC, 1 = Bookmarks
+    var dimmingPreview by remember { mutableStateOf<Float?>(null) }
+    var scrubProgress by remember { mutableStateOf<Float?>(null) }
 
     var sectionIndex by remember { mutableStateOf(progress.page.coerceIn(0, (doc.epub.sectionCount - 1).coerceAtLeast(0))) }
     var targetFraction by remember { mutableStateOf(progress.offset.coerceIn(0f, 1f)) }
@@ -140,25 +225,50 @@ fun AndroidEpubReaderScreen(
     val imageCache = remember(doc.epub) { HashMap<String, ImageBitmap>() }
     val continuousListState = rememberLazyListState()
 
+    val pickFontLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val fileName = AndroidCustomFontLoader.queryDisplayName(context, uri)
+            val result = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    EpubCustomFonts.importFont(
+                        source = stream,
+                        originalFileName = fileName,
+                        fontsDir = fontsDir,
+                        validator = AndroidCustomFontLoader::validate,
+                    )
+                } ?: Result.failure(IllegalArgumentException(tr("Could not read selected file.", "No se pudo leer el archivo seleccionado.")))
+            }
+            result.onSuccess { entry ->
+                customFonts = withContext(Dispatchers.IO) { EpubCustomFonts.listCustomFonts(fontsDir) }
+                vm.setEpubFontFamily(EpubCustomFonts.storedKey(entry.fileName))
+                snackbar.showSnackbar(tr("Font applied: ${entry.displayName}", "Fuente aplicada: ${entry.displayName}"))
+            }.onFailure { err ->
+                snackbar.showSnackbar(err.message ?: tr("Invalid .ttf font file.", "Archivo de fuente .ttf no válido."))
+            }
+        }
+    }
+
     val nativeView = LocalView.current
     val bars = remember(activity, nativeView) { WindowCompat.getInsetsController(activity.window, nativeView) }
 
-    LaunchedEffect(controls, preferences.pageTheme) {
+    val modalActive = showSettings || showContents || showSearch || showJump || showModeMenu || activeFootnote != null
+    SideEffect {
+        activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && !modalActive
+        activity.keyboardNavEnabled = !modalActive
+        val lightPage = preferences.pageTheme == PageTheme.ORIGINAL || preferences.pageTheme == PageTheme.SEPIA
+        val lightBars = if (controls) appPalette.isLight else lightPage
+        bars.isAppearanceLightStatusBars = lightBars
+        bars.isAppearanceLightNavigationBars = lightBars
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        val lightBg = preferences.pageTheme == PageTheme.ORIGINAL || preferences.pageTheme == PageTheme.SEPIA
-        bars.isAppearanceLightStatusBars = !controls && lightBg
-        bars.isAppearanceLightNavigationBars = !controls && lightBg
         if (controls) bars.show(WindowInsetsCompat.Type.systemBars())
         else bars.hide(WindowInsetsCompat.Type.systemBars())
     }
+    DisposableEffect(activity) { onDispose { bars.show(WindowInsetsCompat.Type.systemBars()) } }
 
     LaunchedEffect(preferences.keepAwake) {
         if (preferences.keepAwake) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    LaunchedEffect(preferences.volumeKeyNavigation) {
-        activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation
     }
 
     LaunchedEffect(doc.epub, sectionIndex) {
@@ -393,97 +503,141 @@ fun AndroidEpubReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.pageBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .onSizeChanged { viewportSize = it },
+            .background(palette.pageBackground),
     ) {
-        val sec = currentSection
-        if (sec == null) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center), color = Ink.Accent)
-        } else if (effectiveMode == ReadingMode.CONTINUOUS) {
-            SelectionContainer {
-                LazyColumn(
-                    state = continuousListState,
-                    contentPadding = PaddingValues(horizontal = marginHorizontalDp, vertical = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures { controls = !controls }
-                        },
-                ) {
-                    if (sectionIndex > 0) {
-                        item(key = "prev_ch") {
-                            TextButton(onClick = { jumpToTarget(sectionIndex - 1, 0f) }, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Symbols.Back, null, tint = palette.link, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(t("Previous chapter", "Capítulo anterior"), color = palette.link)
+        // Reading Canvas (respects status/nav/cutout insets cleanly while full-bleed background fills edge-to-edge)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .onSizeChanged { viewportSize = it },
+        ) {
+            val sec = currentSection
+            if (sec == null) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), color = Ink.Accent, strokeWidth = 2.dp)
+            } else if (effectiveMode == ReadingMode.CONTINUOUS) {
+                SelectionContainer {
+                    LazyColumn(
+                        state = continuousListState,
+                        contentPadding = PaddingValues(horizontal = marginHorizontalDp, vertical = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { controls = !controls }
+                            },
+                    ) {
+                        if (sectionIndex > 0) {
+                            item(key = "prev_ch") {
+                                TextButton(onClick = { jumpToTarget(sectionIndex - 1, 0f) }, modifier = Modifier.fillMaxWidth()) {
+                                    Icon(Symbols.Back, null, tint = palette.link, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(t("Previous chapter", "Capítulo anterior"), color = palette.link)
+                                }
                             }
                         }
-                    }
-                    itemsIndexed(sec.blocks, key = { idx, _ -> "b_${sec.index}_$idx" }) { _, block ->
-                        AndroidEpubBlockView(block, doc.epub, imageCache, typography, palette, searchQuery, ::handleLinkClick)
-                    }
-                    if (sectionIndex < doc.epub.sectionCount - 1) {
-                        item(key = "next_ch") {
-                            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.rule)
-                            Button(
-                                onClick = { jumpToTarget(sectionIndex + 1, 0f) },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.link, contentColor = palette.pageBackground),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(t("Next chapter", "Siguiente capítulo"))
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Symbols.Forward, null, modifier = Modifier.size(16.dp))
+                        itemsIndexed(sec.blocks, key = { idx, _ -> "b_${sec.index}_$idx" }) { _, block ->
+                            AndroidEpubBlockView(block, doc.epub, imageCache, typography, palette, searchQuery, ::handleLinkClick)
+                        }
+                        if (sectionIndex < doc.epub.sectionCount - 1) {
+                            item(key = "next_ch") {
+                                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.rule)
+                                Button(
+                                    onClick = { jumpToTarget(sectionIndex + 1, 0f) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.link, contentColor = palette.pageBackground),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(t("Next chapter", "Siguiente capítulo"))
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Symbols.Forward, null, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
                 }
-            }
-        } else {
-            // Paginated single-page or 2-column landscape spread with swipe & tap zones
-            var dragAccum by remember { mutableStateOf(0f) }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(isRtl, preferences.pdfTapZones, pages.size, sectionIndex) {
-                        detectTapGestures { offset ->
-                            if (size.width <= 0) return@detectTapGestures
-                            val frac = offset.x / size.width
-                            when {
-                                preferences.pdfTapZones && frac < 0.28f -> stepPage(if (isRtl) 1 else -1)
-                                preferences.pdfTapZones && frac > 0.72f -> stepPage(if (isRtl) -1 else 1)
-                                else -> controls = !controls
+            } else {
+                var dragAccum by remember { mutableStateOf(0f) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(isRtl, preferences.pdfTapZones, pages.size, sectionIndex) {
+                            detectTapGestures { offset ->
+                                if (size.width <= 0) return@detectTapGestures
+                                val frac = offset.x / size.width
+                                when {
+                                    preferences.pdfTapZones && frac < 0.28f -> stepPage(if (isRtl) 1 else -1)
+                                    preferences.pdfTapZones && frac > 0.72f -> stepPage(if (isRtl) -1 else 1)
+                                    else -> controls = !controls
+                                }
                             }
                         }
-                    }
-                    .pointerInput(isRtl, pages.size, sectionIndex) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onHorizontalDrag = { _, delta -> dragAccum += delta },
-                            onDragEnd = {
-                                val threshold = with(density) { 48.dp.toPx() }
-                                if (dragAccum < -threshold) stepPage(if (isRtl) -1 else 1)
-                                else if (dragAccum > threshold) stepPage(if (isRtl) 1 else -1)
-                                dragAccum = 0f
-                            },
-                            onDragCancel = { dragAccum = 0f },
-                        )
-                    },
-            ) {
-                if (paired) {
-                    val firstPage = pages.getOrNull(pageInSection)
-                    val secondPage = pages.getOrNull(pageInSection + 1)
-                    val leftPage = if (isRtl) secondPage else firstPage
-                    val rightPage = if (isRtl) firstPage else secondPage
-                    val leftIdx = if (isRtl) pageInSection + 1 else pageInSection
-                    val rightIdx = if (isRtl) pageInSection else pageInSection + 1
-                    Row(Modifier.fillMaxSize()) {
+                        .pointerInput(isRtl, pages.size, sectionIndex) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragAccum = 0f },
+                                onHorizontalDrag = { _, delta -> dragAccum += delta },
+                                onDragEnd = {
+                                    val threshold = with(density) { 48.dp.toPx() }
+                                    if (dragAccum < -threshold) stepPage(if (isRtl) -1 else 1)
+                                    else if (dragAccum > threshold) stepPage(if (isRtl) 1 else -1)
+                                    dragAccum = 0f
+                                },
+                                onDragCancel = { dragAccum = 0f },
+                            )
+                        },
+                ) {
+                    if (paired) {
+                        val firstPage = pages.getOrNull(pageInSection)
+                        val secondPage = pages.getOrNull(pageInSection + 1)
+                        val leftPage = if (isRtl) secondPage else firstPage
+                        val rightPage = if (isRtl) firstPage else secondPage
+                        val leftIdx = if (isRtl) pageInSection + 1 else pageInSection
+                        val rightIdx = if (isRtl) pageInSection else pageInSection + 1
+                        Row(Modifier.fillMaxSize()) {
+                            AndroidEpubPageColumn(
+                                page = leftPage,
+                                headerText = doc.book.title,
+                                footerText = if (leftPage != null) "${leftIdx + 1} / ${pages.size}" else "",
+                                horizontalPadding = marginHorizontalDp,
+                                book = doc.epub,
+                                imageCache = imageCache,
+                                typography = typography,
+                                palette = palette,
+                                searchQuery = searchQuery,
+                                onLinkClick = ::handleLinkClick,
+                                onContentAreaMeasured = { measuredColumnSize = it },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(10.dp)
+                                    .fillMaxHeight()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.08f), Color.Transparent),
+                                        ),
+                                    ),
+                            )
+                            AndroidEpubPageColumn(
+                                page = rightPage,
+                                headerText = chapterTitle,
+                                footerText = if (preferences.readerMiniHud) "" else if (rightPage != null) "${rightIdx + 1} / ${pages.size} · $overallPercent%" else "$overallPercent%",
+                                horizontalPadding = marginHorizontalDp,
+                                book = doc.epub,
+                                imageCache = imageCache,
+                                typography = typography,
+                                palette = palette,
+                                searchQuery = searchQuery,
+                                onLinkClick = ::handleLinkClick,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                    } else {
                         AndroidEpubPageColumn(
-                            page = leftPage,
-                            headerText = doc.book.title,
-                            footerText = if (leftPage != null) "${leftIdx + 1} / ${pages.size}" else "",
+                            page = pages.getOrNull(pageInSection),
+                            headerText = chapterTitle,
+                            footerText = if (preferences.readerMiniHud) "" else "${pageInSection + 1} / ${pages.size.coerceAtLeast(1)} · $overallPercent%",
                             horizontalPadding = marginHorizontalDp,
                             book = doc.epub,
                             imageCache = imageCache,
@@ -492,213 +646,334 @@ fun AndroidEpubReaderScreen(
                             searchQuery = searchQuery,
                             onLinkClick = ::handleLinkClick,
                             onContentAreaMeasured = { measuredColumnSize = it },
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(10.dp)
-                                .fillMaxHeight()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.08f), Color.Transparent),
-                                    ),
-                                ),
-                        )
-                        AndroidEpubPageColumn(
-                            page = rightPage,
-                            headerText = chapterTitle,
-                            footerText = if (rightPage != null) "${rightIdx + 1} / ${pages.size} · $overallPercent%" else "$overallPercent%",
-                            horizontalPadding = marginHorizontalDp,
-                            book = doc.epub,
-                            imageCache = imageCache,
-                            typography = typography,
-                            palette = palette,
-                            searchQuery = searchQuery,
-                            onLinkClick = ::handleLinkClick,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
-                } else {
-                    AndroidEpubPageColumn(
-                        page = pages.getOrNull(pageInSection),
-                        headerText = chapterTitle,
-                        footerText = "${pageInSection + 1} / ${pages.size.coerceAtLeast(1)} · $overallPercent%",
-                        horizontalPadding = marginHorizontalDp,
-                        book = doc.epub,
-                        imageCache = imageCache,
-                        typography = typography,
-                        palette = palette,
-                        searchQuery = searchQuery,
-                        onLinkClick = ::handleLinkClick,
-                        onContentAreaMeasured = { measuredColumnSize = it },
-                        modifier = Modifier.fillMaxSize(),
-                    )
                 }
             }
         }
 
-        // Return anchor pill
-        returnPosition?.let { (retSec, retFrac) ->
-            Surface(
-                color = Ink.Surface.copy(alpha = 0.94f),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, Ink.Accent.copy(alpha = 0.5f)),
+        // Brightness dimming overlay (placed BEFORE HUD/chrome so it dims only the page, matching PDF)
+        val effectiveDimming = dimmingPreview ?: preferences.pdfDimming
+        if (effectiveDimming > 0.01f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = effectiveDimming.coerceIn(0f, 0.75f))))
+        }
+
+        // Unified always-on Mini-HUD (shared composable with PDF reader)
+        if (preferences.readerMiniHud) {
+            val miniLabel = if (effectiveMode == ReadingMode.CONTINUOUS) {
+                "$overallPercent% · ${sectionIndex + 1}/${doc.epub.sectionCount}"
+            } else {
+                "$overallPercent% · ${pageInSection + 1}/${pages.size.coerceAtLeast(1)}"
+            }
+            ReaderMiniHud(
+                progressText = miniLabel,
+                visible = !controls && !showSearch,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 16.dp, bottom = if (controls) 118.dp else 20.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clickable {
-                            returnPosition = null
-                            jumpToTarget(retSec, fraction = retFrac, recordReturn = false)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Symbols.Back, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
-                    Text(t("Return", "Volver"), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
-                }
-            }
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
 
-        // Mini HUD when controls are hidden (only in Continuous mode; Paginated mode already shows page/percent footer)
-        if (preferences.readerMiniHud && !controls && effectiveMode == ReadingMode.CONTINUOUS) {
-            Surface(
-                color = Ink.Surface.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-            ) {
-                Text(
-                    "$overallPercent% · ${pageInSection + 1}/${pages.size.coerceAtLeast(1)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Ink.Text,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-        }
-
-        // Dimming overlay
-        if (preferences.pdfDimming > 0.01f) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = preferences.pdfDimming)))
-        }
-
-        // Top overlay bar
+        // Unified Top controls bar (exact layout, colors, and icon order of Android PDF reader)
         AnimatedVisibility(
             visible = controls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(130)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Surface(
-                color = Ink.Surface.copy(alpha = 0.94f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            Surface(color = Ink.Background.copy(alpha = .95f)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 8.dp, end = 8.dp)
+                        .heightIn(min = 60.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { activity.finish() }) {
-                        Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text)
+                    IconButton({ activity.finish() }) {
+                        Icon(Symbols.Back, t("Back to library", "Volver a la biblioteca"), tint = Ink.Text)
                     }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text(doc.book.title, style = MaterialTheme.typography.titleSmall, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(chapterTitle, style = MaterialTheme.typography.labelSmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(onClick = { showSearch = true }) {
-                        Icon(Symbols.Search, t("Search", "Buscar"), tint = Ink.Text)
-                    }
-                    IconButton(onClick = { vm.toggleBookmark(listOf(sectionIndex)) }) {
+                    Text(
+                        doc.book.title,
+                        Modifier.weight(1f).padding(start = 8.dp),
+                        color = Ink.Text,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val bmDesc = t("Bookmark chapter", "Marcar capítulo")
+                    val bmState = if (isCurrentBookmarked) t("Bookmarked", "Marcado") else t("Not bookmarked", "Sin marcar")
+                    IconButton(
+                        onClick = {
+                            nativeView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            vm.toggleBookmark(listOf(sectionIndex))
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = bmDesc
+                            selected = isCurrentBookmarked
+                            stateDescription = bmState
+                        },
+                    ) {
                         Icon(
                             Symbols.Bookmark,
-                            t("Bookmark", "Marcador"),
-                            tint = if (isCurrentBookmarked) Ink.Accent else Ink.Text,
+                            contentDescription = null,
+                            tint = if (isCurrentBookmarked) Ink.Warm else Ink.Muted,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
-                    IconButton(onClick = { showContents = true }) {
-                        Icon(Symbols.Toc, t("Contents", "Contenido"), tint = Ink.Text)
+                    IconButton({ showContents = true }) {
+                        Icon(Symbols.Toc, t("Contents and bookmarks", "Índice y marcadores"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                     }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Symbols.Settings, t("Appearance", "Apariencia"), tint = Ink.Text)
+                    IconButton({ showSearch = true; controls = false }) {
+                        Icon(Symbols.Search, t("Search in document", "Buscar en el documento"), tint = Ink.Text, modifier = Modifier.size(21.dp))
                     }
                 }
             }
         }
 
-        // Bottom Foliate-style progress scrubber bar
+        // Unified Floating jump-back pill (exact alignment & style of Android PDF reader)
         AnimatedVisibility(
-            visible = controls,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            visible = returnPosition != null && !controls && !showSearch,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp),
+        ) {
+            val prev = returnPosition
+            if (prev != null) {
+                Surface(
+                    color = Ink.Surface.copy(alpha = .95f),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    tonalElevation = 4.dp,
+                ) {
+                    Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            returnPosition = null
+                            jumpToTarget(prev.first, fraction = prev.second, recordReturn = false)
+                        }) {
+                            Icon(Symbols.Back, null, Modifier.size(16.dp), tint = Ink.Accent)
+                            Spacer(Modifier.width(6.dp))
+                            Text(t("Back to ch. ${prev.first + 1}", "Volver al cap. ${prev.first + 1}"), color = Ink.Text, style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton({ returnPosition = null }) {
+                            Icon(Symbols.Close, t("Dismiss return", "Descartar volver"), Modifier.size(16.dp), tint = Ink.Muted)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Unified Bottom translucent HUD (rounded top corners, inline mode dropdown, settings gear, slim 3dp scrubber + preview bubble)
+        AnimatedVisibility(
+            visible = controls && !showSearch,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(130)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            Surface(
-                color = Ink.Surface.copy(alpha = 0.94f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(chapterTitle, style = MaterialTheme.typography.labelSmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            "${pageInSection + 1}/${pages.size.coerceAtLeast(1)} · $overallPercent%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = Ink.Text,
-                        )
+            val displayFrac = scrubProgress ?: overallProgress
+            val displayPct = (displayFrac * 100f).roundToInt().coerceIn(0, 100)
+            val previewChapter = remember(scrubProgress, doc.epub) {
+                val frac = scrubProgress ?: return@remember null
+                val (secIdx, _) = doc.epub.positionForOverallProgress(frac)
+                doc.epub.chapterTitleFor(secIdx)
+            }
+            val progressLabel = remember(effectiveMode, sectionIndex, doc.epub.sectionCount, pageInSection, pages.size, paired, overallPercent) {
+                if (effectiveMode == ReadingMode.CONTINUOUS) {
+                    "${tr("Ch.", "Cap.")} ${sectionIndex + 1}/${doc.epub.sectionCount} · $overallPercent%"
+                } else {
+                    val pageSpan = if (paired && pageInSection + 1 < pages.size) {
+                        "${pageInSection + 1}–${pageInSection + 2}/${pages.size}"
+                    } else {
+                        "${pageInSection + 1}/${pages.size.coerceAtLeast(1)}"
                     }
-                    var scrubVal by remember(overallProgress) { mutableStateOf(overallProgress) }
-                    Slider(
-                        value = scrubVal,
-                        onValueChange = { scrubVal = it },
-                        onValueChangeFinished = {
-                            val (secIdx, secFrac) = doc.epub.positionForOverallProgress(scrubVal)
-                            jumpToTarget(secIdx, fraction = secFrac)
-                        },
-                        colors = SliderDefaults.colors(thumbColor = Ink.Accent, activeTrackColor = Ink.Accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    "$pageSpan · $overallPercent%"
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (scrubProgress != null) {
+                    Surface(
+                        color = Ink.Surface.copy(alpha = .96f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(.5.dp, Ink.Line),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                "$displayPct%",
+                                color = Ink.Accent,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            if (!previewChapter.isNullOrBlank()) {
+                                Text(
+                                    previewChapter,
+                                    color = Ink.Text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    color = Ink.Background.copy(alpha = .95f),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 18.dp)
+                            .padding(top = 12.dp, bottom = 14.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton({ showJump = true }) {
+                                Text(progressLabel, color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                TextButton({ showModeMenu = true }) {
+                                    Icon(
+                                        when (effectiveMode) {
+                                            ReadingMode.CONTINUOUS -> Symbols.Continuous
+                                            ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                                            else -> Symbols.Book
+                                        },
+                                        null,
+                                        Modifier.size(17.dp),
+                                        tint = Ink.Accent,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(effectiveMode.localizedLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                }
+                                DropdownMenu(
+                                    expanded = showModeMenu,
+                                    onDismissRequest = { showModeMenu = false },
+                                    containerColor = Ink.Raised,
+                                ) {
+                                    ReadingMode.entries.forEach { choice ->
+                                        val isSelected = choice == effectiveMode
+                                        val autoTag = autoDoublePage && choice == ReadingMode.DOUBLE_PAGE
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        choice.localizedLabel(),
+                                                        color = if (isSelected) Ink.Accent else Ink.Text,
+                                                    )
+                                                    if (autoTag) {
+                                                        Text(
+                                                            t("Auto in landscape", "Automático en horizontal"),
+                                                            color = Ink.Muted,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) }
+                                            } else null,
+                                            onClick = {
+                                                showModeMenu = false
+                                                nativeView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                if (autoDoublePage && choice != ReadingMode.DOUBLE_PAGE) {
+                                                    vm.setDoublePageLandscape(false)
+                                                }
+                                                vm.changeMode(choice, ReadingAnchor(sectionIndex, currentSectionFraction))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton({ showSettings = true }) {
+                                Icon(Symbols.Settings, t("Reader settings", "Ajustes del lector"), tint = Ink.Text, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        val sliderDirection = if (isRtl) LayoutDirection.Rtl else LocalLayoutDirection.current
+                        val progressDesc = t("Reading progress", "Progreso de lectura")
+                        CompositionLocalProvider(LocalLayoutDirection provides sliderDirection) {
+                            Slider(
+                                value = displayFrac.coerceIn(0f, 1f),
+                                onValueChange = { scrubProgress = it.coerceIn(0f, 1f) },
+                                onValueChangeFinished = {
+                                    val target = scrubProgress
+                                    scrubProgress = null
+                                    if (target != null) {
+                                        val (secIdx, secFrac) = doc.epub.positionForOverallProgress(target)
+                                        jumpToTarget(secIdx, fraction = secFrac)
+                                    }
+                                },
+                                valueRange = 0f..1f,
+                                thumb = { Box(Modifier.size(12.dp).background(Ink.Accent, CircleShape)) },
+                                track = {
+                                    Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.Line, CircleShape), contentAlignment = Alignment.CenterStart) {
+                                        Box(Modifier.fillMaxWidth(displayFrac.coerceIn(0f, 1f)).fillMaxHeight().background(Ink.Accent, CircleShape))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { contentDescription = progressDesc },
+                            )
+                        }
+                    }
                 }
             }
         }
+
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (returnPosition != null && !controls) 70.dp else 16.dp))
     }
 
-    // Contents & Bookmarks Sheet
+    // Unified Contents & Bookmarks Sheet (matching PdfContentsSheet)
     if (showContents) {
         ReaderSheet(dismiss = { showContents = false }, fixedHeight = true) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(horizontal = 24.dp)) {
+                Text(
+                    if (contentsTab == 0) t("Contents", "Índice") else t("Bookmarks", "Marcadores"),
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+                Row(Modifier.padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = contentsTab == 0,
                         onClick = { contentsTab = 0 },
-                        label = { Text(t("Contents", "Contenido")) },
+                        label = { Text(t("Contents", "Índice")) },
                     )
                     FilterChip(
                         selected = contentsTab == 1,
                         onClick = { contentsTab = 1 },
-                        label = { Text(t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})")) },
+                        label = {
+                            Text(
+                                if (bookmarks.isEmpty()) t("Bookmarks", "Marcadores")
+                                else t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})"),
+                            )
+                        },
                     )
                 }
-                Spacer(Modifier.height(10.dp))
                 if (contentsTab == 0) {
                     val entries = doc.epub.toc
                     if (entries.isEmpty()) {
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
                             itemsIndexed(doc.epub.spine) { idx, _ ->
                                 val active = idx == sectionIndex
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
                                         .clickable {
                                             showContents = false
                                             jumpToTarget(idx, recordReturn = true)
                                         }
-                                        .padding(12.dp),
+                                        .padding(vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(t("Section ${idx + 1}", "Sección ${idx + 1}"), color = if (active) Ink.Accent else Ink.Text)
+                                    Text(
+                                        t("Chapter ${idx + 1}", "Capítulo ${idx + 1}"),
+                                        Modifier.weight(1f),
+                                        color = if (active) Ink.Accent else Ink.Text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text("${idx + 1}", color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -708,26 +983,37 @@ fun AndroidEpubReaderScreen(
                             ?: entries.indexOfFirst { it.section == sectionIndex }
                                 .takeIf { it >= 0 }
                             ?: entries.indexOfLast { it.section < sectionIndex }
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val tocListState = rememberLazyListState(
+                            initialFirstVisibleItemIndex = (activeToc - 2).coerceIn(0, entries.lastIndex.coerceAtLeast(0)),
+                        )
+                        LazyColumn(state = tocListState, modifier = Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
                             itemsIndexed(entries) { idx, entry ->
                                 val active = idx == activeToc
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
                                         .clickable {
                                             showContents = false
                                             jumpToTarget(entry.section, anchor = entry.fragment, recordReturn = true)
                                         }
-                                        .padding(start = (12 + entry.depth.coerceAtMost(4) * 16).dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+                                        .padding(start = (entry.depth.coerceIn(0, 4) * 16).dp, top = 14.dp, bottom = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        entry.label.ifBlank { t("Section ${entry.section + 1}", "Sección ${entry.section + 1}") },
+                                        entry.label.ifBlank { t("Chapter ${entry.section + 1}", "Capítulo ${entry.section + 1}") },
+                                        Modifier.weight(1f).padding(end = 12.dp),
                                         color = if (active) Ink.Accent else Ink.Text,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        style = if (entry.depth == 0) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (bookmarks.any { it.page == entry.section }) {
+                                        Icon(Symbols.Bookmark, null, Modifier.size(15.dp).padding(end = 4.dp), tint = Ink.Warm)
+                                    }
+                                    Text(
+                                        "${entry.section + 1}",
+                                        color = if (active) Ink.Accent else Ink.Muted,
+                                        style = MaterialTheme.typography.labelMedium,
                                     )
                                 }
                             }
@@ -735,32 +1021,52 @@ fun AndroidEpubReaderScreen(
                     }
                 } else {
                     if (bookmarks.isEmpty()) {
-                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(t("No bookmarks yet.", "Aún no hay marcadores."), color = Ink.Muted)
-                        }
+                        Text(
+                            t(
+                                "No bookmarks yet. Tap the bookmark icon in the top bar to save a chapter.",
+                                "Todavía no hay marcadores. Pulsa el icono de marcador en la barra superior para guardar un capítulo.",
+                            ),
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 28.dp),
+                        )
                     } else {
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
                             itemsIndexed(bookmarks) { _, bm ->
+                                val current = bm.page == sectionIndex
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Ink.Raised)
                                         .clickable {
                                             showContents = false
                                             jumpToTarget(bm.page, recordReturn = true)
                                         }
-                                        .padding(12.dp),
+                                        .padding(vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(bm.label.ifBlank { t("Section ${bm.page + 1}", "Sección ${bm.page + 1}") }, color = Ink.Text, maxLines = 2)
-                                        Text(t("Section ${bm.page + 1}", "Sección ${bm.page + 1}"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                    Icon(Symbols.Bookmark, null, Modifier.size(18.dp), tint = Ink.Warm)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            t("Chapter ${bm.page + 1}", "Capítulo ${bm.page + 1}"),
+                                            color = if (current) Ink.Accent else Ink.Text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        if (bm.label.isNotBlank()) {
+                                            Text(
+                                                bm.label,
+                                                color = Ink.Muted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                     IconButton(onClick = { vm.removeBookmark(bm.page) }) {
-                                        Icon(Symbols.Close, t("Remove", "Eliminar"), tint = Ink.Muted)
+                                        Icon(Symbols.Close, t("Remove", "Eliminar"), Modifier.size(17.dp), tint = Ink.Muted)
                                     }
                                 }
+                                HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
                             }
                         }
                     }
@@ -772,7 +1078,8 @@ fun AndroidEpubReaderScreen(
     // Search Sheet
     if (showSearch) {
         ReaderSheet(dismiss = { showSearch = false }, fixedHeight = true) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(t("Search in document", "Buscar en el documento"), style = MaterialTheme.typography.headlineMedium)
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { next ->
@@ -792,6 +1099,7 @@ fun AndroidEpubReaderScreen(
                     },
                     placeholder = { Text(t("Search in book…", "Buscar en el libro…")) },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (searching) {
@@ -822,141 +1130,277 @@ fun AndroidEpubReaderScreen(
         }
     }
 
-    // Foliate-style Appearance & Typography Sheet
+    // Unified Reader Settings Sheet (matching PdfReaderSettingsSheet + Typography & Custom .ttf Fonts)
     if (showSettings) {
-        ReaderSheet(dismiss = { showSettings = false }) {
+        val effectiveDim = (dimmingPreview ?: preferences.pdfDimming).coerceIn(0f, 0.75f)
+        ReaderSheet(
+            dismiss = {
+                dimmingPreview?.let(vm::setDimming)
+                dimmingPreview = null
+                showSettings = false
+            },
+        ) {
+            Text(
+                t("Reader settings", "Ajustes del lector"),
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp),
+            )
             Column(
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(bottom = 26.dp),
             ) {
-                Text(t("Reading & Typography", "Lectura y tipografía"), style = MaterialTheme.typography.titleMedium, color = Ink.Text)
-
-                // Reading Mode
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(t("Mode", "Modo"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            ReadingMode.BOOK to t("Paginated", "Paginado"),
-                            ReadingMode.CONTINUOUS to t("Scrolled", "Continuo"),
-                            ReadingMode.DOUBLE_PAGE to t("2 Columns", "2 columnas"),
-                        ).forEach { (m, label) ->
-                            FilterChip(
-                                selected = mode == m,
-                                onClick = { vm.changeMode(m, ReadingAnchor(sectionIndex, currentSectionFraction)) },
-                                label = { Text(label, maxLines = 1) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                Text(t("Reading mode (saved for this book)", "Modo de lectura (guardado para este libro)"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                ModePicker(effectiveMode) { choice ->
+                    nativeView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    if (autoDoublePage && choice != ReadingMode.DOUBLE_PAGE) {
+                        vm.setDoublePageLandscape(false)
                     }
+                    vm.changeMode(choice, ReadingAnchor(sectionIndex, currentSectionFraction))
                 }
 
-                // Page Theme
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(t("Theme", "Tema"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PageTheme.entries.forEach { th ->
-                            val active = preferences.pageTheme == th
-                            val thPalette = EpubThemeColors.palette(th)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Ink.Raised)
-                                    .clickable { vm.changePageTheme(th) }
-                                    .padding(vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Box(Modifier.size(18.dp).clip(CircleShape).background(thPalette.pageBackground).border(1.2.dp, if (active) Ink.Accent else Ink.Line, CircleShape))
-                                Text(th.label, style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Text)
+                Spacer(Modifier.height(18.dp))
+                Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                PageThemePicker(preferences.pageTheme) { choice ->
+                    nativeView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    vm.changePageTheme(choice)
+                }
+
+                Spacer(Modifier.height(18.dp))
+                Text(t("Typography", "Tipografía"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                // Built-in font family flat segmented tray
+                Row(
+                    Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    EpubFontFamily.entries.forEach { fam ->
+                        val active = typography.customFontKey == null && typography.fontFamily == fam
+                        Surface(
+                            onClick = { vm.setEpubFontFamily(fam.name) },
+                            modifier = Modifier.weight(1f).heightIn(min = 42.dp).semantics { this.selected = active },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                                Text(
+                                    fam.label,
+                                    fontFamily = fam.composeFamily,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) Ink.Accent else Ink.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
                 }
 
-                // Font family
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(t("Font", "Fuente"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        EpubFontFamily.entries.forEach { fam ->
-                            FilterChip(
-                                selected = typography.fontFamily == fam,
-                                onClick = { vm.setEpubFontFamily(fam.name) },
-                                label = { Text(fam.label, fontFamily = fam.composeFamily) },
-                                modifier = Modifier.weight(1f),
-                            )
+                // Custom .ttf fonts section
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(t("Custom fonts (.ttf)", "Fuentes personalizadas (.ttf)"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                    TextButton(
+                        onClick = { pickFontLauncher.launch(arrayOf("*/*")) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Symbols.Add, null, Modifier.size(16.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(4.dp))
+                        Text(t("Add .ttf", "Añadir .ttf"), color = Ink.Accent, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (customFonts.isEmpty()) {
+                    Text(
+                        t("Import a .ttf font file from your device to use custom typography.", "Importa un archivo .ttf desde tu dispositivo para usar tu propia tipografía."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        customFonts.forEach { entry ->
+                            val active = typography.customFontKey == entry.fileName
+                            val previewFamily = remember(entry.file) { AndroidCustomFontLoader.load(entry.file) }
+                            Surface(
+                                onClick = { vm.setEpubFontFamily(EpubCustomFonts.storedKey(entry.fileName)) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = entry.displayName,
+                                        fontFamily = previewFamily ?: typography.fontFamily.composeFamily,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (active) Ink.Accent else Ink.Text,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (active) {
+                                        Icon(Symbols.Check, null, Modifier.size(17.dp), tint = Ink.Accent)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val wasActive = typography.customFontKey == entry.fileName
+                                            EpubCustomFonts.deleteFont(entry.fileName, fontsDir)
+                                            customFonts = EpubCustomFonts.listCustomFonts(fontsDir)
+                                            if (wasActive) vm.setEpubFontFamily(EpubFontFamily.SERIF.name)
+                                        },
+                                    ) {
+                                        Icon(Symbols.Delete, t("Remove font", "Eliminar fuente"), Modifier.size(18.dp), tint = Ink.Muted)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 // Font size
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(t("Font size", "Tamaño"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                        Text("${typography.clampedFontSizeSp.roundToInt()} pt", style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp - 1f) }) { Text("A−") }
-                        Slider(
-                            value = typography.clampedFontSizeSp,
-                            onValueChange = { vm.setEpubFontSize(it) },
-                            valueRange = 13f..32f,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp + 1f) }) { Text("A+") }
-                    }
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("Font size", "Tamaño de fuente"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                    Text("${typography.clampedFontSizeSp.roundToInt()} pt", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp - 1f) }) { Text("A−") }
+                    Slider(
+                        value = typography.clampedFontSizeSp,
+                        onValueChange = { vm.setEpubFontSize(it) },
+                        valueRange = 13f..32f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp + 1f) }) { Text("A+") }
                 }
 
                 // Line spacing
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(t("Line spacing", "Interlineado"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                        Text(String.format("%.2f×", typography.clampedLineHeight), style = MaterialTheme.typography.labelMedium, color = Ink.Accent)
-                    }
-                    Slider(
-                        value = typography.clampedLineHeight,
-                        onValueChange = { vm.setEpubLineHeight(it) },
-                        valueRange = 1.2f..2.1f,
-                    )
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("Line spacing", "Interlineado"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                    Text(String.format("%.2f×", typography.clampedLineHeight), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
+                Slider(
+                    value = typography.clampedLineHeight,
+                    onValueChange = { vm.setEpubLineHeight(it) },
+                    valueRange = 1.2f..2.1f,
+                )
 
-                // Margins
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(t("Margins", "Márgenes"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0 to t("Compact", "Compactos"), 1 to t("Balanced", "Equilibrados"), 2 to t("Wide", "Amplios")).forEach { (lvl, label) ->
-                            FilterChip(
-                                selected = typography.clampedMarginLevel == lvl,
-                                onClick = { vm.setEpubMargins(lvl) },
-                                label = { Text(label) },
-                                modifier = Modifier.weight(1f),
-                            )
+                // Margins flat segmented tray
+                Spacer(Modifier.height(10.dp))
+                Text(t("Margins", "Márgenes"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(0 to t("Compact", "Compactos"), 1 to t("Balanced", "Equilibrados"), 2 to t("Wide", "Amplios")).forEach { (lvl, label) ->
+                        val active = typography.clampedMarginLevel == lvl
+                        Surface(
+                            onClick = { vm.setEpubMargins(lvl) },
+                            modifier = Modifier.weight(1f).heightIn(min = 40.dp).semantics { this.selected = active },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) Ink.Accent else Ink.Muted, maxLines = 1)
+                            }
                         }
                     }
                 }
 
-                // Switches
+                // Brightness dimming (unified with PDF)
+                Spacer(Modifier.height(18.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("Justify text", "Justificar texto"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                    Switch(checked = typography.justify, onCheckedChange = { vm.setEpubJustify(it) })
+                    Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                    Text("${(effectiveDim * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("Tap edges to turn pages", "Tocar bordes para pasar página"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                    Switch(checked = preferences.pdfTapZones, onCheckedChange = { vm.setTapZones(it) })
+                Slider(
+                    value = effectiveDim,
+                    onValueChange = { dimmingPreview = it },
+                    onValueChangeFinished = {
+                        val finalVal = dimmingPreview
+                        dimmingPreview = null
+                        if (finalVal != null) vm.setDimming(finalVal)
+                    },
+                    valueRange = 0f..0.75f,
+                )
+
+                // Switches (using shared ReaderSettingsSwitchRow matching PDF)
+                Spacer(Modifier.height(8.dp))
+                ReaderSettingsSwitchRow(
+                    t("Justify text", "Justificar texto"),
+                    t("Align paragraph text cleanly along both margins", "Alinea los párrafos en ambos márgenes"),
+                    typography.justify,
+                    vm::setEpubJustify,
+                )
+                ReaderSettingsSwitchRow(
+                    t("Tap zones", "Zonas táctiles"),
+                    t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"),
+                    preferences.pdfTapZones,
+                    vm::setTapZones,
+                )
+                ReaderSettingsSwitchRow(
+                    t("Double-page in landscape", "Doble página en horizontal"),
+                    t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"),
+                    preferences.pdfDoublePageLandscape,
+                    vm::setDoublePageLandscape,
+                )
+                if (effectiveMode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageLandscape) {
+                    ReaderSettingsSwitchRow(
+                        t("Right-to-left spreads", "Doble página de derecha a izquierda"),
+                        t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"),
+                        preferences.pdfDoublePageRtl,
+                        vm::setDoublePageRtl,
+                    )
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("2-column spread in landscape", "2 columnas en horizontal"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                    Switch(checked = preferences.pdfDoublePageLandscape, onCheckedChange = { vm.setDoublePageLandscape(it) })
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("Keep screen awake", "Mantener pantalla encendida"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                    Switch(checked = preferences.keepAwake, onCheckedChange = { vm.setKeepAwake(it) })
-                }
+                ReaderSettingsSwitchRow(
+                    t("Keep screen awake", "Mantener pantalla encendida"),
+                    t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
+                    preferences.keepAwake,
+                    vm::setKeepAwake,
+                )
             }
         }
+    }
+
+    // Jump to chapter dialog (matching PDF's Go to page dialog)
+    if (showJump && doc.epub.sectionCount > 0) {
+        var chapterInput by remember { mutableStateOf((sectionIndex + 1).toString()) }
+        val valid = chapterInput.toIntOrNull()?.let { it in 1..doc.epub.sectionCount } == true
+        val jump = {
+            chapterInput.toIntOrNull()?.takeIf { it in 1..doc.epub.sectionCount }?.let { oneBased ->
+                jumpToTarget(oneBased - 1, recordReturn = true)
+                showJump = false
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text(t("Go to chapter", "Ir al capítulo")) },
+            text = {
+                OutlinedTextField(
+                    value = chapterInput,
+                    onValueChange = { chapterInput = it.filter(Char::isDigit).take(6) },
+                    label = { Text(t("Chapter 1–${doc.epub.sectionCount}", "Capítulo 1–${doc.epub.sectionCount}")) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { jump() }),
+                )
+            },
+            confirmButton = { TextButton({ jump() }, enabled = valid) { Text(t("Go", "Ir")) } },
+            dismissButton = { TextButton({ showJump = false }) { Text(t("Cancel", "Cancelar")) } },
+            containerColor = Ink.Surface,
+        )
     }
 
     // Footnote Popover
@@ -1243,7 +1687,7 @@ private fun AndroidEpubTableBlock(
                     Text(
                         text = cell,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = typography.fontFamily.composeFamily,
+                            fontFamily = typography.resolvedFontFamily,
                             fontWeight = if (hasHeader && rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
                         ),
                         color = palette.text,

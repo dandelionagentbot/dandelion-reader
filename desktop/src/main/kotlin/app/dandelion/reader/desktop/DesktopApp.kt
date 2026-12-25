@@ -456,6 +456,7 @@ fun DandelionDesktopApp(
                     onRecordSession = container.libraryRepo::recordSession,
                     onToggleFullscreen = onToggleFullscreen,
                     onClose = { activeReader = null },
+                    fontsDir = container.paths.fontsDir,
                 )
                 is ActiveReaderSession.Manga -> DesktopMangaReader(
                     series = reader.series,

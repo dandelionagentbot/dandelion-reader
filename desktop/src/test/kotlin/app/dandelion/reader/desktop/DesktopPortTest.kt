@@ -1122,6 +1122,77 @@ class DesktopPortTest {
         }
     }
 
+    @Test
+    fun zoomPresetCycleAndFitZoomComputation() {
+        // 3-way cycle: 100% -> Fit Width -> Fit Height -> 100%
+        assertEquals(
+            app.dandelion.reader.reader.ReaderZoomPreset.FIT_WIDTH,
+            app.dandelion.reader.reader.nextZoomPreset(app.dandelion.reader.reader.ReaderZoomPreset.ACTUAL_100),
+        )
+        assertEquals(
+            app.dandelion.reader.reader.ReaderZoomPreset.FIT_HEIGHT,
+            app.dandelion.reader.reader.nextZoomPreset(app.dandelion.reader.reader.ReaderZoomPreset.FIT_WIDTH),
+        )
+        assertEquals(
+            app.dandelion.reader.reader.ReaderZoomPreset.ACTUAL_100,
+            app.dandelion.reader.reader.nextZoomPreset(app.dandelion.reader.reader.ReaderZoomPreset.FIT_HEIGHT),
+        )
+        // Custom zoom returns to 100%
+        assertEquals(
+            app.dandelion.reader.reader.ReaderZoomPreset.ACTUAL_100,
+            app.dandelion.reader.reader.nextZoomPreset(app.dandelion.reader.reader.ReaderZoomPreset.CUSTOM),
+        )
+
+        // Single portrait page (567x802 base) in 1384x900 canvas
+        val fitW = app.dandelion.reader.reader.computeFitZoom(
+            preset = app.dandelion.reader.reader.ReaderZoomPreset.FIT_WIDTH,
+            viewportW = 1384f,
+            viewportH = 900f,
+            baseContentW = 567f,
+            baseContentH = 802f,
+        )
+        assertEquals(1382f, 567f * fitW, 1.5f)
+
+        val fitH = app.dandelion.reader.reader.computeFitZoom(
+            preset = app.dandelion.reader.reader.ReaderZoomPreset.FIT_HEIGHT,
+            viewportW = 1384f,
+            viewportH = 900f,
+            baseContentW = 567f,
+            baseContentH = 802f,
+        )
+        assertEquals(898f, 802f * fitH, 1.5f)
+
+        // Double-page spread with 10dp fixed gap (509+509=1018 baseW, 720 baseH) in 1092x900 canvas
+        val spreadFitW = app.dandelion.reader.reader.computeFitZoom(
+            preset = app.dandelion.reader.reader.ReaderZoomPreset.FIT_WIDTH,
+            viewportW = 1092f,
+            viewportH = 900f,
+            baseContentW = 1018f,
+            baseContentH = 720f,
+            fixedGapW = 10f,
+        )
+        assertEquals(1090f, 1018f * spreadFitW + 10f, 1.5f)
+    }
+
+    @Test
+    fun desktopCustomTtfFontLoadsAndParsesRealSystemFont() {
+        val candidates = listOf(
+            File("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            File("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        )
+        val systemTtf = candidates.firstOrNull { it.isFile } ?: return
+        val fontsDir = File(temp.root, "desktop-fonts")
+        val entry = app.dandelion.reader.epub.EpubCustomFonts.importFontFile(
+            sourceFile = systemTtf,
+            fontsDir = fontsDir,
+            validator = app.dandelion.reader.reader.DesktopCustomFontLoader::validate,
+        ).getOrThrow()
+        assertTrue("Expected non-blank parsed font name", entry.displayName.isNotBlank())
+        assertTrue("Expected DejaVu display name, got ${entry.displayName}", entry.displayName.contains("DejaVu", ignoreCase = true))
+        val family = app.dandelion.reader.reader.DesktopCustomFontLoader.load(entry.file)
+        assertNotNull("Expected DesktopCustomFontLoader to load real TTF", family)
+    }
+
     private fun renderHeadlessCheck(
         width: Int,
         height: Int,

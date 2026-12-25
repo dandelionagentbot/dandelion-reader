@@ -38,6 +38,7 @@ class DesktopPaths(
     val coversDir: File get() = File(appDataDir, "covers").apply { mkdirs() }
     val renderCacheDir: File get() = File(appDataDir, "render-cache").apply { mkdirs() }
     val mangaTempCacheDir: File get() = File(appDataDir, "manga-cache").apply { mkdirs() }
+    val fontsDir: File get() = File(appDataDir, "fonts").apply { mkdirs() }
 
     /** `<Documents>\DandelionReader\Books` */
     val booksDownloadDir: File get() = File(downloadsRootDir, "Books").apply { mkdirs() }
@@ -54,6 +55,7 @@ class DesktopPaths(
         coversDir.mkdirs()
         renderCacheDir.mkdirs()
         mangaTempCacheDir.mkdirs()
+        fontsDir.mkdirs()
     }
 
     /**
@@ -264,6 +266,24 @@ object WindowsPlatform {
         }.getOrDefault(emptyList())
     }
 
+    /** Picks one or more local `.ttf` (or `.otf`) font files for custom EPUB typography. */
+    fun pickFontFiles(parent: Frame? = null): List<File> {
+        val allowed = setOf("ttf", "otf")
+        if (DesktopPaths.isLinux) {
+            tryLinuxExternalOpenFontPicker()?.let { return it }
+            return pickFontFilesWithSwing(parent)
+        }
+        return runCatching {
+            val dialog = FileDialog(parent, "Import Custom Font (.ttf)", FileDialog.LOAD).apply {
+                isMultipleMode = true
+                setFilenameFilter { _, name -> name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+                file = "*.ttf;*.otf"
+                isVisible = true
+            }
+            dialog.files.filter { it.isFile && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+        }.getOrDefault(emptyList())
+    }
+
     fun pickExportPdfFile(defaultName: String, initialDir: File, parent: Frame? = null): File? {
         if (DesktopPaths.isLinux) {
             val (handled, picked) = tryLinuxExternalSavePdfPicker(defaultName, initialDir)
@@ -327,6 +347,73 @@ object WindowsPlatform {
             }
         }
         return null
+    }
+
+    private fun tryLinuxExternalOpenFontPicker(): List<File>? {
+        val allowed = setOf("ttf", "otf")
+        val homeDir = File(System.getProperty("user.home", ".")).absolutePath
+        val candidates = listOf(
+            "zenity" to listOf(
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Import Custom Font (.ttf)",
+                "--file-filter=TrueType / OpenType Fonts | *.ttf *.otf *.TTF *.OTF",
+                "--file-filter=All files | *",
+            ),
+            "kdialog" to listOf(
+                "--title", "Import Custom Font (.ttf)",
+                "--multiple",
+                "--separate-output",
+                "--getopenfilename", homeDir,
+                "*.ttf *.otf",
+            ),
+            "qarma" to listOf(
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Import Custom Font (.ttf)",
+                "--file-filter=TrueType / OpenType Fonts | *.ttf *.otf *.TTF *.OTF",
+                "--file-filter=All files | *",
+            ),
+        )
+        for ((tool, args) in candidates) {
+            val bin = findExecutableOnPath(tool) ?: continue
+            val result = runExternalPicker(bin.absolutePath, args) ?: continue
+            val (exitCode, stdout) = result
+            if (exitCode == 0) {
+                return parsePickerOutputPaths(stdout)
+                    .filter { it.isFile && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+            }
+            if (exitCode == 1 || exitCode == 5) {
+                return emptyList()
+            }
+        }
+        return null
+    }
+
+    private fun pickFontFilesWithSwing(parent: Frame?): List<File> {
+        val allowed = setOf("ttf", "otf")
+        var result: List<File> = emptyList()
+        val task = Runnable {
+            runCatching {
+                val chooser = JFileChooser(DesktopPaths.resolveUserDocumentsDir()).apply {
+                    dialogTitle = "Import Custom Font (.ttf)"
+                    isMultiSelectionEnabled = true
+                    fileSelectionMode = JFileChooser.FILES_ONLY
+                    fileFilter = FileNameExtensionFilter("TrueType / OpenType Fonts (*.ttf, *.otf)", "ttf", "otf")
+                    isAcceptAllFileFilterUsed = true
+                }
+                if (chooser.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) {
+                    val selected = chooser.selectedFiles.takeIf { it.isNotEmpty() }
+                        ?: chooser.selectedFile?.let { arrayOf(it) }
+                        ?: emptyArray()
+                    result = selected.filter { it.isFile && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+                }
+            }
+        }
+        runOnEdtAndWait(task)
+        return result
     }
 
     private fun tryLinuxExternalSavePdfPicker(defaultName: String, initialDir: File): Pair<Boolean, File?> {
