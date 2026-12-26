@@ -82,6 +82,7 @@ data class OpenRouterChatResponse(
     val toolCalls: List<OpenRouterToolCall>,
     val finishReason: String?,
     val rawMessageJson: JSONObject,
+    val reasoning: String? = null,
 )
 
 open class OpenRouterException(message: String, val httpCode: Int? = null) : IOException(message)
@@ -251,7 +252,16 @@ class OpenRouterClient(
             val message = first.optJSONObject("message")
                 ?: throw OpenRouterException("OpenRouter response did not include a message.")
 
-            val text = extractMessageContent(message.opt("content"))
+            val rawText = extractMessageContent(message.opt("content"))
+            val (cleanText, inlineThink) = splitInlineThinkBlocks(rawText)
+            val apiReasoning = extractReasoning(message)
+            val combinedReasoning = listOfNotNull(apiReasoning, inlineThink)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString("\n\n")
+                .takeIf { it.isNotEmpty() }
+
             val toolCalls = ArrayList<OpenRouterToolCall>()
             val rawToolCalls = message.optJSONArray("tool_calls")
             if (rawToolCalls != null) {
@@ -271,11 +281,40 @@ class OpenRouterClient(
                 }
             }
             return OpenRouterChatResponse(
-                content = text,
+                content = cleanText,
                 toolCalls = toolCalls,
                 finishReason = finishReason,
                 rawMessageJson = message,
+                reasoning = combinedReasoning,
             )
+        }
+
+        private fun extractReasoning(message: JSONObject): String? {
+            val direct = message.optString("reasoning").takeIf { it.isNotBlank() && it != "null" }
+                ?: message.optString("reasoning_content").takeIf { it.isNotBlank() && it != "null" }
+            if (direct != null) return direct.trim()
+            val details = message.optJSONArray("reasoning_details") ?: return null
+            val parts = ArrayList<String>()
+            for (i in 0 until details.length()) {
+                val obj = details.optJSONObject(i) ?: continue
+                val text = obj.optString("text").takeIf { it.isNotBlank() }
+                    ?: obj.optString("summary").takeIf { it.isNotBlank() }
+                if (text != null) parts += text.trim()
+            }
+            return parts.joinToString("\n\n").takeIf { it.isNotBlank() }
+        }
+
+        private val THINK_BLOCK_REGEX = Regex("(?is)<think>(.*?)</think>")
+
+        private fun splitInlineThinkBlocks(raw: String): Pair<String, String?> {
+            if (!raw.contains("<think>", ignoreCase = true)) return raw to null
+            val thoughts = ArrayList<String>()
+            val cleaned = THINK_BLOCK_REGEX.replace(raw) { m ->
+                val inner = m.groupValues[1].trim()
+                if (inner.isNotEmpty()) thoughts += inner
+                ""
+            }.trim()
+            return cleaned to thoughts.joinToString("\n\n").takeIf { it.isNotBlank() }
         }
 
         private fun extractMessageContent(raw: Any?): String = when (raw) {

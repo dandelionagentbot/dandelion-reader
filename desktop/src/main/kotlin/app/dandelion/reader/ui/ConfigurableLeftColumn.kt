@@ -701,38 +701,91 @@ fun ConfigurableLeftColumn(
 
             Spacer(Modifier.height(14.dp))
 
-            // Flat Books / Manga mode switcher — identical 36.dp height & vertical position in both expanded and compact states
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (compact) 6.dp else 8.dp)
-                    .height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Ink.Background)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AppMode.entries.forEach { m ->
-                    val active = m == appMode
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { onSwitchMode(m) },
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
-                            contentDescription = if (compact) m.localizedLabel() else null,
-                            tint = if (active) Ink.Accent else Ink.Muted,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        if (!compact) {
+            // Flat Books / Manga mode switcher — stacked vertically in compact icon rail, side-by-side when expanded
+            if (compact) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink.Background)
+                        .padding(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AppMode.entries.forEach { m ->
+                        val active = m == appMode
+                        val label = m.localizedLabel()
+                        @OptIn(ExperimentalFoundationApi::class)
+                        TooltipArea(
+                            tooltip = {
+                                Surface(
+                                    color = Ink.Raised,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.5.dp, Ink.Line),
+                                    shadowElevation = 4.dp,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Ink.Text,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            },
+                            delayMillis = 350,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { onSwitchMode(m) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
+                                    contentDescription = label,
+                                    tint = if (active) Ink.Accent else Ink.Muted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink.Background)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppMode.entries.forEach { m ->
+                        val active = m == appMode
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { onSwitchMode(m) },
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
+                                contentDescription = null,
+                                tint = if (active) Ink.Accent else Ink.Muted,
+                                modifier = Modifier.size(15.dp),
+                            )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = m.localizedLabel(),

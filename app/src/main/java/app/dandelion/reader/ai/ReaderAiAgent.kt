@@ -45,6 +45,7 @@ data class ReaderAiMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: ReaderAiRole,
     val text: String,
+    val reasoning: String? = null,
     val attachmentLabels: List<String> = emptyList(),
     val toolTraces: List<ReaderAiToolTrace> = emptyList(),
     val error: String? = null,
@@ -287,6 +288,7 @@ class ReaderAiController(
 
                 val toolsJson = buildToolsSchema()
                 val collectedTraces = ArrayList<ReaderAiToolTrace>()
+                val collectedReasoning = ArrayList<String>()
 
                 var finalText = ""
                 var rounds = 0
@@ -314,12 +316,20 @@ class ReaderAiController(
                         )
                     }
 
+                    response.reasoning?.takeIf { it.isNotBlank() }?.let { collectedReasoning += it }
+
                     if (response.toolCalls.isEmpty()) {
                         finalText = response.content.trim()
                         history += JSONObject()
                             .put("role", "assistant")
                             .put("content", finalText)
-                        updateAssistantMessage(assistantPlaceholderId, finalText, collectedTraces.toList(), null)
+                        updateAssistantMessage(
+                            id = assistantPlaceholderId,
+                            text = finalText,
+                            reasoning = collectedReasoning.joinToString("\n\n").takeIf { it.isNotBlank() },
+                            traces = collectedTraces.toList(),
+                            error = null,
+                        )
                         break
                     }
 
@@ -345,9 +355,16 @@ class ReaderAiController(
                             tools = null,
                             includeNativePdfPlugin = conversationHasPdfFiles,
                         )
+                        synthesis.reasoning?.takeIf { it.isNotBlank() }?.let { collectedReasoning += it }
                         finalText = synthesis.content.trim()
                         history += JSONObject().put("role", "assistant").put("content", finalText)
-                        updateAssistantMessage(assistantPlaceholderId, finalText, collectedTraces.toList(), null)
+                        updateAssistantMessage(
+                            id = assistantPlaceholderId,
+                            text = finalText,
+                            reasoning = collectedReasoning.joinToString("\n\n").takeIf { it.isNotBlank() },
+                            traces = collectedTraces.toList(),
+                            error = null,
+                        )
                     }
                 }
 
@@ -367,7 +384,7 @@ class ReaderAiController(
                 while (history.isNotEmpty() && history.last().optString("role") != "assistant" && history.last().optString("role") != "system") {
                     history.removeAt(history.lastIndex)
                 }
-                updateAssistantMessage(assistantPlaceholderId, "", null, errMsg)
+                updateAssistantMessage(assistantPlaceholderId, "", null, null, errMsg)
                 _state.update { it.copy(isRunning = false, statusLabel = null, error = errMsg) }
             }
         }
@@ -393,7 +410,7 @@ class ReaderAiController(
                 )
                 traces += runningTrace
                 _state.update { it.copy(statusLabel = tr("Running Python…", "Ejecutando Python…")) }
-                updateAssistantMessage(assistantMessageId, "", traces.toList(), null)
+                updateAssistantMessage(assistantMessageId, "", null, traces.toList(), null)
 
                 val result = pythonRunner(code)
                 val finishedTrace = runningTrace.copy(
@@ -403,7 +420,7 @@ class ReaderAiController(
                     running = false,
                 )
                 replaceTrace(traces, finishedTrace)
-                updateAssistantMessage(assistantMessageId, "", traces.toList(), null)
+                updateAssistantMessage(assistantMessageId, "", null, traces.toList(), null)
                 finishedTrace
             }
             TOOL_WEB_SEARCH -> {
@@ -417,7 +434,7 @@ class ReaderAiController(
                 )
                 traces += runningTrace
                 _state.update { it.copy(statusLabel = tr("Searching web…", "Buscando en la web…")) }
-                updateAssistantMessage(assistantMessageId, "", traces.toList(), null)
+                updateAssistantMessage(assistantMessageId, "", null, traces.toList(), null)
 
                 val finishedTrace = try {
                     val res = webSearch.search(
@@ -446,7 +463,7 @@ class ReaderAiController(
                     )
                 }
                 replaceTrace(traces, finishedTrace)
-                updateAssistantMessage(assistantMessageId, "", traces.toList(), null)
+                updateAssistantMessage(assistantMessageId, "", null, traces.toList(), null)
                 finishedTrace
             }
             else -> {
@@ -460,7 +477,7 @@ class ReaderAiController(
                     running = false,
                 )
                 traces += errTrace
-                updateAssistantMessage(assistantMessageId, "", traces.toList(), null)
+                updateAssistantMessage(assistantMessageId, "", null, traces.toList(), null)
                 errTrace
             }
         }
@@ -474,6 +491,7 @@ class ReaderAiController(
     private fun updateAssistantMessage(
         id: String,
         text: String,
+        reasoning: String?,
         traces: List<ReaderAiToolTrace>?,
         error: String?,
     ) {
@@ -483,6 +501,7 @@ class ReaderAiController(
                     if (msg.id != id) msg
                     else msg.copy(
                         text = if (text.isNotEmpty()) text else msg.text,
+                        reasoning = reasoning ?: msg.reasoning,
                         toolTraces = traces ?: msg.toolTraces,
                         error = error,
                     )
@@ -512,7 +531,7 @@ class ReaderAiController(
         append("Use any attached pages as primary context. ")
         append("You have two optional tools: `run_python` (sandboxed local Python 3 / MicroPython interpreter with math, cmath, json, re, collections, random, etc.—use `print(...)` to display results for calculations, numerical checks, or derivations) and `web_search` (for external definitions, references, or current facts). ")
         append("Use tools only when genuinely helpful; answer directly otherwise. ")
-        append("Reply in the same language as the user's message. Format responses with clean Markdown.")
+        append("Reply in the same language as the user's message. Format responses with clean Markdown, fenced code blocks with language tags, and LaTeX math (\$...\$ for inline formulas and \$\$...\$\$ for display equations).")
     }
 
     private fun buildUserApiMessage(prompt: String, attachments: List<ReaderAiAttachment>): JSONObject {

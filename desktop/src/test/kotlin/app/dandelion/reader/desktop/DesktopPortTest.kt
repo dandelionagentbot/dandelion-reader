@@ -1740,14 +1740,16 @@ class DesktopPortTest {
                 }
                 assertEquals("Top-left Dandelion icon should not jump by even 1px on sidebar toggle", 0, brandDiffs)
 
-                // Verify first nav icon (Library icon centered at x=34, y=136..174) stays at the exact same pixel position!
+                // Verify first nav icon stays aligned in X (x=25..43, centered at 34dp) and shifts cleanly
+                // by exactly +36px in Y due to the vertically stacked Books/Manga mode switcher in compact rail (72dp vs 36dp).
+                val verticalStackDeltaY = 36
                 var navIconDiffs = 0
                 for (y in 146 until 164) {
                     for (x in 25 until 43) {
-                        if (expandedBmp.getColor(x, y) != compactBmp.getColor(x, y)) navIconDiffs++
+                        if (expandedBmp.getColor(x, y) != compactBmp.getColor(x, y + verticalStackDeltaY)) navIconDiffs++
                     }
                 }
-                assertEquals("Sidebar nav icon should stay aligned in X and Y on sidebar toggle", 0, navIconDiffs)
+                assertEquals("Sidebar nav icon should stay aligned in X with exact +36px Y offset for stacked mode buttons", 0, navIconDiffs)
             } finally {
                 expandedBmp.close()
                 compactBmp.close()
