@@ -1465,6 +1465,7 @@ class DesktopPortTest {
             page = 1,
             colorArgb = PdfHighlightColors.PRESETS[1].argb,
             text = "Key result from column one",
+            comment = "Cross-check theorem 2 proof",
             rectsJson = PdfHighlightCodec.encodeRects(merged),
             createdAt = 12345L,
         )
@@ -1478,12 +1479,48 @@ class DesktopPortTest {
             assertEquals(1, loaded.size)
             assertEquals(PdfHighlightColors.PRESETS[4].argb, loaded[0].colorArgb)
             assertEquals("Key result from column one", loaded[0].text)
+            assertEquals("Cross-check theorem 2 proof", loaded[0].comment)
             assertEquals(2, PdfHighlightCodec.decodeRects(loaded[0].rectsJson).size)
+
+            reopened.updateHighlightComment("h1", "Verified with lemma 3")
+            assertEquals("Verified with lemma 3", reopened.queryHighlights("book:notes").single().comment)
 
             reopened.deleteHighlight("h1")
             assertTrue(reopened.queryHighlights("book:notes").isEmpty())
         } finally {
             reopened.close()
+        }
+
+        // Verify legacy Desktop SQLite schema without `comment` column migrates seamlessly
+        val legacyDbFile = File(temp.root, "legacy_highlights.db")
+        java.sql.DriverManager.getConnection("jdbc:sqlite:${legacyDbFile.absolutePath}").use { rawConn ->
+            rawConn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE pdf_highlights (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        bookId TEXT NOT NULL,
+                        page INTEGER NOT NULL,
+                        colorArgb INTEGER NOT NULL,
+                        text TEXT NOT NULL DEFAULT '',
+                        rectsJson TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("INSERT INTO pdf_highlights VALUES ('leg-1', 'b:1', 0, -3407872, 'Old note', '[[0.1,0.2,0.5,0.25]]', 100)")
+            }
+        }
+        val migratedDb = DesktopDatabase(legacyDbFile)
+        try {
+            val rows = migratedDb.queryHighlights("b:1")
+            assertEquals(1, rows.size)
+            assertEquals("Old note", rows[0].text)
+            assertEquals("", rows[0].comment)
+            migratedDb.updateHighlightComment("leg-1", "Migrated note")
+            assertEquals("Migrated note", migratedDb.queryHighlights("b:1").single().comment)
+        } finally {
+            migratedDb.close()
         }
 
         // Highlighter color & legacy BOOK_RTL reading mode migration in DesktopPreferences
@@ -1585,6 +1622,290 @@ class DesktopPortTest {
             }
             val importedScan = repo.importLocalPdf(scannedFile).getOrThrow()
             assertEquals("Scanned Field Notebook", importedScan.book.title)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun desktopHighlightCommentHoverBoxAndZeroJumpSidebarAlignmentRenderCleanly() {
+        val samplePdf = File(temp.root, "HoverComment.pdf")
+        createSamplePdf(samplePdf)
+        val db = DesktopDatabase(File(temp.root, "hover_comment.db"))
+        val previewDir = System.getenv("DANDELION_UI_CHECK_DIR")?.takeIf { it.isNotBlank() }?.let { File(it).apply { mkdirs() } }
+        try {
+            val bookEntity = BookEntity(
+                id = "hover-book",
+                libraryKey = LOCAL_LIBRARY_KEY,
+                remoteId = "hover-book",
+                title = "Field Notes",
+                authors = listOf("Émilie Laurent"),
+            )
+            db.putHighlight(
+                PdfHighlightEntity(
+                    id = "hl-hover-1",
+                    bookId = "hover-book",
+                    page = 0,
+                    colorArgb = PdfHighlightColors.PRESETS[0].argb,
+                    text = "A dandelion seed travels lightly, carried by the morning air.",
+                    comment = "Opening motif — echoes the final paragraph of Chapter 4 on wind dispersal.",
+                    rectsJson = PdfHighlightCodec.encodeRects(listOf(HighlightRect(0.11f, 0.14f, 0.85f, 0.19f))),
+                    createdAt = 1000L,
+                ),
+            )
+            renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-highlight-hover-comment.png") }, warmupFrames = 8) {
+                app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                    app.dandelion.reader.reader.DesktopPdfReader(
+                        book = bookEntity,
+                        pdfFile = samplePdf,
+                        initialProgress = ReadingProgress("hover-book", page = 0, pageCount = 4, mode = ReadingMode.BOOK),
+                        preferences = DesktopAppPreferences(mode = ReadingMode.BOOK, pageTheme = PageTheme.SEPIA),
+                        db = db,
+                        onUpdatePreferences = {},
+                        onSaveProgress = {},
+                        onRecordSession = {},
+                        onToggleFullscreen = {},
+                        onClose = {},
+                        initialLeftPanelTab = app.dandelion.reader.reader.ReaderLeftTab.HIGHLIGHTS,
+                        initialLeftPanelOpen = true,
+                        initialHoveredHighlightId = "hl-hover-1",
+                    )
+                }
+            }
+            renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-highlight-edit-comment.png") }, warmupFrames = 8) {
+                app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                    app.dandelion.reader.reader.DesktopPdfReader(
+                        book = bookEntity,
+                        pdfFile = samplePdf,
+                        initialProgress = ReadingProgress("hover-book", page = 0, pageCount = 4, mode = ReadingMode.BOOK),
+                        preferences = DesktopAppPreferences(mode = ReadingMode.BOOK, pageTheme = PageTheme.ORIGINAL),
+                        db = db,
+                        onUpdatePreferences = {},
+                        onSaveProgress = {},
+                        onRecordSession = {},
+                        onToggleFullscreen = {},
+                        onClose = {},
+                        initialLeftPanelTab = app.dandelion.reader.reader.ReaderLeftTab.HIGHLIGHTS,
+                        initialLeftPanelOpen = true,
+                        initialEditingCommentHighlightId = "hl-hover-1",
+                    )
+                }
+            }
+
+            // Pixel-exact verification that the top-left Dandelion brand icon and nav icons stay fixed
+            // at the exact same (x, y) coordinates when collapsing/expanding the left sidebar!
+            fun renderSidebarBitmap(collapsed: Boolean, outFile: File?): org.jetbrains.skia.Bitmap {
+                val scene = androidx.compose.ui.ImageComposeScene(width = 300, height = 700, density = androidx.compose.ui.unit.Density(1f)) {
+                    app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                        app.dandelion.reader.ui.ConfigurableLeftColumn(
+                            preferences = DesktopAppPreferences(appMode = AppMode.BOOKS, sidebarCollapsed = collapsed, leftSidebarWidthDp = 240),
+                            destination = app.dandelion.reader.ui.DesktopDestination.BOOKS_LIBRARY,
+                            badges = app.dandelion.reader.ui.LeftColumnBadges(booksTotal = 8, booksReading = 2),
+                            activeServerLabel = "Home Calibre",
+                            onSwitchMode = {},
+                            onSelectDestination = {},
+                            onTriggerAction = {},
+                            onToggleCollapsed = {},
+                            onOpenCustomizer = {},
+                            onResetPanelSizes = {},
+                        )
+                    }
+                }
+                try {
+                    var nano = 0L
+                    runBlocking {
+                        repeat(3) {
+                            scene.render(nano)
+                            nano += 16_666_666L
+                            kotlinx.coroutines.delay(20L)
+                        }
+                    }
+                    val img = scene.render(nano)
+                    outFile?.writeBytes(img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
+                    return org.jetbrains.skia.Bitmap.makeFromImage(img)
+                } finally {
+                    scene.close()
+                }
+            }
+
+            val expandedBmp = renderSidebarBitmap(false, previewDir?.let { File(it, "check-sidebar-expanded.png") })
+            val compactBmp = renderSidebarBitmap(true, previewDir?.let { File(it, "check-sidebar-compact.png") })
+            try {
+                // Verify Dandelion brand mark (x in 19..48, y in 18..47) has zero pixel drift
+                var brandDiffs = 0
+                for (y in 18 until 48) {
+                    for (x in 19 until 49) {
+                        if (expandedBmp.getColor(x, y) != compactBmp.getColor(x, y)) brandDiffs++
+                    }
+                }
+                assertEquals("Top-left Dandelion icon should not jump by even 1px on sidebar toggle", 0, brandDiffs)
+
+                // Verify first nav icon (Library icon centered at x=34, y=136..174) stays at the exact same pixel position!
+                var navIconDiffs = 0
+                for (y in 146 until 164) {
+                    for (x in 25 until 43) {
+                        if (expandedBmp.getColor(x, y) != compactBmp.getColor(x, y)) navIconDiffs++
+                    }
+                }
+                assertEquals("Sidebar nav icon should stay aligned in X and Y on sidebar toggle", 0, navIconDiffs)
+            } finally {
+                expandedBmp.close()
+                compactBmp.close()
+            }
+
+            // Pixel-exact verification that opening the right inspector panel in Books & Manga libraries
+            // does NOT resize or misalign the remaining covers!
+            val gridBooks = (1..6).map { i ->
+                LibraryBook(
+                    book = BookEntity(
+                        id = "b:$i",
+                        libraryKey = LOCAL_LIBRARY_KEY,
+                        remoteId = "$i",
+                        title = "Book $i",
+                        authors = listOf("Author $i"),
+                    ),
+                    progress = null,
+                    download = null,
+                )
+            }
+            fun renderBooksGridBitmap(selectedId: String?): org.jetbrains.skia.Bitmap {
+                val scene = androidx.compose.ui.ImageComposeScene(width = 1200, height = 700, density = androidx.compose.ui.unit.Density(1f)) {
+                    app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                        app.dandelion.reader.ui.DesktopBooksWorkspace(
+                            destination = app.dandelion.reader.ui.DesktopDestination.BOOKS_LIBRARY,
+                            allBooks = gridBooks,
+                            filter = app.dandelion.reader.ui.DesktopBookFilter(),
+                            preferences = DesktopAppPreferences(bookGridColumns = 0),
+                            syncing = false,
+                            syncError = null,
+                            downloadsDirLabel = "/tmp",
+                            showFilterInspector = false,
+                            selectedBookId = selectedId,
+                            onFilterChange = {},
+                            onUpdatePreferences = {},
+                            onSelectBook = {},
+                            onCloseFilterInspector = {},
+                            onOpenBook = {},
+                            onDownloadBook = { _, _ -> },
+                            onSwitchFormat = { _, _ -> },
+                            onCancelDownload = {},
+                            onRemoveDownload = {},
+                            onMarkUnread = {},
+                            onImportPdf = {},
+                            onUpdateLocalMetadata = { _, _, _, _, _, _ -> },
+                        )
+                    }
+                }
+                try {
+                    var nano = 0L
+                    runBlocking { repeat(3) { scene.render(nano); nano += 16_666_666L; kotlinx.coroutines.delay(15L) } }
+                    return org.jetbrains.skia.Bitmap.makeFromImage(scene.render(nano))
+                } finally {
+                    scene.close()
+                }
+            }
+            val booksNoPanel = renderBooksGridBitmap(null)
+            val booksWithPanel = renderBooksGridBitmap("b:2")
+            try {
+                // Card 1 (unselected in both views) occupies x=28..200, y=96..340 — must be pixel-identical!
+                var coverDiffs = 0
+                for (y in 104 until 330) {
+                    for (x in 34 until 194) {
+                        if (booksNoPanel.getColor(x, y) != booksWithPanel.getColor(x, y)) coverDiffs++
+                    }
+                }
+                assertEquals("Books grid covers should not resize or shift when opening the right inspector", 0, coverDiffs)
+            } finally {
+                booksNoPanel.close()
+                booksWithPanel.close()
+            }
+
+            val gridManga = (1..6).map { i ->
+                MangaSeriesWithCategories(
+                    series = MangaSeriesEntity(
+                        id = "m:$i",
+                        serverId = "s",
+                        remoteId = i,
+                        title = "Series $i",
+                        author = "Author $i",
+                        sourceName = "MangaDex",
+                        inLibrary = true,
+                        unreadCount = i,
+                    ),
+                    categoryIds = emptySet(),
+                )
+            }
+            fun renderMangaGridBitmap(selectedId: String?): org.jetbrains.skia.Bitmap {
+                val scene = androidx.compose.ui.ImageComposeScene(width = 1200, height = 700, density = androidx.compose.ui.unit.Density(1f)) {
+                    app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                        app.dandelion.reader.ui.DesktopMangaWorkspace(
+                            destination = app.dandelion.reader.ui.DesktopDestination.MANGA_LIBRARY,
+                            connected = true,
+                            categories = emptyList(),
+                            library = gridManga,
+                            updates = emptyList(),
+                            filter = MangaLibraryFilter(),
+                            preferences = DesktopAppPreferences(appMode = AppMode.MANGA, mangaGridColumns = 0),
+                            syncing = false,
+                            syncError = null,
+                            selectedSeriesId = selectedId,
+                            selectedSeries = gridManga.firstOrNull { it.series.id == selectedId }?.series,
+                            selectedChapters = emptyList(),
+                            sources = emptyList(),
+                            extensions = emptyList(),
+                            globalSearchQuery = "",
+                            globalSearchActive = false,
+                            globalSearchResults = emptyList(),
+                            sourceBrowse = null,
+                            showFilterInspector = false,
+                            downloadsDirLabel = "/tmp",
+                            onFilterChange = {},
+                            onUpdatePreferences = {},
+                            onSelectSeries = {},
+                            onCloseFilterInspector = {},
+                            onOpenChapter = { _, _, _ -> },
+                            onDownloadChapter = { _, _ -> },
+                            onMarkChapterRead = { _, _ -> },
+                            onToggleChapterBookmark = {},
+                            onSetSeriesReaderMode = { _, _ -> },
+                            onRefreshSeriesChapters = {},
+                            onToggleSeriesInLibrary = {},
+                            onRunGlobalSearch = {},
+                            onClearGlobalSearch = {},
+                            onOpenSource = { _, _ -> },
+                            onCloseSource = {},
+                            onSwitchSourceMode = { _, _ -> },
+                            onLoadMoreSourcePage = {},
+                            onTogglePinSource = {},
+                            onOpenRemoteSeries = {},
+                            onExtensionAction = { _, _, _, _ -> },
+                            onOpenServers = {},
+                        )
+                    }
+                }
+                try {
+                    var nano = 0L
+                    runBlocking { repeat(3) { scene.render(nano); nano += 16_666_666L; kotlinx.coroutines.delay(15L) } }
+                    return org.jetbrains.skia.Bitmap.makeFromImage(scene.render(nano))
+                } finally {
+                    scene.close()
+                }
+            }
+            val mangaNoPanel = renderMangaGridBitmap(null)
+            val mangaWithPanel = renderMangaGridBitmap("m:2")
+            try {
+                // Card 1 (unselected in both views) must stay pixel-identical when right inspector opens!
+                var mangaCoverDiffs = 0
+                for (y in 160 until 380) {
+                    for (x in 34 until 194) {
+                        if (mangaNoPanel.getColor(x, y) != mangaWithPanel.getColor(x, y)) mangaCoverDiffs++
+                    }
+                }
+                assertEquals("Manga grid covers should not resize or shift when opening the right inspector", 0, mangaCoverDiffs)
+            } finally {
+                mangaNoPanel.close()
+                mangaWithPanel.close()
+            }
         } finally {
             db.close()
         }

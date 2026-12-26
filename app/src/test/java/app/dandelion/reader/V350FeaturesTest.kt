@@ -98,6 +98,87 @@ class V350FeaturesTest {
         assertTrue(database.library().highlights("book-1").isEmpty())
     }
 
+    @Test fun `pdf highlight comments persist across reopen, update, clear, and Room v8 to v9 migration`() = runBlocking {
+        // 1. Direct comment creation, update, and clear on v9 database
+        val dao = database.library()
+        val entity = PdfHighlightEntity(
+            id = "hl-note-1",
+            bookId = "book-notes",
+            page = 1,
+            colorArgb = PdfHighlightColors.PRESETS[0].argb,
+            text = "Key hypothesis about column splits",
+            comment = "Compare against baseline reading speed in section 4.",
+            rectsJson = PdfHighlightCodec.encodeRects(listOf(HighlightRect(0.10f, 0.20f, 0.80f, 0.24f))),
+            createdAt = 5000L,
+        )
+        dao.putHighlight(entity)
+        assertEquals("Compare against baseline reading speed in section 4.", dao.highlights("book-notes").single().comment)
+
+        dao.updateHighlightComment("hl-note-1", "Updated reflection after second read.")
+        assertEquals("Updated reflection after second read.", dao.highlights("book-notes").single().comment)
+
+        dao.updateHighlightComment("hl-note-1", "")
+        assertEquals("", dao.highlights("book-notes").single().comment)
+
+        // 2. Real SQLite v8 -> v9 migration preserves existing highlights with empty default comment
+        val migName = "v8-to-v9-mig.db"
+        context.deleteDatabase(migName)
+        val dbPath = context.getDatabasePath(migName)
+        dbPath.parentFile?.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbPath, null).use { raw ->
+            raw.version = 8
+            raw.execSQL("CREATE TABLE `books` (`id` TEXT NOT NULL, `libraryKey` TEXT NOT NULL, `remoteId` TEXT NOT NULL, `title` TEXT NOT NULL, `authors` TEXT NOT NULL, `description` TEXT NOT NULL, `tags` TEXT NOT NULL, `series` TEXT NOT NULL, `coverUrl` TEXT, `coverPath` TEXT, `pdfUrl` TEXT, `pdfBytes` INTEGER NOT NULL, `revision` TEXT NOT NULL, `searchText` TEXT NOT NULL, `seenAt` INTEGER NOT NULL, `available` INTEGER NOT NULL, `publishedAt` INTEGER NOT NULL, `language` TEXT NOT NULL, `publisher` TEXT NOT NULL, `isbn` TEXT NOT NULL, `formats` TEXT NOT NULL, `epubUrl` TEXT, `epubBytes` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            raw.execSQL("CREATE INDEX `index_books_libraryKey` ON `books` (`libraryKey`)")
+            raw.execSQL("CREATE TABLE `progress` (`bookId` TEXT NOT NULL, `page` INTEGER NOT NULL, `pageCount` INTEGER NOT NULL, `offset` REAL NOT NULL, `mode` TEXT NOT NULL, `started` INTEGER NOT NULL, `finished` INTEGER NOT NULL, `lastRead` INTEGER NOT NULL, PRIMARY KEY(`bookId`))")
+            raw.execSQL("CREATE TABLE `downloads` (`bookId` TEXT NOT NULL, `state` TEXT NOT NULL, `bytes` INTEGER NOT NULL, `total` INTEGER NOT NULL, `path` TEXT, `error` TEXT, PRIMARY KEY(`bookId`))")
+            raw.execSQL("CREATE TABLE `reading_sessions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bookId` TEXT NOT NULL, `bookTitle` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `pagesRead` INTEGER NOT NULL, `startPage` INTEGER NOT NULL, `endPage` INTEGER NOT NULL, `dayKey` TEXT NOT NULL)")
+            raw.execSQL("CREATE INDEX `index_reading_sessions_bookId` ON `reading_sessions` (`bookId`)")
+            raw.execSQL("CREATE INDEX `index_reading_sessions_endedAt` ON `reading_sessions` (`endedAt`)")
+            raw.execSQL("CREATE INDEX `index_reading_sessions_dayKey` ON `reading_sessions` (`dayKey`)")
+            raw.execSQL("CREATE TABLE `pdf_page_cache` (`bookId` TEXT NOT NULL, `fileLength` INTEGER NOT NULL, `lastModified` INTEGER NOT NULL, `pageCount` INTEGER NOT NULL, `dimensionsJson` TEXT NOT NULL, PRIMARY KEY(`bookId`))")
+            raw.execSQL("CREATE TABLE `pdf_crop_cache` (`bookId` TEXT NOT NULL, `fileLength` INTEGER NOT NULL, `lastModified` INTEGER NOT NULL, `cropsJson` TEXT NOT NULL, PRIMARY KEY(`bookId`))")
+            raw.execSQL("CREATE TABLE `pdf_bookmarks` (`bookId` TEXT NOT NULL, `page` INTEGER NOT NULL, `label` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`bookId`, `page`))")
+            raw.execSQL("CREATE INDEX `index_pdf_bookmarks_bookId` ON `pdf_bookmarks` (`bookId`)")
+            raw.execSQL("CREATE TABLE `pdf_highlights` (`id` TEXT NOT NULL, `bookId` TEXT NOT NULL, `page` INTEGER NOT NULL, `colorArgb` INTEGER NOT NULL, `text` TEXT NOT NULL, `rectsJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            raw.execSQL("CREATE INDEX `index_pdf_highlights_bookId` ON `pdf_highlights` (`bookId`)")
+            raw.execSQL("CREATE INDEX `index_pdf_highlights_bookId_page` ON `pdf_highlights` (`bookId`, `page`)")
+            raw.execSQL("CREATE TABLE `manga_categories` (`serverId` TEXT NOT NULL, `id` INTEGER NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `isDefault` INTEGER NOT NULL, `hidden` INTEGER NOT NULL, PRIMARY KEY(`serverId`, `id`))")
+            raw.execSQL("CREATE INDEX `index_manga_categories_serverId` ON `manga_categories` (`serverId`)")
+            raw.execSQL("CREATE TABLE `manga_series` (`id` TEXT NOT NULL, `serverId` TEXT NOT NULL, `remoteId` INTEGER NOT NULL, `title` TEXT NOT NULL, `author` TEXT NOT NULL, `artist` TEXT NOT NULL, `description` TEXT NOT NULL, `status` TEXT NOT NULL, `genresJson` TEXT NOT NULL, `sourceId` TEXT NOT NULL, `sourceName` TEXT NOT NULL, `thumbnailUrl` TEXT, `coverPath` TEXT, `inLibrary` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `downloadedCount` INTEGER NOT NULL, `totalChapters` INTEGER NOT NULL, `lastReadAt` INTEGER NOT NULL, `latestChapterAt` INTEGER NOT NULL, `preferredReaderMode` TEXT, `searchText` TEXT NOT NULL, PRIMARY KEY(`id`))")
+            raw.execSQL("CREATE INDEX `index_manga_series_serverId` ON `manga_series` (`serverId`)")
+            raw.execSQL("CREATE INDEX `index_manga_series_inLibrary` ON `manga_series` (`inLibrary`)")
+            raw.execSQL("CREATE INDEX `index_manga_series_lastReadAt` ON `manga_series` (`lastReadAt`)")
+            raw.execSQL("CREATE INDEX `index_manga_series_latestChapterAt` ON `manga_series` (`latestChapterAt`)")
+            raw.execSQL("CREATE TABLE `manga_category_cross_ref` (`seriesId` TEXT NOT NULL, `categoryId` INTEGER NOT NULL, PRIMARY KEY(`seriesId`, `categoryId`))")
+            raw.execSQL("CREATE INDEX `index_manga_category_cross_ref_seriesId` ON `manga_category_cross_ref` (`seriesId`)")
+            raw.execSQL("CREATE INDEX `index_manga_category_cross_ref_categoryId` ON `manga_category_cross_ref` (`categoryId`)")
+            raw.execSQL("CREATE TABLE `manga_chapters` (`id` TEXT NOT NULL, `seriesId` TEXT NOT NULL, `remoteId` INTEGER NOT NULL, `name` TEXT NOT NULL, `chapterNumber` REAL NOT NULL, `scanlator` TEXT NOT NULL, `uploadDate` INTEGER NOT NULL, `fetchedAt` INTEGER NOT NULL, `pageCount` INTEGER NOT NULL, `isRead` INTEGER NOT NULL, `isBookmarked` INTEGER NOT NULL, `lastPageRead` INTEGER NOT NULL, `lastReadAt` INTEGER NOT NULL, `localState` TEXT NOT NULL, `localPath` TEXT, `localBytes` INTEGER NOT NULL, `serverDownloaded` INTEGER NOT NULL, `sourceOrder` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+            raw.execSQL("CREATE INDEX `index_manga_chapters_seriesId` ON `manga_chapters` (`seriesId`)")
+            raw.execSQL("CREATE INDEX `index_manga_chapters_fetchedAt` ON `manga_chapters` (`fetchedAt`)")
+            raw.execSQL("CREATE INDEX `index_manga_chapters_localState` ON `manga_chapters` (`localState`)")
+            raw.execSQL("CREATE INDEX `index_manga_chapters_isBookmarked` ON `manga_chapters` (`isBookmarked`)")
+            raw.execSQL("CREATE INDEX `index_manga_chapters_serverDownloaded` ON `manga_chapters` (`serverDownloaded`)")
+            raw.execSQL("CREATE TABLE `pending_manga_sync` (`chapterId` TEXT NOT NULL, `serverId` TEXT NOT NULL, `remoteChapterId` INTEGER NOT NULL, `isRead` INTEGER, `lastPageRead` INTEGER, `isBookmarked` INTEGER, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`chapterId`))")
+            raw.execSQL("CREATE INDEX `index_pending_manga_sync_serverId` ON `pending_manga_sync` (`serverId`)")
+            raw.execSQL("INSERT INTO `pdf_highlights` VALUES ('legacy-hl', 'b1', 0, -3407872, 'Legacy passage', '[[0.1,0.2,0.5,0.25]]', 1234)")
+        }
+        val migrated = Room.databaseBuilder(context, LibraryDatabase::class.java, migName)
+            .addMigrations(LibraryDatabase.MIGRATION_8_9)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val loaded = migrated.library().highlights("b1")
+            assertEquals(1, loaded.size)
+            assertEquals("Legacy passage", loaded[0].text)
+            assertEquals("", loaded[0].comment)
+            migrated.library().updateHighlightComment("legacy-hl", "Added after v9 upgrade")
+            assertEquals("Added after v9 upgrade", migrated.library().highlights("b1").single().comment)
+        } finally {
+            migrated.close()
+            context.deleteDatabase(migName)
+        }
+    }
+
     @Test fun `highlighter colors provide 6 distinct presets and accurate HSV round trip`() {
         assertEquals(6, PdfHighlightColors.PRESETS.size)
         assertEquals(6, PdfHighlightColors.PRESETS.map { it.argb }.toSet().size)

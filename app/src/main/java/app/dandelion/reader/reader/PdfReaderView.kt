@@ -137,6 +137,11 @@ class PdfReaderView(context: Context) : View(context) {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
     }
     private val savedHighlightOverlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val highlightCommentUnderlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * resources.displayMetrics.density
+        strokeCap = Paint.Cap.ROUND
+    }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density
@@ -162,6 +167,7 @@ class PdfReaderView(context: Context) : View(context) {
     var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
     var onLinkTapped: ((PdfLink) -> Unit)? = null
     var onHighlightTapped: ((PdfHighlightEntity, RectF) -> Unit)? = null
+    var onHighlightLongPressed: ((PdfHighlightEntity, RectF) -> Unit)? = null
     private var selectionAnchorPt: PointF? = null
     private var lastReportedSelectionBounds: RectF? = null
 
@@ -1108,6 +1114,16 @@ class PdfReaderView(context: Context) : View(context) {
                         savedHighlightOverlayPaint.color = PdfHighlightColors.translucentArgb(parsed.entity.colorArgb, 0.36f)
                         savedHighlightOverlayPaint
                     }
+                    val hasComment = parsed.entity.comment.isNotBlank()
+                    if (hasComment) {
+                        val baseColor = PdfHighlightColors.sanitizeColor(parsed.entity.colorArgb)
+                        highlightCommentUnderlinePaint.color = if (useMultiplyHighlights) {
+                            PdfHighlightColors.multiplyTintArgb(baseColor, 0.88f)
+                        } else {
+                            PdfHighlightColors.translucentArgb(baseColor, 0.85f)
+                        }
+                    }
+                    val underlineInset = 1.5f * resources.displayMetrics.density
                     for (nr in parsed.rects) {
                         sourceTempRect.set(
                             nr.left * source.width,
@@ -1120,6 +1136,15 @@ class PdfReaderView(context: Context) : View(context) {
                             highlightRect.bottom > top && highlightRect.top < top + h
                         ) {
                             canvas.drawRoundRect(highlightRect, cornerRadius, cornerRadius, hlPaint)
+                            if (hasComment && highlightRect.right - highlightRect.left > underlineInset * 2f) {
+                                canvas.drawLine(
+                                    highlightRect.left + underlineInset,
+                                    highlightRect.bottom,
+                                    highlightRect.right - underlineInset,
+                                    highlightRect.bottom,
+                                    highlightCommentUnderlinePaint,
+                                )
+                            }
                         }
                     }
                 }
@@ -1250,6 +1275,34 @@ class PdfReaderView(context: Context) : View(context) {
                 pt.y >= link.bounds.top - slopPage &&
                 pt.y <= link.bounds.bottom + slopPage
         }
+    }
+
+    internal fun highlightBoundsInView(highlightId: String): RectF? {
+        val document = engine ?: return null
+        for ((page, pageHighlights) in highlightsByPage) {
+            val parsed = pageHighlights.firstOrNull { it.entity.id == highlightId } ?: continue
+            val (rect, part) = activePageLayout(page) ?: return null
+            val source = document.pages.getOrNull(page) ?: return null
+            val w = (rect.width * zoom).coerceAtLeast(1f)
+            val h = (rect.height * zoom).coerceAtLeast(1f)
+            val left = (rect.left * zoom - x).toFloat()
+            val top = (rect.top * zoom - y).toFloat()
+            val union = RectF()
+            val tmp = RectF()
+            var init = false
+            for (nr in parsed.rects) {
+                val srcRect = RectF(nr.left * source.width, nr.top * source.height, nr.right * source.width, nr.bottom * source.height)
+                pageRectToView(page, part, srcRect, left, top, w, h, tmp)
+                if (!init) {
+                    union.set(tmp)
+                    init = true
+                } else {
+                    union.union(tmp)
+                }
+            }
+            return if (init) union else null
+        }
+        return null
     }
 
     private fun hitHighlight(vx: Float, vy: Float): Pair<PdfHighlightEntity, RectF>? {
@@ -1497,6 +1550,12 @@ class PdfReaderView(context: Context) : View(context) {
             if (multiTouch || pinching || draggingHandle != Handle.NONE || tapClassifier.isDragging) return
             tapClassifier.onSuppress()
             cancelPendingSingleTap()
+            val longPressedHighlight = hitHighlight(e.x, e.y)
+            if (longPressedHighlight != null) {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onHighlightLongPressed?.invoke(longPressedHighlight.first, longPressedHighlight.second)
+                return
+            }
             val hit = viewToPage(e.x, e.y) ?: return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             onLongPressPage?.invoke(hit.first, hit.second)

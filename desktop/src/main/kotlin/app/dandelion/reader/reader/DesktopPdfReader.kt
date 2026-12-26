@@ -20,10 +20,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -37,12 +39,15 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -102,6 +107,8 @@ fun DesktopPdfReader(
     initialLeftPanelOpen: Boolean? = null,
     initialSearchQuery: String = "",
     initialZoomPreset: ReaderZoomPreset = ReaderZoomPreset.ACTUAL_100,
+    initialHoveredHighlightId: String? = null,
+    initialEditingCommentHighlightId: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -143,7 +150,27 @@ fun DesktopPdfReader(
     var selectedText by remember { mutableStateOf<String?>(null) }
     var selectedBounds by remember { mutableStateOf<Pair<Int, List<NormalizedRect>>?>(null) }
     var activeHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
+    var hoveredHighlight by remember { mutableStateOf<Pair<PdfHighlightEntity, Rect>?>(null) }
+    var pointerOverHighlight by remember { mutableStateOf(false) }
+    var pointerOverCommentCard by remember { mutableStateOf(false) }
+    var editingCommentHighlight by remember(book.id, initialEditingCommentHighlightId) {
+        mutableStateOf(
+            initialEditingCommentHighlightId?.let { id ->
+                highlights.firstOrNull { it.id == id }
+            },
+        )
+    }
+    var canvasCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pointerOverHighlight, pointerOverCommentCard, initialHoveredHighlightId) {
+        if (!pointerOverHighlight && !pointerOverCommentCard && initialHoveredHighlightId == null) {
+            delay(160L)
+            if (!pointerOverHighlight && !pointerOverCommentCard) {
+                hoveredHighlight = null
+            }
+        }
+    }
 
     val sessionStartMs = remember(book.id) { System.currentTimeMillis() }
     val sessionStartPage = remember(book.id) { currentPage }
@@ -360,17 +387,27 @@ fun DesktopPdfReader(
         selectedText = null
         selectedBounds = null
         activeHighlight = null
+        hoveredHighlight = null
+        pointerOverHighlight = false
+        pointerOverCommentCard = false
     }
 
-    fun saveHighlight(page: Int, text: String, rects: List<NormalizedRect>, colorArgb: Int = highlightColor) {
+    fun saveHighlight(
+        page: Int,
+        text: String,
+        rects: List<NormalizedRect>,
+        colorArgb: Int = highlightColor,
+        comment: String = "",
+    ): PdfHighlightEntity? {
         val merged = mergeHighlightLineRects(rects)
-        if (merged.isEmpty()) return
+        if (merged.isEmpty()) return null
         val entity = PdfHighlightEntity(
             id = java.util.UUID.randomUUID().toString(),
             bookId = book.id,
             page = page,
             colorArgb = PdfHighlightColors.sanitizeColor(colorArgb),
             text = text.replace(Regex("\\s+"), " ").trim().take(1200),
+            comment = comment.trim().take(2000),
             rectsJson = PdfHighlightCodec.encodeRects(merged),
             createdAt = System.currentTimeMillis(),
         )
@@ -383,6 +420,7 @@ fun DesktopPdfReader(
         selectedText = null
         selectedBounds = null
         activeHighlight = null
+        return entity
     }
 
     fun recolorHighlight(hl: PdfHighlightEntity, newColorArgb: Int) {
@@ -394,6 +432,27 @@ fun DesktopPdfReader(
             highlights = highlights.map { if (it.id == hl.id) it.copy(colorArgb = clean) else it }
         }
         activeHighlight = activeHighlight?.takeIf { it.id == hl.id }?.copy(colorArgb = clean)
+        hoveredHighlight = hoveredHighlight?.let { (cur, rect) ->
+            if (cur.id == hl.id) cur.copy(colorArgb = clean) to rect else cur to rect
+        }
+    }
+
+    fun updateHighlightComment(hl: PdfHighlightEntity, newComment: String) {
+        val clean = newComment.trim().take(2000)
+        if (db != null) {
+            db.updateHighlightComment(hl.id, clean)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = highlights.map { if (it.id == hl.id) it.copy(comment = clean) else it }
+        }
+        activeHighlight = activeHighlight?.takeIf { it.id == hl.id }?.copy(comment = clean)
+        hoveredHighlight = hoveredHighlight?.let { (cur, rect) ->
+            when {
+                cur.id != hl.id -> cur to rect
+                clean.isNotBlank() -> cur.copy(comment = clean) to rect
+                else -> null
+            }
+        }
     }
 
     fun removeHighlight(hlId: String) {
@@ -404,6 +463,8 @@ fun DesktopPdfReader(
             highlights = highlights.filterNot { it.id == hlId }
         }
         if (activeHighlight?.id == hlId) activeHighlight = null
+        if (hoveredHighlight?.first?.id == hlId) hoveredHighlight = null
+        if (editingCommentHighlight?.id == hlId) editingCommentHighlight = null
     }
 
     fun toggleBookmark() {
@@ -539,8 +600,10 @@ fun DesktopPdfReader(
                         onToggleFullscreen(); true
                     }
                     ev.key == Key.Escape -> {
-                        if (selectedText != null || activeHighlight != null) {
-                            selectedText = null; selectedBounds = null; activeHighlight = null
+                        if (editingCommentHighlight != null) {
+                            editingCommentHighlight = null
+                        } else if (selectedText != null || activeHighlight != null || hoveredHighlight != null) {
+                            selectedText = null; selectedBounds = null; activeHighlight = null; hoveredHighlight = null
                         } else {
                             onClose()
                         }
@@ -838,37 +901,6 @@ fun DesktopPdfReader(
                         }
 
                         ReaderLeftTab.HIGHLIGHTS -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable { highlighterToolActive = !highlighterToolActive }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(11.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
-                                        .border(0.75.dp, Ink.Text.copy(alpha = 0.45f), CircleShape),
-                                )
-                                Spacer(Modifier.width(9.dp))
-                                Text(
-                                    t("Highlighter pen", "Resaltador"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Ink.Text,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Switch(
-                                    checked = highlighterToolActive,
-                                    onCheckedChange = { highlighterToolActive = it },
-                                )
-                            }
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-                            Spacer(Modifier.height(6.dp))
                             if (highlights.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
@@ -907,10 +939,42 @@ fun DesktopPdfReader(
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                if (hl.comment.isNotBlank()) {
+                                                    Spacer(Modifier.height(3.dp))
+                                                    Row(
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Symbols.Comment,
+                                                            null,
+                                                            tint = Ink.Accent,
+                                                            modifier = Modifier.padding(top = 2.dp).size(11.dp),
+                                                        )
+                                                        Text(
+                                                            hl.comment,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Ink.Text.copy(alpha = 0.85f),
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
                                                 Text(
                                                     t("Page ${hl.page + 1}", "Página ${hl.page + 1}"),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = Ink.Muted,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { editingCommentHighlight = hl },
+                                                modifier = Modifier.size(26.dp),
+                                            ) {
+                                                Icon(
+                                                    Symbols.Comment,
+                                                    if (hl.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                                                    tint = if (hl.comment.isNotBlank()) Ink.Accent else Ink.Muted,
+                                                    modifier = Modifier.size(14.dp),
                                                 )
                                             }
                                             IconButton(
@@ -1116,6 +1180,7 @@ fun DesktopPdfReader(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .onGloballyPositioned { canvasCoords = it }
                 .onSizeChanged {
                     canvasSize = it
                     wide = it.width > it.height
@@ -1123,10 +1188,11 @@ fun DesktopPdfReader(
                 .background(backdrop)
                 .pointerInput(Unit) {
                     detectTapGestures {
-                        if (selectedText != null || selectedBounds != null || activeHighlight != null) {
+                        if (selectedText != null || selectedBounds != null || activeHighlight != null || hoveredHighlight != null) {
                             selectedText = null
                             selectedBounds = null
                             activeHighlight = null
+                            hoveredHighlight = null
                         }
                     }
                 },
@@ -1280,7 +1346,19 @@ fun DesktopPdfReader(
                                         onHighlightClicked = { hl ->
                                             selectedText = null
                                             selectedBounds = null
+                                            hoveredHighlight = null
                                             activeHighlight = hl
+                                        },
+                                        canvasCoords = canvasCoords,
+                                        initialHoveredHighlightId = initialHoveredHighlightId,
+                                        onHighlightHovered = { hl, rect ->
+                                            pointerOverHighlight = true
+                                            hoveredHighlight = hl to rect
+                                        },
+                                        onHighlightHoverExited = { hlId ->
+                                            if (hoveredHighlight?.first?.id == hlId) {
+                                                pointerOverHighlight = false
+                                            }
                                         },
                                         searchMatches = searchResults.filter { it.page == p },
                                         activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
@@ -1423,7 +1501,19 @@ fun DesktopPdfReader(
                                             onHighlightClicked = { hl ->
                                                 selectedText = null
                                                 selectedBounds = null
+                                                hoveredHighlight = null
                                                 activeHighlight = hl
+                                            },
+                                            canvasCoords = canvasCoords,
+                                            initialHoveredHighlightId = initialHoveredHighlightId,
+                                            onHighlightHovered = { hl, rect ->
+                                                pointerOverHighlight = true
+                                                hoveredHighlight = hl to rect
+                                            },
+                                            onHighlightHoverExited = { hlId ->
+                                                if (hoveredHighlight?.first?.id == hlId) {
+                                                    pointerOverHighlight = false
+                                                }
                                             },
                                             searchMatches = searchResults.filter { it.page == p },
                                             activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
@@ -1506,6 +1596,18 @@ fun DesktopPdfReader(
                         }
                         TextButton(
                             onClick = {
+                                val created = saveHighlight(selPage, selectedText!!, selRects)
+                                if (created != null) {
+                                    editingCommentHighlight = created
+                                }
+                            },
+                        ) {
+                            Icon(Symbols.Comment, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(t("Comment", "Comentar"))
+                        }
+                        TextButton(
+                            onClick = {
                                 clipboard.setText(AnnotatedString(selectedText!!))
                                 toastMessage = tr("Copied to clipboard", "Copiado al portapapeles")
                                 selectedText = null
@@ -1563,6 +1665,20 @@ fun DesktopPdfReader(
                                 }
                             }
                         }
+                        IconButton(
+                            onClick = {
+                                activeHighlight = null
+                                editingCommentHighlight = hl
+                            },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                Symbols.Comment,
+                                if (hl.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                                tint = if (hl.comment.isNotBlank()) Ink.Accent else Ink.Text,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                         if (hl.text.isNotBlank()) {
                             IconButton(
                                 onClick = {
@@ -1589,6 +1705,53 @@ fun DesktopPdfReader(
                         }
                     }
                 }
+            }
+
+            // Editorial hover dialogue box revealing the highlight's comment when hovering on Desktop
+            val activeHover = hoveredHighlight
+            if (activeHover != null && activeHover.first.comment.isNotBlank() &&
+                editingCommentHighlight == null && activeHighlight == null && selectedText == null
+            ) {
+                DesktopHighlightCommentDialogCard(
+                    highlight = activeHover.first,
+                    anchorRect = activeHover.second,
+                    canvasSize = canvasSize,
+                    topClearancePx = with(density) {
+                        if (progressBarPosition == ReaderProgressBarPosition.TOP) 68.dp.roundToPx() else 16.dp.roundToPx()
+                    },
+                    bottomClearancePx = with(density) {
+                        if (progressBarPosition == ReaderProgressBarPosition.BOTTOM) 68.dp.roundToPx() else 16.dp.roundToPx()
+                    },
+                    onPointerEnter = { pointerOverCommentCard = true },
+                    onPointerExit = { pointerOverCommentCard = false },
+                    onEdit = {
+                        hoveredHighlight = null
+                        pointerOverHighlight = false
+                        pointerOverCommentCard = false
+                        editingCommentHighlight = activeHover.first
+                    },
+                )
+            }
+
+            // Editorial modal dialogue for adding or editing a highlight comment
+            editingCommentHighlight?.let { hl ->
+                DesktopHighlightCommentEditorDialog(
+                    highlight = hl,
+                    onSave = { comment ->
+                        updateHighlightComment(hl, comment)
+                        editingCommentHighlight = null
+                        focusRequester.requestFocus()
+                    },
+                    onRemoveComment = {
+                        updateHighlightComment(hl, "")
+                        editingCommentHighlight = null
+                        focusRequester.requestFocus()
+                    },
+                    onDismiss = {
+                        editingCommentHighlight = null
+                        focusRequester.requestFocus()
+                    },
+                )
             }
 
             // Sleek, fixed-width customizable reading progress bar (no next/prev arrows; title never resizes track)
@@ -1669,6 +1832,7 @@ fun DesktopPdfReader(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PdfPageSurface(
     engine: DesktopPdfEngine,
@@ -1686,6 +1850,10 @@ private fun PdfPageSurface(
     activeHighlightColorArgb: Int = PdfHighlightColors.DEFAULT_COLOR,
     onHighlightDragFinished: (String, List<NormalizedRect>) -> Unit = { _, _ -> },
     onHighlightClicked: (PdfHighlightEntity) -> Unit = {},
+    canvasCoords: LayoutCoordinates? = null,
+    initialHoveredHighlightId: String? = null,
+    onHighlightHovered: ((PdfHighlightEntity, Rect) -> Unit)? = null,
+    onHighlightHoverExited: ((String) -> Unit)? = null,
     searchMatches: List<PdfSearchMatch>,
     activeMatch: PdfSearchMatch?,
     selectedRects: List<NormalizedRect>,
@@ -1704,11 +1872,43 @@ private fun PdfPageSurface(
     val latestHighlighterTool by rememberUpdatedState(highlighterToolActive)
     val latestOnHighlightDragFinished by rememberUpdatedState(onHighlightDragFinished)
     val latestOnHighlightClicked by rememberUpdatedState(onHighlightClicked)
+    val latestCanvasCoords by rememberUpdatedState(canvasCoords)
+    val latestOnHighlightHovered by rememberUpdatedState(onHighlightHovered)
+    val latestOnHighlightHoverExited by rememberUpdatedState(onHighlightHoverExited)
+    var pageCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var hoveredCommentHighlightId by remember(pageIndex, paperPart) { mutableStateOf<String?>(null) }
     val parsedHighlights = remember(highlights) {
         highlights.mapNotNull { hl ->
             val rects = PdfHighlightCodec.decodeRects(hl.rectsJson)
             if (rects.isEmpty()) null else hl to rects
         }
+    }
+    fun highlightCanvasRect(rects: List<HighlightRect>): Rect? {
+        val pCoords = pageCoords?.takeIf { it.isAttached } ?: return null
+        val cCoords = latestCanvasCoords?.takeIf { it.isAttached } ?: return null
+        if (boxSize.width <= 0 || boxSize.height <= 0) return null
+        var minL = Float.POSITIVE_INFINITY
+        var minT = Float.POSITIVE_INFINITY
+        var maxR = Float.NEGATIVE_INFINITY
+        var maxB = Float.NEGATIVE_INFINITY
+        for (hr in rects) {
+            val r = crop.project(NormalizedRect(hr.left, hr.top, hr.right, hr.bottom))
+            if (r.right <= 0f || r.left >= 1f || r.bottom <= 0f || r.top >= 1f) continue
+            minL = min(minL, r.left * boxSize.width)
+            minT = min(minT, r.top * boxSize.height)
+            maxR = max(maxR, r.right * boxSize.width)
+            maxB = max(maxB, r.bottom * boxSize.height)
+        }
+        if (!minL.isFinite() || !maxR.isFinite()) return null
+        val topLeft = cCoords.localPositionOf(pCoords, Offset(minL, minT))
+        val bottomRight = cCoords.localPositionOf(pCoords, Offset(maxR, maxB))
+        return Rect(topLeft, bottomRight)
+    }
+    LaunchedEffect(initialHoveredHighlightId, parsedHighlights, pageCoords, canvasCoords, boxSize, crop) {
+        val targetId = initialHoveredHighlightId ?: return@LaunchedEffect
+        val match = parsedHighlights.firstOrNull { (hl, _) -> hl.id == targetId && hl.comment.isNotBlank() } ?: return@LaunchedEffect
+        val anchor = highlightCanvasRect(match.second) ?: return@LaunchedEffect
+        latestOnHighlightHovered?.invoke(match.first, anchor)
     }
     val useLcdText = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
     var bitmap by remember(engine, pageIndex, paperPart, cropMargins) {
@@ -1780,9 +1980,38 @@ private fun PdfPageSurface(
             .aspectRatio(aspect)
             .clip(RoundedCornerShape(3.dp))
             .background(DesktopPageThemeFilter.pageFillColor(pageTheme))
+            .onGloballyPositioned { pageCoords = it }
             .onSizeChanged {
                 boxSize = it
                 if (it.width > 0) onWidthMeasured?.invoke(it.width)
+            }
+            .onPointerEvent(PointerEventType.Move) { ev ->
+                if (dragStart != null || boxSize.width <= 0 || boxSize.height <= 0) return@onPointerEvent
+                val pos = ev.changes.firstOrNull()?.position ?: return@onPointerEvent
+                val nx = crop.left + (pos.x / boxSize.width) * crop.widthFraction
+                val ny = crop.top + (pos.y / boxSize.height) * crop.heightFraction
+                val hit = parsedHighlights.lastOrNull { (hl, rects) ->
+                    hl.comment.isNotBlank() && rects.any { r ->
+                        nx in (r.left - 0.004f)..(r.right + 0.004f) && ny in (r.top - 0.004f)..(r.bottom + 0.004f)
+                    }
+                }
+                if (hit != null) {
+                    val anchor = highlightCanvasRect(hit.second)
+                    if (anchor != null) {
+                        hoveredCommentHighlightId = hit.first.id
+                        latestOnHighlightHovered?.invoke(hit.first, anchor)
+                    }
+                } else if (hoveredCommentHighlightId != null) {
+                    val exitedId = hoveredCommentHighlightId!!
+                    hoveredCommentHighlightId = null
+                    latestOnHighlightHoverExited?.invoke(exitedId)
+                }
+            }
+            .onPointerEvent(PointerEventType.Exit) {
+                hoveredCommentHighlightId?.let { exitedId ->
+                    hoveredCommentHighlightId = null
+                    latestOnHighlightHoverExited?.invoke(exitedId)
+                }
             }
             .pointerInput(links, parsedHighlights, boxSize, crop) {
                 detectTapGestures { offset ->
@@ -1904,16 +2133,39 @@ private fun PdfPageSurface(
                             Color(PdfHighlightColors.translucentArgb(hl.colorArgb, 0.36f))
                         }
                         val blend = if (useMultiplyHighlights) BlendMode.Multiply else BlendMode.SrcOver
+                        val hasComment = hl.comment.isNotBlank()
+                        val underlineColor = if (hasComment) {
+                            val cleanBase = PdfHighlightColors.sanitizeColor(hl.colorArgb)
+                            if (useMultiplyHighlights) {
+                                Color(PdfHighlightColors.multiplyTintArgb(cleanBase, 0.88f))
+                            } else {
+                                Color(PdfHighlightColors.translucentArgb(cleanBase, 0.85f))
+                            }
+                        } else Color.Transparent
                         for (hr in rects) {
                             val r = crop.project(NormalizedRect(hr.left, hr.top, hr.right, hr.bottom))
                             if (r.right <= 0f || r.left >= 1f || r.bottom <= 0f || r.top >= 1f) continue
+                            val leftPx = r.left * size.width
+                            val topPx = r.top * size.height
+                            val widthPx = r.width * size.width
+                            val heightPx = r.height * size.height
                             drawRoundRect(
                                 color = fillColor,
-                                topLeft = Offset(r.left * size.width, r.top * size.height),
-                                size = Size(r.width * size.width, r.height * size.height),
+                                topLeft = Offset(leftPx, topPx),
+                                size = Size(widthPx, heightPx),
                                 cornerRadius = corner,
                                 blendMode = blend,
                             )
+                            if (hasComment && widthPx > 4f) {
+                                val lineY = topPx + heightPx
+                                drawLine(
+                                    color = underlineColor,
+                                    start = Offset(leftPx + 1.5f, lineY),
+                                    end = Offset(leftPx + widthPx - 1.5f, lineY),
+                                    strokeWidth = 1.6f,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
                         }
                     }
                     for (m in searchMatches) {
@@ -1992,4 +2244,252 @@ internal fun mergeHighlightLineRects(rects: List<NormalizedRect>): List<Highligh
     }
     merged += HighlightRect(curL.coerceIn(0f, 1f), curT.coerceIn(0f, 1f), curR.coerceIn(0f, 1f), curB.coerceIn(0f, 1f))
     return merged
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopHighlightCommentDialogCard(
+    highlight: PdfHighlightEntity,
+    anchorRect: Rect,
+    canvasSize: IntSize,
+    topClearancePx: Int,
+    bottomClearancePx: Int,
+    onPointerEnter: () -> Unit,
+    onPointerExit: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val marginPx = with(density) { 16.dp.roundToPx() }
+    val gapPx = with(density) { 10.dp.roundToPx() }
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    val accentColor = Color(PdfHighlightColors.sanitizeColor(highlight.colorArgb))
+
+    val offset = remember(anchorRect, canvasSize, cardSize, topClearancePx, bottomClearancePx) {
+        val w = canvasSize.width.coerceAtLeast(1)
+        val h = canvasSize.height.coerceAtLeast(1)
+        val cw = cardSize.width.coerceAtLeast(with(density) { 280.dp.roundToPx() })
+        val ch = cardSize.height.coerceAtLeast(with(density) { 112.dp.roundToPx() })
+        val maxX = (w - cw - marginPx).coerceAtLeast(marginPx)
+        val maxY = (h - ch - bottomClearancePx).coerceAtLeast(topClearancePx)
+        val preferredX = (anchorRect.center.x - cw / 2f).roundToInt().coerceIn(marginPx, maxX)
+        val aboveY = (anchorRect.top - ch - gapPx).roundToInt()
+        val belowY = (anchorRect.bottom + gapPx).roundToInt()
+        val preferredY = when {
+            aboveY >= topClearancePx -> aboveY
+            belowY <= maxY -> belowY
+            else -> aboveY.coerceIn(topClearancePx, maxY)
+        }
+        IntOffset(preferredX, preferredY)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Ink.Surface,
+        border = BorderStroke(0.75.dp, Ink.Line),
+        shadowElevation = 10.dp,
+        modifier = Modifier
+            .offset { offset }
+            .widthIn(min = 248.dp, max = 350.dp)
+            .onSizeChanged { cardSize = it }
+            .onPointerEvent(PointerEventType.Enter) { onPointerEnter() }
+            .onPointerEvent(PointerEventType.Exit) { onPointerExit() },
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(accentColor),
+                )
+                Text(
+                    text = t("Note · Page ${highlight.page + 1}", "Nota · Página ${highlight.page + 1}"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Muted,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(24.dp).pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Icon(
+                        Symbols.Edit,
+                        t("Edit comment", "Editar comentario"),
+                        tint = Ink.Accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = Ink.Line.copy(alpha = 0.55f),
+                thickness = 0.5.dp,
+            )
+            if (highlight.text.isNotBlank()) {
+                Text(
+                    text = "“${highlight.text}”",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .fillMaxHeight()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(accentColor),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = highlight.comment,
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 19.sp,
+                        color = Ink.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopHighlightCommentEditorDialog(
+    highlight: PdfHighlightEntity,
+    onSave: (String) -> Unit,
+    onRemoveComment: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(highlight.id) { mutableStateOf(highlight.comment) }
+    val fieldFocus = remember { FocusRequester() }
+    val accentColor = Color(PdfHighlightColors.sanitizeColor(highlight.colorArgb))
+    val hasExisting = highlight.comment.isNotBlank()
+
+    LaunchedEffect(highlight.id) {
+        runCatching { fieldFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Ink.Surface,
+            border = BorderStroke(0.75.dp, Ink.Line),
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .widthIn(min = 380.dp, max = 460.dp)
+                .padding(24.dp)
+                .pointerInput(Unit) { detectTapGestures { /* consume clicks inside dialog */ } },
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (hasExisting) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Ink.Text,
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    }
+                }
+                if (highlight.text.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(accentColor),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = highlight.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Muted,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 2000) draft = it },
+                    placeholder = { Text(t("Write a comment or note…", "Escribe un comentario o nota…"), color = Ink.Muted) },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(fieldFocus)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when {
+                                ev.key == Key.Escape -> { onDismiss(); true }
+                                ev.isCtrlPressed && ev.key == Key.Enter -> { onSave(draft); true }
+                                else -> false
+                            }
+                        },
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasExisting) {
+                        TextButton(onClick = onRemoveComment) {
+                            Text(t("Remove comment", "Eliminar comentario"), color = Ink.Error)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) {
+                        Text(t("Cancel", "Cancelar"), color = Ink.Muted)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { onSave(draft) },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                    ) {
+                        Text(t("Save", "Guardar"))
+                    }
+                }
+            }
+        }
+    }
 }

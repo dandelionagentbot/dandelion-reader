@@ -97,6 +97,8 @@ interface LibraryDao {
     @Upsert suspend fun putHighlight(highlight: PdfHighlightEntity)
     @Query("UPDATE pdf_highlights SET colorArgb = :colorArgb WHERE id = :id")
     suspend fun updateHighlightColor(id: String, colorArgb: Int)
+    @Query("UPDATE pdf_highlights SET comment = :comment WHERE id = :id")
+    suspend fun updateHighlightComment(id: String, comment: String)
     @Query("DELETE FROM pdf_highlights WHERE id = :id")
     suspend fun deleteHighlight(id: String)
     @Query("DELETE FROM pdf_highlights WHERE bookId = :bookId")
@@ -370,7 +372,7 @@ interface MangaDao {
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -581,6 +583,12 @@ abstract class LibraryDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_highlights_bookId` ON `pdf_highlights` (`bookId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_highlights_bookId_page` ON `pdf_highlights` (`bookId`, `page`)")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pdf_highlights` ADD COLUMN `comment` TEXT NOT NULL DEFAULT ''")
             }
         }
 

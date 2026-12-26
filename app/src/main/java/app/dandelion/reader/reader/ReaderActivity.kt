@@ -188,6 +188,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var visiblePages by remember { mutableStateOf<List<Int>>(emptyList()) }
     var selectionBounds by remember { mutableStateOf<RectF?>(null) }
     var activeHighlight by remember { mutableStateOf<Pair<PdfHighlightEntity, RectF>?>(null) }
+    var revealedCommentHighlight by remember { mutableStateOf<Pair<PdfHighlightEntity, RectF>?>(null) }
+    var editingCommentHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var dimmingPreview by remember { mutableStateOf<Float?>(null) }
     var highlightColorPreview by remember { mutableStateOf<Int?>(null) }
@@ -211,8 +213,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val activePages = visiblePages.ifEmpty { listOf(progress.page) }
     val isCurrentBookmarked = activePages.any { it in bookmarkedPages }
 
-    BackHandler(enabled = selection != null || activeHighlight != null || searchOpen) {
+    BackHandler(enabled = selection != null || activeHighlight != null || revealedCommentHighlight != null || searchOpen) {
         if (selection != null) vm.clearSelection()
+        else if (revealedCommentHighlight != null) revealedCommentHighlight = null
         else if (activeHighlight != null) activeHighlight = null
         else if (searchOpen) { searchOpen = false; vm.clearSearch() }
     }
@@ -233,9 +236,17 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
     }
     LaunchedEffect(highlights) {
-        val current = activeHighlight ?: return@LaunchedEffect
-        val updated = highlights.firstOrNull { it.id == current.first.id }
-        activeHighlight = if (updated != null) updated to current.second else null
+        activeHighlight?.let { current ->
+            val updated = highlights.firstOrNull { it.id == current.first.id }
+            activeHighlight = if (updated != null) updated to current.second else null
+        }
+        revealedCommentHighlight?.let { current ->
+            val updated = highlights.firstOrNull { it.id == current.first.id }
+            revealedCommentHighlight = if (updated != null) updated to current.second else null
+        }
+        editingCommentHighlight?.let { current ->
+            editingCommentHighlight = highlights.firstOrNull { it.id == current.id } ?: current
+        }
     }
     LaunchedEffect(jumpMatch) {
         jumpMatch?.let { match ->
@@ -346,23 +357,40 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     factory = { ctx -> PdfReaderView(ctx).also { view ->
                         reference.view = view
                         view.onTap = {
-                            if (activeHighlight != null) activeHighlight = null
-                            else controls = !controls
+                            if (activeHighlight != null || revealedCommentHighlight != null) {
+                                activeHighlight = null
+                                revealedCommentHighlight = null
+                            } else {
+                                controls = !controls
+                            }
                         }
                         view.onPosition = { anchor, count, finished -> vm.position(anchor, count, finished, persistNow = false) }
                         view.onPositionSettled = { anchor, count, finished -> vm.position(anchor, count, finished, persistNow = true) }
                         view.onVisiblePagesChanged = { pages -> visiblePages = pages }
-                        view.onLongPressPage = { page, pt -> controls = false; activeHighlight = null; vm.selectWord(page, pt) }
+                        view.onLongPressPage = { page, pt ->
+                            controls = false
+                            activeHighlight = null
+                            revealedCommentHighlight = null
+                            vm.selectWord(page, pt)
+                        }
                         view.onDragSelection = vm::updateSelection
                         view.onSelectionCleared = { selectionBounds = null; vm.clearSelection() }
                         view.onSelectionBoundsChanged = { bounds -> selectionBounds = bounds }
                         view.onHighlightTapped = { entity, bounds ->
                             controls = false
                             vm.clearSelection()
+                            revealedCommentHighlight = null
                             activeHighlight = entity to bounds
+                        }
+                        view.onHighlightLongPressed = { entity, bounds ->
+                            controls = false
+                            vm.clearSelection()
+                            activeHighlight = null
+                            revealedCommentHighlight = entity to bounds
                         }
                         view.onLinkTapped = { link ->
                             activeHighlight = null
+                            revealedCommentHighlight = null
                             when (val target = link.target) {
                                 is PdfLinkTarget.InternalPage -> {
                                     vm.recordReturnPoint(view.position(), destinationPage = target.page)
@@ -414,6 +442,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         view.onPosition = null; view.onPositionSettled = null; view.onTap = null; view.onVisiblePagesChanged = null
                         view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null
                         view.onSelectionBoundsChanged = null; view.onLinkTapped = null; view.onHighlightTapped = null
+                        view.onHighlightLongPressed = null
                         if (reference.view === view) reference.view = null
                     },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
@@ -517,6 +546,14 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     vm.addHighlight(sel, activeHighlightColor)
                     vm.clearSelection()
                 },
+                onHighlightWithComment = { sel ->
+                    reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    val created = vm.addHighlight(sel, activeHighlightColor)
+                    vm.clearSelection()
+                    if (created != null) {
+                        editingCommentHighlight = created
+                    }
+                },
                 onCopy = { selectedText ->
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     clipboard?.setPrimaryClip(ClipData.newPlainText(tr("Selected PDF text", "Texto del PDF seleccionado"), selectedText))
@@ -562,6 +599,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     vm.updateHighlightColor(hl.id, newColor)
                 },
+                onEditComment = {
+                    activeHighlight = null
+                    editingCommentHighlight = hl
+                },
                 onCopy = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     clipboard?.setPrimaryClip(ClipData.newPlainText(tr("Highlighted PDF text", "Texto resaltado del PDF"), hl.text))
@@ -574,6 +615,26 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     activeHighlight = null
                 },
                 onDismiss = { activeHighlight = null },
+            )
+        }
+
+        // Refined editorial dialogue card revealed when long-pressing a saved highlight
+        revealedCommentHighlight?.let { (hl, hlBounds) ->
+            HighlightCommentPopover(
+                highlight = hl,
+                bounds = hlBounds,
+                rootSize = rootSize,
+                topClearancePx = with(LocalDensity.current) {
+                    WindowInsets.statusBars.getTop(this) + 16.dp.roundToPx()
+                },
+                bottomClearancePx = with(LocalDensity.current) {
+                    WindowInsets.navigationBars.getBottom(this) + 18.dp.roundToPx()
+                },
+                onEdit = {
+                    revealedCommentHighlight = null
+                    editingCommentHighlight = hl
+                },
+                onDismiss = { revealedCommentHighlight = null },
             )
         }
 
@@ -801,9 +862,28 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 reference.view?.position()?.let { if (it.page != hl.page) vm.recordReturnPoint(it, destinationPage = hl.page) }
                 reference.view?.jumpToHighlight(hl)
             },
+            onEditHighlightComment = { hl ->
+                showContents = false
+                editingCommentHighlight = hl
+            },
             onRemoveBookmark = vm::removeBookmark,
             onRemoveHighlight = vm::removeHighlight,
             onDismiss = { showContents = false },
+        )
+    }
+
+    editingCommentHighlight?.let { hl ->
+        HighlightCommentEditorSheet(
+            highlight = hl,
+            onSave = { comment ->
+                vm.updateHighlightComment(hl.id, comment)
+                editingCommentHighlight = null
+            },
+            onRemoveComment = {
+                vm.updateHighlightComment(hl.id, "")
+                editingCommentHighlight = null
+            },
+            onDismiss = { editingCommentHighlight = null },
         )
     }
 
@@ -1028,6 +1108,7 @@ private fun DraggableSelectionActionPill(
     topClearancePx: Int,
     bottomClearancePx: Int,
     onHighlight: (PdfSelection) -> Unit,
+    onHighlightWithComment: (PdfSelection) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
     onSearch: (String) -> Unit,
@@ -1117,6 +1198,9 @@ private fun DraggableSelectionActionPill(
                 Spacer(Modifier.width(5.dp))
                 Text(t("Highlight", "Resaltar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
             }
+            IconButton(onClick = { onHighlightWithComment(currentSelection) }, modifier = Modifier.size(36.dp)) {
+                Icon(Symbols.Comment, t("Highlight and add comment", "Resaltar y añadir comentario"), Modifier.size(16.dp), tint = Ink.Accent)
+            }
             TextButton(
                 onClick = { onCopy(currentSelection.text) },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -1147,6 +1231,7 @@ private fun HighlightEditActionPill(
     topClearancePx: Int,
     bottomClearancePx: Int,
     onRecolor: (Int) -> Unit,
+    onEditComment: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -1211,6 +1296,14 @@ private fun HighlightEditActionPill(
                     }
                 }
             }
+            IconButton(onClick = onEditComment, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Symbols.Comment,
+                    if (highlight.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                    Modifier.size(16.dp),
+                    tint = if (highlight.comment.isNotBlank()) Ink.Accent else Ink.Text,
+                )
+            }
             if (highlight.text.isNotBlank()) {
                 IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
                     Icon(Symbols.Copy, t("Copy", "Copiar"), Modifier.size(16.dp), tint = Ink.Accent)
@@ -1221,6 +1314,238 @@ private fun HighlightEditActionPill(
             }
             IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                 Icon(Symbols.Close, t("Close", "Cerrar"), Modifier.size(15.dp), tint = Ink.Muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightCommentPopover(
+    highlight: PdfHighlightEntity,
+    bounds: RectF,
+    rootSize: IntSize,
+    topClearancePx: Int,
+    bottomClearancePx: Int,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val marginPx = with(density) { 14.dp.roundToPx() }
+    val gapPx = with(density) { 12.dp.roundToPx() }
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    val accentColor = Color(PdfHighlightColors.sanitizeColor(highlight.colorArgb))
+
+    val offset = remember(bounds, rootSize, cardSize, topClearancePx, bottomClearancePx) {
+        val w = rootSize.width.coerceAtLeast(1)
+        val h = rootSize.height.coerceAtLeast(1)
+        val cw = cardSize.width.coerceAtLeast(with(density) { 260.dp.roundToPx() })
+        val ch = cardSize.height.coerceAtLeast(with(density) { 104.dp.roundToPx() })
+        val maxX = (w - cw - marginPx).coerceAtLeast(marginPx)
+        val maxY = (h - ch - bottomClearancePx).coerceAtLeast(topClearancePx)
+        val preferredX = (bounds.centerX() - cw / 2f).roundToInt().coerceIn(marginPx, maxX)
+        val aboveY = (bounds.top - ch - gapPx).roundToInt()
+        val belowY = (bounds.bottom + gapPx).roundToInt()
+        val preferredY = when {
+            aboveY >= topClearancePx -> aboveY
+            belowY <= maxY -> belowY
+            else -> aboveY.coerceIn(topClearancePx, maxY)
+        }
+        IntOffset(preferredX, preferredY)
+    }
+
+    val popoverDesc = t("Highlight comment", "Comentario del resaltado")
+    Surface(
+        color = Ink.Surface.copy(alpha = 0.98f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.75.dp, Ink.Line),
+        shadowElevation = 8.dp,
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .offset { offset }
+            .widthIn(min = 236.dp, max = 320.dp)
+            .onSizeChanged { cardSize = it }
+            .semantics { contentDescription = popoverDesc },
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(accentColor),
+                )
+                Text(
+                    text = t("Note · Page ${highlight.page + 1}", "Nota · Página ${highlight.page + 1}"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Muted,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Symbols.Edit,
+                        if (highlight.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                        Modifier.size(15.dp),
+                        tint = Ink.Accent,
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Symbols.Close, t("Close", "Cerrar"), Modifier.size(15.dp), tint = Ink.Muted)
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = Ink.Line.copy(alpha = 0.55f),
+                thickness = 0.5.dp,
+            )
+            if (highlight.comment.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        Box(
+                            Modifier
+                                .width(2.5.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 2.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(accentColor),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = highlight.comment,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Ink.Text,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = t("No comment yet", "Sin comentario todavía"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                    )
+                    TextButton(
+                        onClick = onEdit,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(t("Add comment", "Añadir comentario"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightCommentEditorSheet(
+    highlight: PdfHighlightEntity,
+    onSave: (String) -> Unit,
+    onRemoveComment: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(highlight.id) { mutableStateOf(highlight.comment) }
+    val focusRequester = remember { FocusRequester() }
+    val accentColor = Color(PdfHighlightColors.sanitizeColor(highlight.colorArgb))
+    val hasExisting = highlight.comment.isNotBlank()
+
+    LaunchedEffect(highlight.id) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    ReaderSheet(onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = if (hasExisting) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = Ink.Text,
+            )
+            if (highlight.text.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(accentColor),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = highlight.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { if (it.length <= 2000) draft = it },
+                placeholder = { Text(t("Write a comment or note…", "Escribe un comentario o nota…"), color = Ink.Muted) },
+                minLines = 3,
+                maxLines = 6,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Ink.Accent,
+                    unfocusedBorderColor = Ink.Line,
+                    focusedTextColor = Ink.Text,
+                    unfocusedTextColor = Ink.Text,
+                    cursorColor = Ink.Accent,
+                    focusedContainerColor = Ink.Raised.copy(alpha = 0.55f),
+                    unfocusedContainerColor = Ink.Raised.copy(alpha = 0.35f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasExisting) {
+                    TextButton(onClick = onRemoveComment) {
+                        Text(t("Remove", "Eliminar"), color = Ink.Error)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) {
+                    Text(t("Cancel", "Cancelar"), color = Ink.Muted)
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onSave(draft) },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                ) {
+                    Text(t("Save", "Guardar"))
+                }
             }
         }
     }
@@ -1361,6 +1686,7 @@ private fun PdfContentsSheet(
     currentPage: Int,
     onSelectPage: (Int) -> Unit,
     onSelectHighlight: (PdfHighlightEntity) -> Unit,
+    onEditHighlightComment: (PdfHighlightEntity) -> Unit,
     onRemoveBookmark: (Int) -> Unit,
     onRemoveHighlight: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1370,14 +1696,6 @@ private fun PdfContentsSheet(
 
     ReaderSheet(onDismiss, fixedHeight = entries.isNotEmpty() || highlights.isNotEmpty()) {
         Column(Modifier.padding(horizontal = 24.dp)) {
-            Text(
-                when (tab) {
-                    "toc" -> t("Contents", "Índice")
-                    "highlights" -> t("Highlights", "Resaltados")
-                    else -> t("Bookmarks", "Marcadores")
-                },
-                style = MaterialTheme.typography.headlineMedium,
-            )
             val sheetTabs = buildList {
                 if (entries.isNotEmpty()) {
                     add(EditorialTab("toc", t("Contents", "Índice")))
@@ -1389,7 +1707,7 @@ private fun PdfContentsSheet(
                 tabs = sheetTabs,
                 selectedKey = tab,
                 onSelect = { tab = it },
-                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             )
 
             if (tab == "toc" && entries.isNotEmpty()) {
@@ -1463,10 +1781,36 @@ private fun PdfContentsSheet(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (hl.comment.isNotBlank()) {
+                                        Spacer(Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Icon(
+                                                Symbols.Comment,
+                                                null,
+                                                Modifier.padding(top = 2.dp).size(12.dp),
+                                                tint = Ink.Accent,
+                                            )
+                                            Text(
+                                                hl.comment,
+                                                color = Ink.Text.copy(alpha = 0.85f),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     Text(
                                         t("Page ${hl.page + 1}", "Página ${hl.page + 1}"),
                                         color = Ink.Muted,
                                         style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                IconButton(onClick = { onEditHighlightComment(hl) }) {
+                                    Icon(
+                                        Symbols.Comment,
+                                        if (hl.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                                        Modifier.size(16.dp),
+                                        tint = if (hl.comment.isNotBlank()) Ink.Accent else Ink.Muted,
                                     )
                                 }
                                 IconButton(onClick = { onRemoveHighlight(hl.id) }) {

@@ -513,6 +513,7 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sa
             page = 0,
             colorArgb = PdfHighlightColors.PRESETS[0].argb,
             text = "Dividing dense two-column manuscripts into four sequential column quadrants increases legibility.",
+            comment = "Core thesis — test on 10-inch e-ink and laptop screens.",
             rectsJson = PdfHighlightCodec.encodeRects(
                 lineRectsForColumnLines(0f, 0.50f, setOf("Dividing", "four", "legibility")),
             ),
@@ -526,6 +527,7 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sa
             page = 0,
             colorArgb = PdfHighlightColors.PRESETS[2].argb,
             text = "A small overlap across the vertical midline prevents lines from being clipped across turns.",
+            comment = "Keep ~4% overlap so equations never split mid-line.",
             rectsJson = PdfHighlightCodec.encodeRects(
                 lineRectsForColumnLines(0.50f, 1f, setOf("A", "prevents")),
             ),

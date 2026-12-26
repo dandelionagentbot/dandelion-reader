@@ -935,10 +935,6 @@ fun AndroidEpubReaderScreen(
     if (showContents) {
         ReaderSheet(dismiss = { showContents = false }, fixedHeight = true) {
             Column(Modifier.padding(horizontal = 24.dp)) {
-                Text(
-                    if (contentsTab == 0) t("Contents", "Índice") else t("Bookmarks", "Marcadores"),
-                    style = MaterialTheme.typography.headlineMedium,
-                )
                 EditorialEqualTabBar(
                     tabs = listOf(
                         EditorialTab("0", t("Contents", "Índice")),
@@ -946,7 +942,7 @@ fun AndroidEpubReaderScreen(
                     ),
                     selectedKey = contentsTab.toString(),
                     onSelect = { contentsTab = it.toIntOrNull() ?: 0 },
-                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                    modifier = Modifier.padding(bottom = 8.dp),
                 )
                 if (contentsTab == 0) {
                     val entries = doc.epub.toc

@@ -636,46 +636,63 @@ fun ConfigurableLeftColumn(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 14.dp),
+                .padding(vertical = 14.dp),
         ) {
-            // Brand header + Collapse toggle
+            // Brand header + Collapse toggle — fixed (x = 19.dp, y = 18.dp) Dandelion icon so it never jumps on toggle
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .padding(start = 19.dp, end = if (compact) 19.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (compact) Arrangement.Center else Arrangement.SpaceBetween,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = if (!compact) Modifier.weight(1f) else Modifier,
+                val toggleTip = if (compact) t("Expand sidebar", "Expandir barra lateral") else t("Collapse sidebar", "Contraer barra lateral")
+                @OptIn(ExperimentalFoundationApi::class)
+                TooltipArea(
+                    tooltip = {
+                        Surface(
+                            color = Ink.Raised,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(0.5.dp, Ink.Line),
+                            shadowElevation = 4.dp,
+                        ) {
+                            Text(
+                                text = toggleTip,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Ink.Text,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
+                    },
+                    delayMillis = 350,
                 ) {
                     DandelionBrandMark(
                         modifier = Modifier
                             .size(30.dp)
                             .clip(RoundedCornerShape(8.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(onClick = onToggleCollapsed),
                     )
-                    if (!compact) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Dandelion",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Ink.Text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = activeServerLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Ink.Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
                 }
                 if (!compact) {
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Dandelion",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Ink.Text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = activeServerLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ink.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     IconButton(onClick = onToggleCollapsed, modifier = Modifier.size(28.dp)) {
                         Icon(Symbols.Back, t("Collapse sidebar", "Contraer barra lateral"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
                     }
@@ -684,70 +701,45 @@ fun ConfigurableLeftColumn(
 
             Spacer(Modifier.height(14.dp))
 
-            // Flat Books / Manga mode switcher (no outer border)
-            if (compact) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Ink.Background)
-                        .padding(3.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    AppMode.entries.forEach { m ->
-                        val active = m == appMode
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                                .clickable { onSwitchMode(m) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
-                                contentDescription = m.localizedLabel(),
-                                tint = if (active) Ink.Accent else Ink.Muted,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Ink.Background)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    AppMode.entries.forEach { m ->
-                        val active = m == appMode
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                                .clickable { onSwitchMode(m) }
-                                .padding(vertical = 7.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
-                                contentDescription = null,
-                                tint = if (active) Ink.Accent else Ink.Muted,
-                                modifier = Modifier.size(15.dp),
-                            )
+            // Flat Books / Manga mode switcher — identical 36.dp height & vertical position in both expanded and compact states
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compact) 6.dp else 8.dp)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Ink.Background)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppMode.entries.forEach { m ->
+                    val active = m == appMode
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onSwitchMode(m) },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
+                            contentDescription = if (compact) m.localizedLabel() else null,
+                            tint = if (active) Ink.Accent else Ink.Muted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        if (!compact) {
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = m.localizedLabel(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -756,7 +748,7 @@ fun ConfigurableLeftColumn(
 
             Spacer(Modifier.height(14.dp))
 
-            // Configurable sections & buttons
+            // Configurable sections & buttons — fixed icon x = 25.dp (center 34.dp) and identical vertical offsets in both states
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -766,19 +758,29 @@ fun ConfigurableLeftColumn(
                 bySection.forEachIndexed { secIdx, (section, items) ->
                     if (secIdx > 0) {
                         HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 14.dp),
                             color = Ink.Line.copy(alpha = 0.55f),
                             thickness = 0.5.dp,
                         )
                     }
                     val lang = LocalAppLanguage.current
-                    if (!compact && preferences.sidebarShowSectionLabels) {
-                        Text(
-                            text = SharedLabels.desktopSidebarSection(section.name, lang),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Ink.Muted.copy(alpha = 0.75f),
-                            modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
-                        )
+                    if (preferences.sidebarShowSectionLabels) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                                .padding(start = 25.dp, end = 12.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (!compact) {
+                                Text(
+                                    text = SharedLabels.desktopSidebarSection(section.name, lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Ink.Muted.copy(alpha = 0.75f),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                     for (cfg in items) {
                         val navDest = sidebarDestinationFor(cfg.id)
@@ -821,7 +823,7 @@ fun ConfigurableLeftColumn(
             }
 
             HorizontalDivider(
-                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+                modifier = Modifier.padding(vertical = 8.dp, horizontal = 14.dp),
                 color = Ink.Line.copy(alpha = 0.55f),
                 thickness = 0.5.dp,
             )
@@ -846,9 +848,9 @@ fun ConfigurableLeftColumn(
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
                         LeftColumnButton(
@@ -857,6 +859,7 @@ fun ConfigurableLeftColumn(
                             compact = false,
                             selected = false,
                             activeHighlight = false,
+                            endOuterPadding = 0.dp,
                             onClick = onOpenCustomizer,
                         )
                     }
@@ -912,6 +915,7 @@ private fun LeftColumnButton(
     activeHighlight: Boolean,
     warmAccent: Boolean = false,
     badge: String? = null,
+    endOuterPadding: androidx.compose.ui.unit.Dp = 8.dp,
     onClick: () -> Unit,
 ) {
     val bg = when {
@@ -935,13 +939,15 @@ private fun LeftColumnButton(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .padding(horizontal = 8.dp)
+                .height(38.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(bg)
+                .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
             if (badge != null) {
                 Box(
                     modifier = Modifier
@@ -957,13 +963,16 @@ private fun LeftColumnButton(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(start = 8.dp, end = endOuterPadding)
+                .height(38.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(bg)
+                .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(start = 17.dp, end = if (badge != null) 10.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(10.dp))
             Text(
                 text = label,
