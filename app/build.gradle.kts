@@ -41,8 +41,8 @@ android {
         applicationId = "app.dandelion.reader"
         minSdk = 28
         targetSdk = 36
-        versionCode = 40
-        versionName = "3.7.0"
+        versionCode = 41
+        versionName = "3.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     val hasReleaseKey = releaseSigningProperties?.getProperty("storeFile")?.let { file(it).isFile } == true
@@ -109,6 +109,8 @@ dependencies {
         // Unprotected PDFs only; excluding BouncyCastle saves ~4 MB and avoids unused TLS lint warnings.
         exclude(group = "org.bouncycastle")
     }
+    implementation("com.dylibso.chicory:runtime:1.7.5")
+    implementation("com.dylibso.chicory:wasi:1.7.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

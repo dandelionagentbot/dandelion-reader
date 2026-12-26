@@ -191,7 +191,7 @@ data class DesktopAppPreferences(
         const val MIN_RIGHT_PANEL_DP = 260
         const val MAX_RIGHT_PANEL_DP = 680
         const val MIN_READER_PANEL_DP = 220
-        const val MAX_READER_PANEL_DP = 520
+        const val MAX_READER_PANEL_DP = 640
 
         const val DEFAULT_BOOK_DETAIL_DP = 336
         const val DEFAULT_SHELFMARK_PANEL_DP = 380

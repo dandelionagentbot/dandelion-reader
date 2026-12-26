@@ -17,6 +17,7 @@ kotlin {
 val syncSharedSources by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/java")) {
         include("app/dandelion/reader/network/**")
+        include("app/dandelion/reader/ai/**")
         include("app/dandelion/reader/epub/**")
         include("app/dandelion/reader/data/BookFormat.kt")
         include("app/dandelion/reader/data/LocalTitleExtractor.kt")
@@ -29,11 +30,21 @@ val syncSharedSources by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/shared-src"))
 }
 
+val syncSharedResources by tasks.registering(Sync::class) {
+    from(rootProject.file("app/src/main/resources")) {
+        include("ai/**")
+    }
+    into(layout.buildDirectory.dir("generated/shared-res"))
+}
+
 sourceSets {
     main {
         kotlin {
             srcDir("src/main/kotlin")
             srcDir(syncSharedSources)
+        }
+        resources {
+            srcDir(syncSharedResources)
         }
     }
 }
@@ -128,6 +139,8 @@ dependencies {
     implementation("com.github.jai-imageio:jai-imageio-jpeg2000:1.4.0")
     implementation("net.java.dev.jna:jna:5.19.1")
     implementation("net.java.dev.jna:jna-platform:5.19.1")
+    implementation("com.dylibso.chicory:runtime:1.7.5")
+    implementation("com.dylibso.chicory:wasi:1.7.5")
 
     // Windows x64 runtime classpath for cross-platform Windows portable packaging
     windowsRuntimeOnly(compose.desktop.windows_x64)
@@ -146,6 +159,8 @@ dependencies {
     windowsRuntimeOnly("com.github.jai-imageio:jai-imageio-jpeg2000:1.4.0")
     windowsRuntimeOnly("net.java.dev.jna:jna:5.19.1")
     windowsRuntimeOnly("net.java.dev.jna:jna-platform:5.19.1")
+    windowsRuntimeOnly("com.dylibso.chicory:runtime:1.7.5")
+    windowsRuntimeOnly("com.dylibso.chicory:wasi:1.7.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
@@ -202,6 +217,8 @@ tasks.register<Sync>("stageWindowsLibs") {
             "org/apache/pdfbox/jbig2/JBIG2ImageReader.class",
             "skiko-windows-x64.dll",
             "native/windows-x64/pdfium.dll",
+            "ai/micropython-wasi.wasm",
+            "com/dylibso/chicory/runtime/Instance.class",
             "dandelion-reader.svg",
             "dandelion-reader.png",
         )
@@ -250,7 +267,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.7.0"
+            packageVersion = "3.8.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

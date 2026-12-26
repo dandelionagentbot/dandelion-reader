@@ -31,6 +31,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dandelion.reader.BuildConfig
+import app.dandelion.reader.ai.OpenRouterConfig
+import app.dandelion.reader.ai.OpenRouterConfigPanel
+import app.dandelion.reader.ai.OpenRouterModel
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.DesktopPaths
 import app.dandelion.reader.desktop.WindowsPlatform
@@ -217,6 +220,11 @@ fun DesktopSettingsView(
     activeCalibre: Connection?,
     shelfmarkConnection: ShelfmarkConnection?,
     activeSuwayomi: SuwayomiConnection?,
+    openRouterConfig: OpenRouterConfig = OpenRouterConfig(),
+    onSaveOpenRouter: (OpenRouterConfig) -> Unit = {},
+    onClearOpenRouter: () -> Unit = {},
+    initialShowOpenRouterDialog: Boolean = false,
+    initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
     updateState: AppUpdateState = AppUpdateState.Idle,
     onCheckForUpdates: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
@@ -236,6 +244,8 @@ fun DesktopSettingsView(
     val manga = preferences.appMode == AppMode.MANGA
     val folder = if (manga) paths.mangaDownloadDir else paths.booksDownloadDir
     val scroll = key(manga) { rememberScrollState() }
+    var showOpenRouterDialog by remember { mutableStateOf(initialShowOpenRouterDialog) }
+    Box(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
     Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
         DesktopWorkspaceHeader(
             title = if (manga) t("Manga settings", "Ajustes de manga") else t("Book settings", "Ajustes de libros"),
@@ -341,6 +351,36 @@ fun DesktopSettingsView(
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
+            // 4. AI Assistant (OpenRouter)
+            DesktopSectionLabel(t("AI Assistant", "Asistente IA"))
+            if (openRouterConfig.isConfigured) {
+                Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                DesktopActionRow(
+                    t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"),
+                    Symbols.Sparkle,
+                    onClick = { showOpenRouterDialog = true },
+                )
+            } else {
+                Text(
+                    t(
+                        "Connect OpenRouter to explain passages, attach native PDF pages, run Python, and search the web.",
+                        "Conecta OpenRouter para explicar pasajes, adjuntar páginas PDF nativas, ejecutar Python y buscar en la web.",
+                    ),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(4.dp))
+                DesktopActionRow(
+                    t("Configure OpenRouter", "Configurar OpenRouter"),
+                    Symbols.Sparkle,
+                    onClick = { showOpenRouterDialog = true },
+                )
+            }
+
+            HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
             // 5. Global settings (exact Android AppThemePicker, Language picker & wording)
             DesktopSectionLabel(t("Global settings", "Ajustes globales"))
             Text(t("App theme", "Tema de la aplicación"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -387,6 +427,85 @@ fun DesktopSettingsView(
             }
             Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
             Text(t("Version ${BuildConfig.VERSION_NAME} · $platformLabel", "Versión ${BuildConfig.VERSION_NAME} · $platformLabel"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    if (showOpenRouterDialog) {
+        DesktopOpenRouterConfigDialog(
+            config = openRouterConfig,
+            onSave = onSaveOpenRouter,
+            onClear = onClearOpenRouter,
+            onDismiss = { showOpenRouterDialog = false },
+            initialModelsOverride = initialOpenRouterModelsOverride,
+        )
+    }
+    }
+}
+
+@Composable
+fun DesktopOpenRouterConfigDialog(
+    config: OpenRouterConfig,
+    onSave: (OpenRouterConfig) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit,
+    initialModelsOverride: List<OpenRouterModel>? = null,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.48f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Ink.Surface,
+            border = BorderStroke(0.75.dp, Ink.Line),
+            shadowElevation = 18.dp,
+            modifier = Modifier
+                .widthIn(min = 440.dp, max = 560.dp)
+                .fillMaxWidth(0.92f)
+                .clickable(enabled = false) {},
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 22.dp, vertical = 18.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Symbols.Sparkle, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = t("OpenRouter AI Assistant", "Asistente IA OpenRouter"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Ink.Text,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = Ink.Line.copy(alpha = 0.55f),
+                    thickness = 0.5.dp,
+                )
+                OpenRouterConfigPanel(
+                    currentConfig = config,
+                    onSave = onSave,
+                    onClear = onClear,
+                    onDismiss = onDismiss,
+                    initialModelsOverride = initialModelsOverride,
+                    securityHint = if (DesktopPaths.isWindows) {
+                        t("Encrypted locally with Windows DPAPI.", "Cifrada localmente con Windows DPAPI.")
+                    } else {
+                        t("Encrypted locally with AES-256-GCM.", "Cifrada localmente con AES-256-GCM.")
+                    },
+                )
             }
         }
     }

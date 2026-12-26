@@ -1,0 +1,398 @@
+package app.dandelion.reader
+
+import app.dandelion.reader.ai.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
+
+@RunWith(RobolectricTestRunner::class)
+class AiAssistantTest {
+
+    @Test
+    fun localPythonRunner_executesMathJsonAndArbitraryPrecision() = runBlocking {
+        val res = LocalPythonRunner.run(
+            """
+            import math, json
+            val = 2 ** 100
+            print(val)
+            print(round(math.sqrt(2), 6))
+            print(json.dumps({"ok": True, "n": 42}))
+            """.trimIndent(),
+        )
+        assertTrue("Expected success, stderr=${res.stderr}", res.isSuccess)
+        val lines = res.stdout.trim().lines()
+        assertEquals("1267650600228229401496703205376", lines[0])
+        assertEquals("1.414214", lines[1])
+        assertTrue(lines[2].contains("\"ok\"") && lines[2].contains("42"))
+    }
+
+    @Test
+    fun localPythonRunner_handlesExceptionsAndSyntaxErrors() = runBlocking {
+        val res = LocalPythonRunner.run("1 / 0")
+        assertFalse(res.isSuccess)
+        assertTrue("Expected ZeroDivisionError in stderr=${res.stderr}", res.stderr.contains("ZeroDivisionError"))
+    }
+
+    @Test
+    fun localPythonRunner_enforcesTimeoutOnInfiniteLoop() = runBlocking {
+        val res = LocalPythonRunner.run("while True:\n    pass", timeoutMs = 400L)
+        assertTrue("Expected timeout", res.timedOut)
+        assertFalse(res.isSuccess)
+        assertTrue(res.formatForModel().contains("timed out", ignoreCase = true))
+    }
+
+    @Test
+    fun openRouterModelFilter_keepsOnlyFileCapableNonBatchModels() {
+        val sampleJson = """
+            {
+              "data": [
+                {
+                  "id": "anthropic/claude-sonnet-5",
+                  "name": "Anthropic: Claude Sonnet 5",
+                  "context_length": 1000000,
+                  "architecture": { "input_modalities": ["text", "image", "file"] },
+                  "pricing": { "prompt": "0.000003", "completion": "0.000015" },
+                  "supported_parameters": ["tools", "max_tokens"]
+                },
+                {
+                  "id": "anthropic/claude-sonnet-5:batch",
+                  "name": "Anthropic: Claude Sonnet 5 (batch)",
+                  "context_length": 1000000,
+                  "architecture": { "input_modalities": ["text", "file"] },
+                  "pricing": { "prompt": "0.0000015", "completion": "0.0000075" },
+                  "supported_parameters": ["tools"]
+                },
+                {
+                  "id": "meta-llama/llama-text-only",
+                  "name": "Meta: Llama Text Only",
+                  "context_length": 128000,
+                  "architecture": { "input_modalities": ["text"] },
+                  "pricing": { "prompt": "0.0000001", "completion": "0.0000002" },
+                  "supported_parameters": ["tools"]
+                },
+                {
+                  "id": "google/gemini-2.5-flash:free",
+                  "name": "Google: Gemini 2.5 Flash (free)",
+                  "context_length": 1000000,
+                  "architecture": { "input_modalities": ["text", "image", "file", "audio"] },
+                  "pricing": { "prompt": "0", "completion": "0" },
+                  "supported_parameters": ["tools"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val models = OpenRouterClient.parseFileCapableModels(sampleJson)
+        assertEquals(2, models.size)
+        assertEquals("anthropic/claude-sonnet-5", models[0].id)
+        assertTrue(models[0].supportsFileInput)
+        assertTrue(models[0].supportsTools)
+        assertFalse(models[0].isFree)
+        assertEquals("1M ctx", models[0].contextLabel())
+
+        assertEquals("google/gemini-2.5-flash:free", models[1].id)
+        assertTrue(models[1].isFree)
+        assertEquals("Free", models[1].priceLabel())
+    }
+
+    @Test
+    fun openCodeWebSearch_rotatesOn429And402AndMcpIsErrorAndKeepsSessionAffinity() = runBlocking {
+        val now = AtomicLong(1_000_000L)
+        val p1Calls = AtomicInteger(0)
+        val p2Calls = AtomicInteger(0)
+        val p3Calls = AtomicInteger(0)
+
+        val p1 = object : OpenCodeWebSearch.Provider {
+            override val id = "tavily"
+            override val name = "Tavily"
+            override suspend fun execute(query: String): List<WebSearchResult> {
+                p1Calls.incrementAndGet()
+                throw OpenCodeWebSearch.HttpStatusException(429, retryAfterHeader = "120")
+            }
+        }
+        val p2 = object : OpenCodeWebSearch.Provider {
+            override val id = "exa"
+            override val name = "Exa"
+            override suspend fun execute(query: String): List<WebSearchResult> {
+                p2Calls.incrementAndGet()
+                throw OpenCodeWebSearch.McpToolErrorException("Keyless quota exhausted")
+            }
+        }
+        val p3 = object : OpenCodeWebSearch.Provider {
+            override val id = "parallel"
+            override val name = "Parallel"
+            override suspend fun execute(query: String): List<WebSearchResult> {
+                p3Calls.incrementAndGet()
+                return listOf(WebSearchResult("https://example.org/euler", "Euler's identity", "e^(i*pi) + 1 = 0"))
+            }
+        }
+
+        val search = OpenCodeWebSearch(
+            clockMs = { now.get() },
+            random = Random(42),
+            providers = listOf(p1, p2, p3),
+        )
+
+        val first = search.search("Euler identity", sessionId = "sess-1")
+        assertEquals("parallel", first.providerId)
+        assertEquals(1, first.results.size)
+        assertTrue(first.formatMarkdown().contains("Euler's identity"))
+
+        // Second call in the same session keeps affinity to Parallel without re-hitting cooled-down providers.
+        val p1Before = p1Calls.get()
+        val p2Before = p2Calls.get()
+        val second = search.search("Fourier transform", sessionId = "sess-1")
+        assertEquals("parallel", second.providerId)
+        assertEquals(p1Before, p1Calls.get())
+        assertEquals(p2Before, p2Calls.get())
+        assertEquals(2, p3Calls.get())
+
+        // After 130 seconds, Tavily (120s Retry-After) leaves cooldown, while Exa (15m MCP error) remains cooled down.
+        now.addAndGet(130_000L)
+        val cooled = search.activeCooldownIds()
+        assertFalse("tavily" in cooled)
+        if (p2Calls.get() > 0) {
+            assertTrue("exa" in cooled)
+        }
+    }
+
+    @Test
+    fun openCodeWebSearch_parsesAllFiveProviderProtocolsOverHttp() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/exa" -> MockResponse().setBody(
+                    "event: message\ndata: " + JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", 1)
+                        .put(
+                            "result",
+                            JSONObject().put(
+                                "content",
+                                org.json.JSONArray().put(
+                                    JSONObject()
+                                        .put("type", "text")
+                                        .put("text", "Title: Exa Hit\nURL: https://exa.example/1\nPublished: 2026-01-01T00:00:00Z\nHighlights:\nGreat match"),
+                                ),
+                            ),
+                        ).toString() + "\n\n",
+                )
+                "/firecrawl" -> MockResponse().setBody(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", 1)
+                        .put(
+                            "result",
+                            JSONObject().put(
+                                "content",
+                                org.json.JSONArray().put(
+                                    JSONObject()
+                                        .put("type", "text")
+                                        .put("text", """{"data":{"web":[{"url":"https://fc.example/1","title":"FC Hit","description":"Desc"}]}}"""),
+                                ),
+                            ),
+                        ).toString(),
+                )
+                "/parallel" -> MockResponse().setBody(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", 1)
+                        .put(
+                            "result",
+                            JSONObject()
+                                .put("content", org.json.JSONArray().put(JSONObject().put("type", "text").put("text", "{}")))
+                                .put(
+                                    "structuredContent",
+                                    JSONObject().put(
+                                        "results",
+                                        org.json.JSONArray().put(
+                                            JSONObject()
+                                                .put("url", "https://par.example/1")
+                                                .put("title", "Par Hit")
+                                                .put("excerpts", org.json.JSONArray().put("Snippet 1")),
+                                        ),
+                                    ),
+                                ),
+                        ).toString(),
+                )
+                "/tavily" -> MockResponse().setBody(
+                    """{"results":[{"url":"https://tav.example/1","title":"Tav Hit","content":"Tav content"}]}""",
+                )
+                "/tinyfish" -> MockResponse().setBody(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", 1)
+                        .put(
+                            "result",
+                            JSONObject().put(
+                                "content",
+                                org.json.JSONArray().put(
+                                    JSONObject()
+                                        .put("type", "text")
+                                        .put("text", """{"results":[{"url":"https://tf.example/1","title":"TF Hit","snippet":"TF snippet"}]}"""),
+                                ),
+                            ),
+                        ).toString(),
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = OkHttpClient()
+            val providers = OpenCodeWebSearch.defaultProviders(
+                client = client,
+                exaUrl = server.url("/exa").toString(),
+                firecrawlUrl = server.url("/firecrawl").toString(),
+                parallelUrl = server.url("/parallel").toString(),
+                tavilyUrl = server.url("/tavily").toString(),
+                tinyFishUrl = server.url("/tinyfish").toString(),
+            )
+            assertEquals(5, providers.size)
+            for (p in providers) {
+                val hits = p.execute("test query")
+                assertEquals("Provider ${p.id} should return 1 result", 1, hits.size)
+                assertTrue(hits[0].url.startsWith("https://"))
+                assertFalse(hits[0].title.isNullOrBlank())
+                assertFalse(hits[0].content.isNullOrBlank())
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun pageRangeParser_parsesAndFormatsCleanly() {
+        assertEquals(listOf(0, 2, 3, 4, 8), PageRangeParser.parseOneBased("1, 3-5, 9", 20).getOrThrow())
+        assertEquals(listOf(2, 3, 4), PageRangeParser.parseOneBased("5-3", 20).getOrThrow())
+        assertTrue(PageRangeParser.parseOneBased("0", 20).isFailure)
+        assertTrue(PageRangeParser.parseOneBased("25", 20).isFailure)
+        assertEquals("Page 5", PageRangeParser.formatZeroBased(listOf(4)))
+        assertEquals("Pages 1, 3–5, 9", PageRangeParser.formatZeroBased(listOf(0, 2, 3, 4, 8)))
+    }
+
+    @Test
+    fun readerAiController_runsPythonToolCallAndAttachesNativePdf() = runBlocking {
+        val server = MockWebServer()
+        val requestCount = AtomicInteger(0)
+        var capturedFirstBody = ""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val n = requestCount.incrementAndGet()
+                val body = request.body.readUtf8()
+                if (n == 1) {
+                    capturedFirstBody = body
+                    return MockResponse().setBody(
+                        """
+                        {
+                          "choices": [{
+                            "finish_reason": "tool_calls",
+                            "message": {
+                              "role": "assistant",
+                              "content": "",
+                              "tool_calls": [{
+                                "id": "call_py_1",
+                                "type": "function",
+                                "function": {
+                                  "name": "run_python",
+                                  "arguments": "{\"code\":\"print(sum(range(1, 11)))\"}"
+                                }
+                              }]
+                            }
+                          }]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                val parsed = JSONObject(body)
+                val msgs = parsed.getJSONArray("messages")
+                val toolMsg = msgs.getJSONObject(msgs.length() - 1)
+                assertEquals("tool", toolMsg.getString("role"))
+                assertEquals("55", toolMsg.getString("content").trim())
+                return MockResponse().setBody(
+                    """
+                    {
+                      "choices": [{
+                        "finish_reason": "stop",
+                        "message": {
+                          "role": "assistant",
+                          "content": "The sum of 1 through 10 is **55**."
+                        }
+                      }]
+                    }
+                    """.trimIndent(),
+                )
+            }
+        }
+        server.start()
+        try {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val controller = ReaderAiController(
+                scope = scope,
+                bookTitle = "Linear Algebra",
+                totalPages = 120,
+                openRouterClient = OpenRouterClient(baseUrl = server.url("/api/v1").toString()),
+            )
+            controller.seedFromSelection("Sum 1..10", pageOneBased = 5)
+            controller.addAttachment(
+                ReaderAiAttachment(
+                    label = "Page 5",
+                    filename = "page-5.pdf",
+                    mimeType = "application/pdf",
+                    pdfBytes = "%PDF-1.4\n%fake".toByteArray(),
+                    pageIndicesZeroBased = listOf(4),
+                ),
+            )
+            assertTrue(controller.state.value.hasConversation)
+            controller.send(OpenRouterConfig("sk-or-test", "google/gemini-2.5-flash", "Gemini 2.5 Flash"), currentPageOneBased = 5)
+
+            // Wait for completion
+            var tries = 0
+            while (controller.state.value.isRunning && tries < 100) {
+                delay(50)
+                tries++
+            }
+            val st = controller.state.value
+            assertFalse("Unexpected error: ${st.error}", st.isRunning)
+            assertNull(st.error)
+            assertEquals(2, st.messages.size)
+            val assistantMsg = st.messages[1]
+            assertTrue(assistantMsg.text.contains("55"))
+            assertEquals(1, assistantMsg.toolTraces.size)
+            assertEquals("run_python", assistantMsg.toolTraces[0].toolName)
+            assertEquals("55", assistantMsg.toolTraces[0].outputDetail.trim())
+
+            // Verify native PDF file input & file-parser plugin were sent on the wire
+            val firstReqJson = JSONObject(capturedFirstBody)
+            val plugins = firstReqJson.getJSONArray("plugins")
+            assertEquals("native", plugins.getJSONObject(0).getJSONObject("pdf").getString("engine"))
+            val userMsg = firstReqJson.getJSONArray("messages").getJSONObject(1)
+            val contentParts = userMsg.getJSONArray("content")
+            val filePart = contentParts.getJSONObject(1)
+            assertEquals("file", filePart.getString("type"))
+            assertTrue(filePart.getJSONObject("file").getString("file_data").startsWith("data:application/pdf;base64,"))
+
+            // Reset context clears everything cleanly
+            controller.resetContext()
+            assertFalse(controller.state.value.hasConversation)
+            assertTrue(controller.state.value.messages.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+}

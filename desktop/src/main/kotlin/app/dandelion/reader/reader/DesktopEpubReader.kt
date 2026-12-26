@@ -43,6 +43,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dandelion.reader.ai.OpenRouterConfig
+import app.dandelion.reader.ai.OpenRouterModel
+import app.dandelion.reader.ai.ReaderAiController
+import app.dandelion.reader.ai.ReaderAiConversationPanel
+import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.DesktopPaths
 import app.dandelion.reader.desktop.WindowsPlatform
@@ -51,6 +56,7 @@ import app.dandelion.reader.i18n.SharedLabels
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.ui.DesktopActionRow
+import app.dandelion.reader.ui.DesktopOpenRouterConfigDialog
 import app.dandelion.reader.ui.DesktopSearchBar
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.ResizablePanelDivider
@@ -84,6 +90,9 @@ fun DesktopEpubReader(
     initialProgress: ReadingProgress?,
     preferences: DesktopAppPreferences,
     db: DesktopDatabase?,
+    openRouterConfig: OpenRouterConfig = OpenRouterConfig(),
+    onSaveOpenRouter: (OpenRouterConfig) -> Unit = {},
+    onClearOpenRouter: () -> Unit = {},
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onSaveProgress: (ReadingProgress) -> Unit,
     onRecordSession: (ReadingSessionEntity) -> Unit,
@@ -94,6 +103,9 @@ fun DesktopEpubReader(
     initialLeftPanelOpen: Boolean? = null,
     initialSearchQuery: String = "",
     initialZoomPreset: ReaderZoomPreset = ReaderZoomPreset.ACTUAL_100,
+    initialAiStateOverride: ReaderAiState? = null,
+    initialShowOpenRouterDialog: Boolean = false,
+    initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -159,7 +171,19 @@ fun DesktopEpubReader(
     var returnPosition by remember { mutableStateOf<Pair<Int, Float>?>(null) }
     var activeFootnote by remember { mutableStateOf<EpubFootnote?>(null) }
     var showJumpDialog by remember { mutableStateOf(false) }
+    var showOpenRouterDialog by remember { mutableStateOf(initialShowOpenRouterDialog) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
+    val aiController = remember(book.id, epubFile) {
+        ReaderAiController(
+            scope = scope,
+            bookTitle = book.title,
+            bookAuthor = book.author,
+            totalPages = (initialProgress?.pageCount ?: 0).coerceAtLeast(0),
+            isEpub = true,
+        )
+    }
+    val liveAiState by aiController.state.collectAsState()
+    val aiState = initialAiStateOverride ?: liveAiState
 
     var searchQuery by remember { mutableStateOf(initialSearchQuery) }
     var searchResults by remember { mutableStateOf<List<EpubSearchMatch>>(emptyList()) }
@@ -396,6 +420,7 @@ fun DesktopEpubReader(
 
     DisposableEffect(book.id, epubFile) {
         onDispose {
+            aiController.resetContext()
             WindowsPlatform.setKeepAwake(false)
             saveCurrentProgress()
             val durationMs = System.currentTimeMillis() - sessionStartMs
@@ -556,6 +581,9 @@ fun DesktopEpubReader(
         }
     }
 
+    val textInputActive = showOpenRouterDialog || showJumpDialog ||
+        (leftPanelOpen && (leftTab == ReaderLeftTab.AI || leftTab == ReaderLeftTab.SEARCH))
+    Box(modifier = Modifier.fillMaxSize()) {
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -566,7 +594,8 @@ fun DesktopEpubReader(
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
                     ev.key == Key.Escape -> {
-                        if (activeFootnote != null) activeFootnote = null
+                        if (showOpenRouterDialog) showOpenRouterDialog = false
+                        else if (activeFootnote != null) activeFootnote = null
                         else onClose()
                         true
                     }
@@ -598,6 +627,7 @@ fun DesktopEpubReader(
                         updateTypography { it.copy(fontSizeSp = 18f) }
                         true
                     }
+                    textInputActive -> false
                     ev.key == Key.DirectionRight || ev.key == Key.PageDown || ev.key == Key.Spacebar -> {
                         stepPage(if (isRtl) -1 else 1); true
                     }
@@ -646,6 +676,34 @@ fun DesktopEpubReader(
                     active = leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY,
                     onClick = { toggleLeftTab(ReaderLeftTab.DISPLAY) },
                 )
+                // AI Assistant conversation button — always shown on desktop left sidebar
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (leftPanelOpen && leftTab == ReaderLeftTab.AI) Ink.Raised else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { toggleLeftTab(ReaderLeftTab.AI) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.Sparkle,
+                        contentDescription = t("AI Assistant", "Asistente IA"),
+                        tint = if (leftPanelOpen && leftTab == ReaderLeftTab.AI || aiState.hasConversation) Ink.Accent else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    if (aiState.hasConversation) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(5.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Ink.Accent)
+                                .border(0.6.dp, Ink.Surface, CircleShape),
+                        )
+                    }
+                }
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
 
@@ -714,9 +772,43 @@ fun DesktopEpubReader(
             var readerPanelWidthDp by remember(preferences.readerPanelWidthDp) {
                 mutableStateOf(preferences.effectiveReaderPanelWidthDp.toFloat())
             }
+            val effectivePanelWidthDp = if (leftTab == ReaderLeftTab.AI) max(readerPanelWidthDp, 384f) else readerPanelWidthDp
             val panelSubtitle = leftTab.localizedLabel() + if (loadedBook != null) {
                 " · ${t("Ch. ${sectionIndex + 1}/${loadedBook.sectionCount}", "Cap. ${sectionIndex + 1}/${loadedBook.sectionCount}")} · $overallPercent%"
             } else ""
+            if (leftTab == ReaderLeftTab.AI) {
+                Surface(
+                    color = Ink.Surface,
+                    modifier = Modifier.width(effectivePanelWidthDp.dp).fillMaxHeight(),
+                ) {
+                    ReaderAiConversationPanel(
+                        state = aiState,
+                        config = openRouterConfig,
+                        bookTitle = book.title,
+                        currentPageZeroBased = sectionIndex,
+                        totalPages = loadedBook?.sectionCount ?: 0,
+                        isEpub = true,
+                        onDraftChange = aiController::updateDraft,
+                        onSend = { aiController.send(openRouterConfig, currentPageOneBased = sectionIndex + 1, totalPagesOverride = loadedBook?.sectionCount ?: 0) },
+                        onStop = aiController::stop,
+                        onResetContext = aiController::resetContext,
+                        onAttachPages = { chapters ->
+                            val loaded = loadedBook
+                                ?: return@ReaderAiConversationPanel Result.failure(IllegalStateException("EPUB not loaded yet."))
+                            DesktopReaderPageExtractor.extractEpubChapters(loaded, chapters)
+                                .map { att -> aiController.addAttachment(att) }
+                        },
+                        onRemoveAttachment = aiController::removeAttachment,
+                        onOpenSettings = { showOpenRouterDialog = true },
+                        onClose = {
+                            leftPanelOpen = false
+                            onUpdatePreferences { it.copy(readerLeftPanelOpen = false) }
+                        },
+                        enterSends = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
             DesktopReaderLeftPanelShell(
                 title = book.title,
                 subtitle = panelSubtitle,
@@ -727,6 +819,7 @@ fun DesktopEpubReader(
                 },
             ) {
                 when (leftTab) {
+                    ReaderLeftTab.AI -> {}
                     ReaderLeftTab.TOC -> {
                         val entries = loadedBook?.toc.orEmpty()
                         if (entries.isEmpty()) {
@@ -1268,8 +1361,9 @@ fun DesktopEpubReader(
                     }
                 }
             }
+            }
             ResizablePanelDivider(
-                currentWidthDp = readerPanelWidthDp,
+                currentWidthDp = effectivePanelWidthDp,
                 minWidthDp = DesktopAppPreferences.MIN_READER_PANEL_DP.toFloat(),
                 maxWidthDp = DesktopAppPreferences.MAX_READER_PANEL_DP.toFloat(),
                 dragDirection = 1f,
@@ -1608,6 +1702,17 @@ fun DesktopEpubReader(
                 }
             },
         )
+    }
+
+    if (showOpenRouterDialog) {
+        DesktopOpenRouterConfigDialog(
+            config = openRouterConfig,
+            onSave = onSaveOpenRouter,
+            onClear = onClearOpenRouter,
+            onDismiss = { showOpenRouterDialog = false },
+            initialModelsOverride = initialOpenRouterModelsOverride,
+        )
+    }
     }
 }
 

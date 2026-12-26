@@ -2,6 +2,13 @@ package app.dandelion.reader.desktop
 
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import app.dandelion.reader.ai.OpenRouterConfig
+import app.dandelion.reader.ai.OpenRouterModel
+import app.dandelion.reader.ai.ReaderAiAttachment
+import app.dandelion.reader.ai.ReaderAiMessage
+import app.dandelion.reader.ai.ReaderAiRole
+import app.dandelion.reader.ai.ReaderAiState
+import app.dandelion.reader.ai.ReaderAiToolTrace
 import app.dandelion.reader.data.*
 import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.ShelfmarkConnection
@@ -327,7 +334,143 @@ fun main(args: Array<String>) {
             }
         }
 
-        println("Rendered 14 desktop screenshots into ${outDir.absolutePath}")
+        // 15. Desktop Settings — OpenRouter API Key & File-Capable Model Slug Picker
+        val sampleModels = listOf(
+            OpenRouterModel("anthropic/claude-sonnet-5.6", "Anthropic: Claude Sonnet 5.6", 1_000_000, 2.0, 10.0, true, true),
+            OpenRouterModel("google/gemini-2.5-pro", "Google: Gemini 2.5 Pro", 1_000_000, 1.25, 10.0, true, true),
+            OpenRouterModel("google/gemini-2.5-flash", "Google: Gemini 2.5 Flash", 1_000_000, 0.15, 0.60, true, true),
+            OpenRouterModel("openai/gpt-4.1", "OpenAI: GPT-4.1", 1_047_576, 2.0, 8.0, true, true),
+            OpenRouterModel("qwen/qwen-3.8-27b:free", "Qwen: Qwen 3.8 27B (free)", 131_072, 0.0, 0.0, true, true),
+        )
+        val demoOrConfig = OpenRouterConfig(
+            apiKey = "sk-or-v1-demo-key-placeholder",
+            modelSlug = "anthropic/claude-sonnet-5.6",
+            modelName = "Anthropic: Claude Sonnet 5.6",
+        )
+        container.openRouterStore.save(demoOrConfig)
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, appMode = AppMode.BOOKS, sidebarCollapsed = false) }
+        renderPng(File(outDir, "15-ai-openrouter-settings.png"), width = 1440, height = 900) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SETTINGS,
+                initialShowOpenRouterDialog = true,
+                initialOpenRouterModelsOverride = sampleModels,
+            )
+        }
+
+        // 16. Desktop PDF Reader — Text Selection Bar with Divided Far-Right "Ask AI" Button
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.BOOK, pageTheme = PageTheme.ORIGINAL, readerMiniHud = false) }
+        renderPng(File(outDir, "16-pdf-reader-selection-ask-ai.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelOpen = false,
+                    initialSelectedText = "Dividing dense two-column manuscripts into four sequential column quadrants increases legibility.",
+                )
+            }
+        }
+
+        // 17. Desktop PDF Reader — AI Assistant Docked Panel with Native PDF Attachment, Python & Web Search Traces
+        val demoAiState = ReaderAiState(
+            messages = listOf(
+                ReaderAiMessage(
+                    id = "m1",
+                    role = ReaderAiRole.USER,
+                    text = "Explain why four-quadrant overlap prevents line clipping and verify the 4% midline overlap on a 792pt page.",
+                    attachmentLabels = listOf("Page 1"),
+                ),
+                ReaderAiMessage(
+                    id = "m2",
+                    role = ReaderAiRole.ASSISTANT,
+                    text = "Splitting a two-column PDF into **four quadrants** doubles effective magnification while preserving column reading order.\n\n### Why 4% overlap matters\n- On a standard **792 pt** tall page, a 4% vertical overlap adds **31.68 pt** of shared margin — roughly 2.6 lines of 12 pt body text.\n- This guarantees equations and descenders straddling the vertical midline remain legible across turns.\n\n> In typography studies, maintaining at least one full line of continuity across viewport breaks cuts re-fixation latency significantly.",
+                    toolTraces = listOf(
+                        ReaderAiToolTrace(
+                            id = "t1",
+                            toolName = "run_python",
+                            inputSummary = "overlap = 792 * 0.04; print(round(overlap, 2))",
+                            inputDetail = "overlap = 792 * 0.04\nprint(f'overlap = {overlap:.2f} pt, lines = {overlap/12:.2f}')",
+                            outputDetail = "overlap = 31.68 pt, lines = 2.64",
+                            durationMs = 42L,
+                        ),
+                        ReaderAiToolTrace(
+                            id = "t2",
+                            toolName = "web_search",
+                            inputSummary = "two-column pdf viewport overlap legibility study",
+                            inputDetail = "two-column pdf viewport overlap legibility study",
+                            outputDetail = "## [Reading Dense Academic PDFs on Small Displays](https://example.org/hci-pdf)",
+                            providerName = "Parallel",
+                            durationMs = 640L,
+                        ),
+                    ),
+                ),
+            ),
+            draftPrompt = "How would that change for an A4 page (842 pt)?",
+            pendingAttachments = listOf(
+                ReaderAiAttachment(
+                    id = "att1",
+                    label = "Page 1",
+                    filename = "pages-1.pdf",
+                    mimeType = "application/pdf",
+                    pdfBytes = ByteArray(48_200),
+                    pageIndicesZeroBased = listOf(0),
+                ),
+            ),
+        )
+        renderPng(File(outDir, "17-pdf-reader-ai-assistant.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.AI,
+                    initialLeftPanelOpen = true,
+                    initialAiStateOverride = demoAiState,
+                )
+            }
+        }
+
+        // 18. Desktop EPUB Reader — AI Assistant Left Rail Button & Panel
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.DOUBLE_PAGE, pageTheme = PageTheme.SEPIA, readerMiniHud = false) }
+        renderPng(File(outDir, "18-epub-reader-ai-assistant.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopEpubReader(
+                    book = epubBook.book,
+                    epubFile = sampleEpub,
+                    initialProgress = ReadingProgress("book:botanical-essays", page = 0, pageCount = 3, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    fontsDir = paths.fontsDir,
+                    initialLeftPanelTab = ReaderLeftTab.AI,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+
+        println("Rendered 18 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()

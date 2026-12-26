@@ -1,5 +1,6 @@
 package app.dandelion.reader.data
 
+import app.dandelion.reader.ai.OpenRouterConfig
 import app.dandelion.reader.desktop.DesktopPaths
 import app.dandelion.reader.network.*
 import com.sun.jna.platform.win32.Crypt32Util
@@ -421,6 +422,59 @@ class DesktopSuwayomiStore(private val vault: DesktopSecretVault) {
         vault.seal("suwayomi_connections", payload)
         mutableServers.value = catalog.servers
         mutable.value = catalog.active
+        unreadable = false
+    }
+}
+
+class DesktopOpenRouterStore(private val vault: DesktopSecretVault) {
+    private val mutable = MutableStateFlow(OpenRouterConfig())
+    val config = mutable.asStateFlow()
+    var unreadable = false
+        private set
+
+    @Synchronized
+    fun load() {
+        val raw = runCatching { vault.unseal("openrouter_config") }.getOrElse {
+            unreadable = true
+            return
+        } ?: return
+        runCatching {
+            val j = JSONObject(raw)
+            mutable.value = OpenRouterConfig(
+                apiKey = j.optString("apiKey").trim(),
+                modelSlug = j.optString("modelSlug").trim(),
+                modelName = j.optString("modelName").trim(),
+            )
+            unreadable = false
+        }.onFailure { unreadable = true }
+    }
+
+    @Synchronized
+    fun save(config: OpenRouterConfig) {
+        val cleaned = OpenRouterConfig(
+            apiKey = config.apiKey.trim(),
+            modelSlug = config.modelSlug.trim(),
+            modelName = config.modelName.trim(),
+        )
+        if (cleaned.apiKey.isEmpty() && cleaned.modelSlug.isEmpty()) {
+            clear()
+            return
+        }
+        val payload = JSONObject()
+            .put("v", 1)
+            .put("apiKey", cleaned.apiKey)
+            .put("modelSlug", cleaned.modelSlug)
+            .put("modelName", cleaned.modelName)
+            .toString()
+        vault.seal("openrouter_config", payload)
+        mutable.value = cleaned
+        unreadable = false
+    }
+
+    @Synchronized
+    fun clear() {
+        vault.clear("openrouter_config")
+        mutable.value = OpenRouterConfig()
         unreadable = false
     }
 }

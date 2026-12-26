@@ -80,6 +80,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.dandelion.reader.ai.ReaderAiConversationPanel
 import app.dandelion.reader.data.AppPreferences
 import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.PaperReadingLayout
@@ -163,6 +164,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val toc by vm.toc.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
     val highlights by vm.highlights.collectAsStateWithLifecycle()
+    val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
+    val aiState by vm.aiState.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
     val searchMatches by vm.searchMatches.collectAsStateWithLifecycle()
     val activeMatchIndex by vm.activeMatchIndex.collectAsStateWithLifecycle()
@@ -179,6 +182,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showContents by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showAiChat by rememberSaveable { mutableStateOf(false) }
+    var showOpenRouterSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showJump by rememberSaveable { mutableStateOf(false) }
     val palette = LocalAppPalette.current
@@ -310,7 +315,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
     }
     val modalActive = error != null || passwordRequired || showSettings || showContents ||
-        showJump || searchOpen || pendingExternalUri != null || showModeMenu
+        showJump || searchOpen || pendingExternalUri != null || showModeMenu || showAiChat || showOpenRouterSettings
     SideEffect {
         activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && document != null && !modalActive
         activity.keyboardNavEnabled = document != null && !modalActive
@@ -578,6 +583,12 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         vm.search(query)
                     }
                 },
+                onAskAi = { sel ->
+                    vm.aiController.seedFromSelection(sel.text, pageOneBased = sel.page + 1)
+                    vm.clearSelection()
+                    controls = false
+                    showAiChat = true
+                },
                 onDismiss = vm::clearSelection,
             )
         }
@@ -735,6 +746,21 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                 Text(pageLabel, color = Ink.Text, style = MaterialTheme.typography.labelLarge)
                             }
                             Spacer(Modifier.weight(1f))
+                            if (aiState.hasConversation) {
+                                IconButton(
+                                    onClick = {
+                                        controls = false
+                                        showAiChat = true
+                                    },
+                                ) {
+                                    Icon(
+                                        Symbols.Sparkle,
+                                        t("Reopen AI conversation", "Reabrir conversación de IA"),
+                                        tint = Ink.Accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                             Box {
                                 TextButton({ showModeMenu = true }) {
                                     Icon(
@@ -977,6 +1003,38 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             containerColor = Ink.Surface,
         )
     }
+
+    if (showAiChat) {
+        ReaderSheet(dismiss = { showAiChat = false }, fixedHeight = true) {
+            ReaderAiConversationPanel(
+                state = aiState,
+                config = openRouterConfig,
+                bookTitle = document?.book?.title ?: bookTitle,
+                currentPageZeroBased = progress.page,
+                totalPages = progress.pageCount,
+                isEpub = false,
+                onDraftChange = vm.aiController::updateDraft,
+                onSend = { vm.aiController.send(openRouterConfig, currentPageOneBased = progress.page + 1) },
+                onStop = vm.aiController::stop,
+                onResetContext = vm.aiController::resetContext,
+                onAttachPages = vm::attachAiPages,
+                onRemoveAttachment = vm.aiController::removeAttachment,
+                onOpenSettings = { showOpenRouterSettings = true },
+                onClose = { showAiChat = false },
+                enterSends = false,
+                modifier = Modifier.fillMaxSize().imePadding(),
+            )
+        }
+    }
+
+    if (showOpenRouterSettings) {
+        OpenRouterSettingsSheet(
+            config = openRouterConfig,
+            onSave = vm::saveOpenRouterConfig,
+            onClear = vm::clearOpenRouterConfig,
+            dismiss = { showOpenRouterSettings = false },
+        )
+    }
 }
 
 @Composable
@@ -1112,6 +1170,7 @@ private fun DraggableSelectionActionPill(
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
     onSearch: (String) -> Unit,
+    onAskAi: (PdfSelection) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -1159,7 +1218,7 @@ private fun DraggableSelectionActionPill(
     val pillDesc = t("Selected text actions. Drag to move.", "Acciones del texto seleccionado. Arrastra para mover.")
     Surface(
         color = Ink.Surface.copy(alpha = .97f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(.75.dp, Ink.Line),
         shadowElevation = 6.dp,
         tonalElevation = 4.dp,
@@ -1175,48 +1234,76 @@ private fun DraggableSelectionActionPill(
             .semantics { contentDescription = pillDesc },
     ) {
         Row(
-            Modifier.padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            Modifier.padding(start = 7.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Symbols.Drag,
                 contentDescription = t("Drag action bar", "Arrastrar barra de acciones"),
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
                 tint = Ink.Muted.copy(alpha = .7f),
             )
             TextButton(
                 onClick = { onHighlight(currentSelection) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             ) {
                 Box(
                     Modifier
-                        .size(12.dp)
+                        .size(11.dp)
                         .clip(CircleShape)
                         .background(Color(PdfHighlightColors.sanitizeColor(highlightColorArgb)))
                         .border(0.8.dp, Ink.Text.copy(alpha = 0.5f), CircleShape),
                 )
-                Spacer(Modifier.width(5.dp))
-                Text(t("Highlight", "Resaltar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                Spacer(Modifier.width(4.dp))
+                Text(t("Highlight", "Resaltar"), color = Ink.Text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
-            IconButton(onClick = { onHighlightWithComment(currentSelection) }, modifier = Modifier.size(36.dp)) {
-                Icon(Symbols.Comment, t("Highlight and add comment", "Resaltar y añadir comentario"), Modifier.size(16.dp), tint = Ink.Accent)
+            IconButton(onClick = { onHighlightWithComment(currentSelection) }, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Comment, t("Highlight and add comment", "Resaltar y añadir comentario"), Modifier.size(15.dp), tint = Ink.Accent)
             }
             TextButton(
                 onClick = { onCopy(currentSelection.text) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             ) {
-                Icon(Symbols.Copy, null, Modifier.size(15.dp), tint = Ink.Accent)
+                Icon(Symbols.Copy, null, Modifier.size(14.dp), tint = Ink.Accent)
                 Spacer(Modifier.width(4.dp))
-                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
             }
-            IconButton(onClick = { onShare(currentSelection.text) }, modifier = Modifier.size(36.dp)) {
-                Icon(Symbols.Share, t("Share", "Compartir"), Modifier.size(16.dp), tint = Ink.Accent)
+            IconButton(onClick = { onShare(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Share, t("Share", "Compartir"), Modifier.size(15.dp), tint = Ink.Accent)
             }
-            IconButton(onClick = { onSearch(currentSelection.text) }, modifier = Modifier.size(36.dp)) {
-                Icon(Symbols.Search, t("Find", "Buscar"), Modifier.size(16.dp), tint = Ink.Accent)
+            IconButton(onClick = { onSearch(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Search, t("Find", "Buscar"), Modifier.size(15.dp), tint = Ink.Accent)
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(16.dp), tint = Ink.Muted)
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(15.dp), tint = Ink.Muted)
+            }
+            Spacer(Modifier.width(2.dp))
+            Box(
+                Modifier
+                    .width(0.75.dp)
+                    .height(20.dp)
+                    .background(Ink.Line.copy(alpha = .7f)),
+            )
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onAskAi(currentSelection) }
+                    .padding(horizontal = 9.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    Symbols.Sparkle,
+                    t("Ask AI", "Preguntar a la IA"),
+                    Modifier.size(15.dp),
+                    tint = Ink.Accent,
+                )
+                Text(
+                    t("AI", "IA"),
+                    color = Ink.Accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -1267,7 +1354,7 @@ private fun HighlightEditActionPill(
 
     Surface(
         color = Ink.Surface.copy(alpha = .97f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(.75.dp, Ink.Line),
         shadowElevation = 6.dp,
         tonalElevation = 4.dp,

@@ -13,6 +13,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
+import app.dandelion.reader.ai.OpenRouterConfig
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.AppI18n
 import app.dandelion.reader.i18n.AppLanguage
@@ -193,6 +194,15 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     val hasLocalBooks = MutableStateFlow(false)
     val importingLocal = MutableStateFlow(false)
     val connectionBusy = MutableStateFlow(false)
+    val openRouterConfig = app.openRouterStore.config
+
+    fun saveOpenRouterConfig(config: OpenRouterConfig) {
+        viewModelScope.launch(Dispatchers.IO) { app.openRouterStore.save(config) }
+    }
+
+    fun clearOpenRouterConfig() {
+        viewModelScope.launch(Dispatchers.IO) { app.openRouterStore.clear() }
+    }
     val connectionError = MutableStateFlow<String?>(null)
     val connectionTestResult = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
