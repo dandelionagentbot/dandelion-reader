@@ -26,11 +26,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -680,8 +683,10 @@ private fun BookListRow(
             }
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp)) {
                 Text(item.book.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val localFallback = if (item.format == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local")
                 val meta = buildList {
-                    if (item.book.author.isNotBlank()) add(item.book.author) else if (item.book.isLocal) add(t("Local PDF", "PDF local"))
+                    val primary = item.book.author.ifBlank { item.book.publisher.ifBlank { if (item.book.isLocal) localFallback else "" } }
+                    if (primary.isNotBlank()) add(primary)
                     if (item.book.series.isNotBlank()) add(item.book.series)
                 }.joinToString(" · ")
                 if (meta.isNotBlank()) {
@@ -762,8 +767,13 @@ private fun BookTile(
         Spacer(Modifier.height(if (dense) 7.dp else 9.dp))
         Text(item.book.title, color = Ink.Text, fontSize = if (dense) 11.5.sp else 13.sp, lineHeight = if (dense) 15.sp else 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (!dense) {
-            if (item.book.author.isNotEmpty()) Text(item.book.author, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            else if (item.book.isLocal) Text(t("Local PDF", "PDF local"), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val localFallback = if (item.format == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local")
+            val subtitle = item.book.author.ifBlank {
+                item.book.publisher.ifBlank { if (item.book.isLocal) localFallback else "" }
+            }
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (!item.book.readable && !downloaded) Text(unavailableFormatLabel(item.book, lang), Modifier.padding(top = 3.dp), color = Ink.Muted, fontSize = 10.sp, lineHeight = 14.sp)
         else if (downloadFailed) Text(t("Download failed", "Error de descarga"), Modifier.padding(top = 3.dp), color = Ink.Error, fontSize = 10.sp, lineHeight = 14.sp)
@@ -773,18 +783,112 @@ private fun BookTile(
 
 @Composable
 fun BookCover(book: BookEntity, context: android.content.Context, modifier: Modifier = Modifier) {
+    val hasCoverFile = remember(book.coverPath) { book.coverPath?.let { File(it).isFile } == true }
     var loaded by remember(book.id, book.coverPath, book.revision) { mutableStateOf(false) }
     val request = remember(book.id, book.coverPath, book.revision, context) {
         ImageRequest.Builder(context).data(book.coverPath?.let(::File)).memoryCacheKey("${book.id}:${book.revision}:${book.coverPath}")
             .crossfade(if (ValueAnimator.areAnimatorsEnabled()) 160 else 0).build()
     }
     Box(modifier.clip(RoundedCornerShape(6.dp)).background(Ink.Raised).border(.5.dp, Ink.Line.copy(alpha = .55f), RoundedCornerShape(6.dp))) {
-        if (!loaded) Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(52.dp))
-            if (book.coverPath == null) Text(book.title, color = Ink.Text.copy(alpha = .8f), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (!loaded) {
+            if (!hasCoverFile) {
+                EditorialBookCoverFallback(
+                    title = book.title,
+                    subtitle = book.author.ifBlank { book.publisher },
+                    seedKey = book.id,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(36.dp), alpha = 0.45f)
+                }
+            }
         }
-        AsyncImage(request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-            onSuccess = { loaded = true }, onError = { loaded = false }, onLoading = { loaded = false })
+        if (hasCoverFile) {
+            AsyncImage(
+                request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+                onLoading = { loaded = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditorialBookCoverFallback(
+    title: String,
+    subtitle: String,
+    seedKey: String,
+    modifier: Modifier = Modifier,
+) {
+    val toneIdx = (seedKey.hashCode() and 0x7FFFFFFF) % 5
+    val (bgTop, bgBot, inkCol) = when (toneIdx) {
+        0 -> Triple(Color(0xFFB5B28E), Color(0xFF9C9975), Color(0xFF282B20))
+        1 -> Triple(Color(0xFF47646E), Color(0xFF334B54), Color(0xFFE7EFEF))
+        2 -> Triple(Color(0xFFC4926C), Color(0xFFA97754), Color(0xFF2B1C13))
+        3 -> Triple(Color(0xFF5D6E5C), Color(0xFF425243), Color(0xFFE9F0E6))
+        else -> Triple(Color(0xFF6B5B73), Color(0xFF4F4156), Color(0xFFF0EAF4))
+    }
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Brush.verticalGradient(listOf(bgTop, bgBot)))
+            .padding(5.dp),
+    ) {
+        val compact = maxWidth < 60.dp
+        val medium = maxWidth < 115.dp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(0.75.dp, inkCol.copy(alpha = 0.25f), RoundedCornerShape(2.dp))
+                .padding(if (compact) 4.dp else 8.dp),
+        ) {
+            Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    if (!medium) {
+                        Text(
+                            text = "DANDELION EDITIONS",
+                            fontSize = 6.5.sp,
+                            letterSpacing = 0.7.sp,
+                            color = inkCol.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        text = title.uppercase(),
+                        fontFamily = FontFamily.Serif,
+                        fontSize = when {
+                            compact -> 8.5.sp
+                            medium -> 11.sp
+                            else -> 13.sp
+                        },
+                        lineHeight = when {
+                            compact -> 10.5.sp
+                            medium -> 13.5.sp
+                            else -> 16.sp
+                        },
+                        color = inkCol,
+                        maxLines = if (compact) 3 else 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (subtitle.isNotBlank() && !compact) {
+                    Text(
+                        text = subtitle.uppercase(),
+                        fontSize = if (medium) 6.5.sp else 7.5.sp,
+                        letterSpacing = 0.45.sp,
+                        color = inkCol.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

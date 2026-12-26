@@ -634,6 +634,7 @@ fun DandelionDesktopApp(
                         onRemoveDownload = { b -> scope.launch { container.libraryRepo.removeDownload(b) } },
                         onMarkUnread = container.libraryRepo::markUnread,
                         onUpdateLocalMetadata = container.db::updateLocalBookMetadata,
+                        onRefreshLocalMetadata = { id -> scope.launch { container.libraryRepo.refreshLocalBookMetadata(id) } },
                         onImportPdf = {
                             scope.launch {
                                 val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickPdfFiles() }

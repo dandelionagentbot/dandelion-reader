@@ -20,6 +20,8 @@ val syncSharedSources by tasks.registering(Sync::class) {
         include("app/dandelion/reader/ai/**")
         include("app/dandelion/reader/epub/**")
         include("app/dandelion/reader/data/BookFormat.kt")
+        include("app/dandelion/reader/data/LocalBookMetadataExtractor.kt")
+        include("app/dandelion/reader/data/LocalCoverFraming.kt")
         include("app/dandelion/reader/data/LocalTitleExtractor.kt")
         include("app/dandelion/reader/data/PaperReadingLayout.kt")
         include("app/dandelion/reader/data/PdfHighlightSupport.kt")
@@ -267,7 +269,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.8.1"
+            packageVersion = "3.9.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

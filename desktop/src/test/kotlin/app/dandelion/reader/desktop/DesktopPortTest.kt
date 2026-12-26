@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import app.dandelion.reader.data.*
+import app.dandelion.reader.network.AcademicMetadataLookup
 import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.ShelfmarkConnection
 import app.dandelion.reader.network.SuwayomiAuthMode
@@ -18,6 +19,7 @@ import app.dandelion.reader.reader.NormalizedRect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -36,6 +38,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class DesktopPortTest {
     @get:Rule
@@ -1794,7 +1797,7 @@ class DesktopPortTest {
                             onRemoveDownload = {},
                             onMarkUnread = {},
                             onImportPdf = {},
-                            onUpdateLocalMetadata = { _, _, _, _, _, _ -> },
+                            onUpdateLocalMetadata = { _, _, _, _, _, _, _ -> },
                         )
                     }
                 }
@@ -1910,6 +1913,160 @@ class DesktopPortTest {
             }
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun desktopLocalPaperAndEpubImportExtractsCalibreGradeMetadataAndFramedCovers() = runBlocking {
+        val dir = Files.createTempDirectory("dandelion-local-meta").toFile()
+        val paths = DesktopPaths(File(dir, "AppData"), File(dir, "Downloads"))
+        paths.ensureDirectories()
+        val db = DesktopDatabase(paths.databaseFile)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val server = MockWebServer()
+        server.start()
+        try {
+            val prefs = DesktopPreferences(paths.preferencesFile)
+            val vault = DesktopSecretVault(paths.secretsDir)
+            val store = DesktopConnectionStore(vault)
+            val lookup = AcademicMetadataLookup(
+                arxivBaseUrl = server.url("/").toString(),
+                crossrefBaseUrl = server.url("/").toString(),
+            )
+            val repo = DesktopLibraryRepository(paths, db, store, prefs, scope, DesktopCovers(paths, db), lookup)
+
+            // 1. Academic paper PDF with empty PDF Info dictionary -> extracts title, authors, abstract, venue, tags, archival 2:3 cover
+            val paperFile = File(dir, "sparse-routing.pdf")
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.LETTER)
+                doc.addPage(page)
+                val bold = PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD)
+                val regular = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+                PDPageContentStream(doc, page).use { cs ->
+                    cs.beginText()
+                    cs.setFont(regular, 8.5f)
+                    cs.newLineAtOffset(72f, 756f)
+                    cs.showText("Accepted at NeurIPS 2025")
+                    cs.endText()
+
+                    cs.beginText()
+                    cs.setFont(bold, 18f)
+                    cs.newLineAtOffset(72f, 718f)
+                    cs.showText("Adaptive Memory Trees for Long Papers")
+                    cs.endText()
+
+                    cs.beginText()
+                    cs.setFont(bold, 11f)
+                    cs.newLineAtOffset(72f, 686f)
+                    cs.showText("Elena Vance, Marcus Chen, and Clara Lindqvist")
+                    cs.endText()
+
+                    cs.beginText()
+                    cs.setFont(regular, 9.5f)
+                    cs.newLineAtOffset(72f, 670f)
+                    cs.showText("ETH Zurich · Laboratory for Digital Typography")
+                    cs.endText()
+
+                    cs.beginText()
+                    cs.setFont(bold, 11f)
+                    cs.newLineAtOffset(72f, 636f)
+                    cs.showText("Abstract")
+                    cs.endText()
+                    cs.beginText()
+                    cs.setFont(regular, 10f)
+                    cs.newLineAtOffset(72f, 618f)
+                    cs.showText("We introduce adaptive memory trees for navigating long technical manuscripts")
+                    cs.endText()
+                    cs.beginText()
+                    cs.setFont(regular, 10f)
+                    cs.newLineAtOffset(72f, 604f)
+                    cs.showText("with bounded latency and high recall across dense mathematical citations.")
+                    cs.endText()
+
+                    cs.beginText()
+                    cs.setFont(regular, 9.5f)
+                    cs.newLineAtOffset(72f, 576f)
+                    cs.showText("Keywords: Memory Trees, Document Retrieval, Scientific Reading")
+                    cs.endText()
+                }
+                doc.save(paperFile)
+            }
+
+            val importedPaper = repo.importLocalPdf(paperFile).getOrThrow()
+            assertEquals("Adaptive Memory Trees for Long Papers", importedPaper.book.title)
+            assertEquals(listOf("Elena Vance", "Marcus Chen", "Clara Lindqvist"), importedPaper.book.authors)
+            assertEquals("NeurIPS 2025", importedPaper.book.publisher)
+            assertTrue(importedPaper.book.description.contains("adaptive memory trees"))
+            assertTrue(importedPaper.book.tags.contains("Memory Trees"))
+            assertEquals("2025", LocalBookMetadataExtractor.formatPublicationYear(importedPaper.book.publishedAt, importedPaper.book.seenAt))
+            val coverPath = requireNotNull(importedPaper.book.coverPath)
+            val coverImg = javax.imageio.ImageIO.read(File(coverPath))
+            assertEquals(LocalCoverFraming.COVER_WIDTH, coverImg.width)
+            assertEquals(LocalCoverFraming.COVER_HEIGHT, coverImg.height)
+            // Corner pixel uses warm archival ivory tone instead of raw glaring #FFFFFF
+            val cornerRgb = coverImg.getRGB(2, 2) and 0xFFFFFF
+            assertEquals(LocalCoverFraming.PAPER_BG_ARGB and 0xFFFFFF, cornerRgb)
+            // Zero outbound network calls because paper had no arXiv ID / DOI
+            assertEquals(0, server.requestCount)
+
+            // 2. Local EPUB with Calibre series, publisher, subjects, ISBN, and description
+            val epubFile = File(dir, "monograph.epub")
+            java.util.zip.ZipOutputStream(epubFile.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("mimetype"))
+                zos.write("application/epub+zip".toByteArray(Charsets.US_ASCII))
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("META-INF/container.xml"))
+                zos.write("""<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("OEBPS/content.opf"))
+                zos.write(
+                    """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                        <dc:title>Botanical Monographs</dc:title>
+                        <dc:creator>Lindqvist, Clara</dc:creator>
+                        <dc:publisher>Nordic Editions</dc:publisher>
+                        <dc:language>en</dc:language>
+                        <dc:date>2024-03-01</dc:date>
+                        <dc:identifier>urn:isbn:978-0-262-03384-8</dc:identifier>
+                        <dc:subject>Botany</dc:subject>
+                        <dc:subject>Field Notes</dc:subject>
+                        <dc:description>Illustrated essays on northern alpine flora and seed dispersion.</dc:description>
+                        <meta property="belongs-to-collection" id="c1">Nordic Flora</meta>
+                        <meta refines="#c1" property="group-position">4</meta>
+                      </metadata>
+                      <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                      <spine><itemref idref="c1"/></spine>
+                    </package>
+                    """.trimIndent().toByteArray(),
+                )
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("OEBPS/c1.xhtml"))
+                zos.write("""<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Alpine Flora</h1><p>Quiet field sketches.</p></body></html>""".toByteArray())
+                zos.closeEntry()
+            }
+            val importedEpub = repo.importLocalPdf(epubFile).getOrThrow()
+            assertEquals("Botanical Monographs", importedEpub.book.title)
+            assertEquals(listOf("Clara Lindqvist"), importedEpub.book.authors)
+            assertEquals("Nordic Flora #4", importedEpub.book.series)
+            assertEquals("Nordic Editions", importedEpub.book.publisher)
+            assertEquals("en", importedEpub.book.language)
+            assertEquals("9780262033848", importedEpub.book.isbn)
+            assertEquals(listOf("Botany", "Field Notes"), importedEpub.book.tags)
+            assertTrue(importedEpub.book.description.contains("northern alpine flora"))
+            assertEquals("2024", LocalBookMetadataExtractor.formatPublicationYear(importedEpub.book.publishedAt, importedEpub.book.seenAt))
+
+            // 3. Refresh local metadata re-extracts & updates
+            val refreshed = repo.refreshLocalBookMetadata(importedPaper.book.id).getOrThrow()
+            assertNotNull(refreshed)
+            assertEquals("NeurIPS 2025", refreshed!!.book.publisher)
+            assertTrue(refreshed.book.revision.startsWith("refreshed:"))
+        } finally {
+            server.shutdown()
+            scope.cancel()
+            db.close()
+            dir.deleteRecursively()
         }
     }
 }

@@ -43,6 +43,26 @@ interface LibraryDao {
         description: String,
         searchText: String,
     )
+
+    @Query(
+        "UPDATE books SET title = :title, authors = :authors, series = :series, tags = :tags, " +
+            "description = :description, publisher = :publisher, language = :language, isbn = :isbn, " +
+            "publishedAt = :publishedAt, revision = :revision, searchText = :searchText WHERE id = :id",
+    )
+    suspend fun updateLocalBookFullMetadata(
+        id: String,
+        title: String,
+        authors: List<String>,
+        series: String,
+        tags: List<String>,
+        description: String,
+        publisher: String,
+        language: String,
+        isbn: String,
+        publishedAt: Long,
+        revision: String,
+        searchText: String,
+    )
     @Query("UPDATE books SET coverPath = :path WHERE id = :id") suspend fun setCover(id: String, path: String?)
     @Query("UPDATE books SET available = 0 WHERE libraryKey = :key AND seenAt != :generation")
     suspend fun finishSync(key: String, generation: Long)

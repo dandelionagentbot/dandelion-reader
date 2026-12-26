@@ -445,20 +445,83 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         series: String,
         tags: List<String>,
         description: String,
+        publisher: String? = null,
     ) = dbWrite(booksSignal) {
-        val searchText = normalizeSearch(
-            (listOf(title, series) + authors + tags).filter { it.isNotBlank() }.joinToString(" "),
+        val current = getLibraryBook(id)?.book
+        val effectivePublisher = publisher ?: current?.publisher.orEmpty()
+        val searchText = LocalBookMetadataExtractor.buildSearchText(
+            title = title,
+            authors = authors,
+            tags = tags,
+            series = series,
+            publisher = effectivePublisher,
+            isbn = current?.isbn.orEmpty(),
+            language = current?.language.orEmpty(),
+            description = description,
+            includeLocalToken = true,
         )
+        val nextRevision = "edited:${System.currentTimeMillis()}"
         conn.prepareStatement(
-            "UPDATE books SET title=?, authors=?, series=?, tags=?, description=?, searchText=? WHERE id=?",
+            "UPDATE books SET title=?, authors=?, series=?, tags=?, description=?, publisher=?, revision=?, searchText=? WHERE id=?",
         ).use { ps ->
             ps.setString(1, title)
             ps.setString(2, encodeList(authors))
             ps.setString(3, series)
             ps.setString(4, encodeList(tags))
             ps.setString(5, description)
-            ps.setString(6, searchText)
-            ps.setString(7, id)
+            ps.setString(6, effectivePublisher)
+            ps.setString(7, nextRevision)
+            ps.setString(8, searchText)
+            ps.setString(9, id)
+            ps.executeUpdate()
+        }
+    }
+
+    fun updateLocalBookFullMetadata(
+        id: String,
+        title: String,
+        authors: List<String>,
+        series: String,
+        tags: List<String>,
+        description: String,
+        publisher: String,
+        language: String,
+        isbn: String,
+        publishedAt: Long,
+        revision: String,
+        coverPath: String? = null,
+    ) = dbWrite(booksSignal) {
+        val searchText = LocalBookMetadataExtractor.buildSearchText(
+            title = title,
+            authors = authors,
+            tags = tags,
+            series = series,
+            publisher = publisher,
+            isbn = isbn,
+            language = language,
+            description = description,
+            includeLocalToken = true,
+        )
+        conn.prepareStatement(
+            """
+            UPDATE books SET title=?, authors=?, series=?, tags=?, description=?, publisher=?,
+                language=?, isbn=?, publishedAt=?, revision=?, coverPath=COALESCE(?, coverPath), searchText=?
+            WHERE id=?
+            """.trimIndent(),
+        ).use { ps ->
+            ps.setString(1, title)
+            ps.setString(2, encodeList(authors))
+            ps.setString(3, series)
+            ps.setString(4, encodeList(tags))
+            ps.setString(5, description)
+            ps.setString(6, publisher)
+            ps.setString(7, language)
+            ps.setString(8, isbn)
+            ps.setLong(9, publishedAt)
+            ps.setString(10, revision)
+            ps.setString(11, coverPath)
+            ps.setString(12, searchText)
+            ps.setString(13, id)
             ps.executeUpdate()
         }
     }

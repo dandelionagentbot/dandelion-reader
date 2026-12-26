@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.imageio.ImageIO
 import kotlin.math.roundToInt
 
-internal const val COVER_MAX_EDGE = 420
+internal const val COVER_MAX_EDGE = 720
 
 /**
  * Skia `Bitmap` pixel buffers live in native C++ memory while their JVM wrappers are tiny (~100 B).
@@ -118,11 +118,142 @@ private fun File.coverBitmap(): ImageBitmap = openImage().use { image ->
     }
 }
 
-internal fun renderFirstPageCover(document: PDDocument, target: File) {
-    val box = document.getPage(0).cropBox
-    val scale = COVER_MAX_EDGE.toFloat() / maxOf(box.width, box.height, 1f)
-    val image = DesktopPdfEngine.createFastRenderer(document).renderImage(0, scale, ImageType.RGB)
-    check(ImageIO.write(image, "png", target))
+internal fun renderFirstPageCover(document: PDDocument, target: File): Boolean {
+    if (document.numberOfPages <= 0) return false
+    val page = document.getPage(0)
+    val box = page.cropBox ?: page.mediaBox
+    val rot = ((page.rotation % 360) + 360) % 360
+    val rotated = rot == 90 || rot == 270
+    val pageW = (if (rotated) box.height else box.width).coerceAtLeast(1f)
+    val pageH = (if (rotated) box.width else box.height).coerceAtLeast(1f)
+
+    // Render at 2x supersampled resolution so small academic serif typography stays razor sharp.
+    val renderMaxEdge = 1280f
+    val scale = (renderMaxEdge / maxOf(pageW, pageH)).coerceIn(0.25f, 3.5f)
+    val rendered = DesktopPdfEngine.createFastRenderer(document).renderImage(0, scale, ImageType.RGB)
+    val w = rendered.width
+    val h = rendered.height
+    val pixels = rendered.getRGB(0, 0, w, h, null, 0, w)
+    val analysis = LocalCoverFraming.analyze(w, h, pixels)
+    if (analysis.isBlankPage) return false
+
+    val output: java.awt.image.BufferedImage = if (analysis.isWhitePaperDocument) {
+        val dstW = LocalCoverFraming.COVER_WIDTH
+        val dstH = LocalCoverFraming.COVER_HEIGHT
+        val rect = LocalCoverFraming.computePaperFrame(w, h, analysis, dstW, dstH)
+        val outPixels = IntArray(dstW * dstH) { LocalCoverFraming.PAPER_BG_ARGB }
+        downsampleAreaBox(
+            srcPixels = pixels,
+            srcStride = w,
+            srcLeft = rect.srcLeft,
+            srcTop = rect.srcTop,
+            srcWidth = rect.srcWidth,
+            srcHeight = rect.srcHeight,
+            dstPixels = outPixels,
+            dstStride = dstW,
+            dstLeft = rect.dstLeft,
+            dstTop = rect.dstTop,
+            dstWidth = rect.dstWidth,
+            dstHeight = rect.dstHeight,
+            tintArchival = true,
+        )
+        java.awt.image.BufferedImage(dstW, dstH, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+            setRGB(0, 0, dstW, dstH, outPixels, 0, dstW)
+        }
+    } else {
+        // Real illustrated book cover: area-box downsample while preserving full-bleed color artwork.
+        val outScale = (COVER_MAX_EDGE.toFloat() / maxOf(w, h)).coerceAtMost(1f)
+        val dstW = (w * outScale).roundToInt().coerceAtLeast(1)
+        val dstH = (h * outScale).roundToInt().coerceAtLeast(1)
+        if (dstW == w && dstH == h) {
+            rendered
+        } else {
+            val outPixels = IntArray(dstW * dstH)
+            downsampleAreaBox(
+                srcPixels = pixels,
+                srcStride = w,
+                srcLeft = 0,
+                srcTop = 0,
+                srcWidth = w,
+                srcHeight = h,
+                dstPixels = outPixels,
+                dstStride = dstW,
+                dstLeft = 0,
+                dstTop = 0,
+                dstWidth = dstW,
+                dstHeight = dstH,
+                tintArchival = false,
+            )
+            java.awt.image.BufferedImage(dstW, dstH, java.awt.image.BufferedImage.TYPE_INT_RGB).apply {
+                setRGB(0, 0, dstW, dstH, outPixels, 0, dstW)
+            }
+        }
+    }
+    check(ImageIO.write(output, "png", target))
+    return true
+}
+
+/**
+ * Exact box-area downsampler: integrates every source pixel covering each destination pixel so
+ * fine 1px serif strokes on academic papers stay crisp and evenly weighted with zero speckling.
+ */
+private fun downsampleAreaBox(
+    srcPixels: IntArray,
+    srcStride: Int,
+    srcLeft: Int,
+    srcTop: Int,
+    srcWidth: Int,
+    srcHeight: Int,
+    dstPixels: IntArray,
+    dstStride: Int,
+    dstLeft: Int,
+    dstTop: Int,
+    dstWidth: Int,
+    dstHeight: Int,
+    tintArchival: Boolean,
+) {
+    val scaleX = srcWidth.toDouble() / dstWidth.toDouble()
+    val scaleY = srcHeight.toDouble() / dstHeight.toDouble()
+    val maxSrcX = srcLeft + srcWidth - 1
+    val maxSrcY = srcTop + srcHeight - 1
+    for (dy in 0 until dstHeight) {
+        val fy0 = srcTop + dy * scaleY
+        val fy1 = srcTop + (dy + 1) * scaleY
+        val sy0 = fy0.toInt().coerceIn(srcTop, maxSrcY)
+        val sy1 = kotlin.math.ceil(fy1).toInt().coerceIn(sy0 + 1, maxSrcY + 1)
+        val dstRow = (dstTop + dy) * dstStride + dstLeft
+        for (dx in 0 until dstWidth) {
+            val fx0 = srcLeft + dx * scaleX
+            val fx1 = srcLeft + (dx + 1) * scaleX
+            val sx0 = fx0.toInt().coerceIn(srcLeft, maxSrcX)
+            val sx1 = kotlin.math.ceil(fx1).toInt().coerceIn(sx0 + 1, maxSrcX + 1)
+            var rSum = 0.0
+            var gSum = 0.0
+            var bSum = 0.0
+            var wSum = 0.0
+            for (sy in sy0 until sy1) {
+                val wy = (minOf(fy1, sy + 1.0) - maxOf(fy0, sy.toDouble())).coerceAtLeast(0.0)
+                if (wy <= 0.0) continue
+                val srcRow = sy * srcStride
+                for (sx in sx0 until sx1) {
+                    val wx = (minOf(fx1, sx + 1.0) - maxOf(fx0, sx.toDouble())).coerceAtLeast(0.0)
+                    val wt = wx * wy
+                    if (wt <= 0.0) continue
+                    val px = srcPixels[srcRow + sx]
+                    rSum += ((px ushr 16) and 0xFF) * wt
+                    gSum += ((px ushr 8) and 0xFF) * wt
+                    bSum += (px and 0xFF) * wt
+                    wSum += wt
+                }
+            }
+            val inv = if (wSum > 0.0) 1.0 / wSum else 1.0
+            val r = (rSum * inv).roundToInt().coerceIn(0, 255)
+            val g = (gSum * inv).roundToInt().coerceIn(0, 255)
+            val b = (bSum * inv).roundToInt().coerceIn(0, 255)
+            val rgb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            dstPixels[dstRow + dx] = if (tintArchival) LocalCoverFraming.tintPixelToArchivalPaper(rgb) else rgb
+        }
+    }
 }
 
 /**
@@ -354,7 +485,9 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
                 if (pdf.endsWith(".epub", true)) {
                     val epub = app.dandelion.reader.epub.EpubBook.open(File(pdf))
                     tmp.writeBytes(epub.image(requireNotNull(epub.cover)))
-                } else Loader.loadPDF(File(pdf), DesktopPdfEngine.pdfStreamCache()).use { renderFirstPageCover(it, tmp) }
+                } else Loader.loadPDF(File(pdf), DesktopPdfEngine.pdfStreamCache()).use {
+                    if (!renderFirstPageCover(it, tmp)) throw IOException("Blank cover page.")
+                }
             }
         }
     }

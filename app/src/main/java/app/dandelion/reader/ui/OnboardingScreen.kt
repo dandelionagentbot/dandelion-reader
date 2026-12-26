@@ -10,12 +10,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -68,20 +66,21 @@ fun OnboardingScreen(
 
             Spacer(Modifier.height(34.dp))
             Text(t("GET STARTED", "PARA EMPEZAR"), style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
 
-            OnboardingOptionCard(
+            OnboardingOptionRow(
                 icon = Symbols.Library,
                 title = "Calibre-Web",
                 subtitle = t(
-                    "Connect your OPDS library for PDF books and offline reading",
-                    "Conecta tu biblioteca OPDS para libros en PDF y lectura sin conexión",
+                    "Connect your OPDS library for PDF & EPUB books and offline reading",
+                    "Conecta tu biblioteca OPDS para libros PDF y EPUB y lectura sin conexión",
                 ),
                 accent = true,
                 onClick = onConnectCalibre,
             )
-            Spacer(Modifier.height(12.dp))
-            OnboardingOptionCard(
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            OnboardingOptionRow(
                 icon = Symbols.Manga,
                 title = "Suwayomi-Server",
                 subtitle = t(
@@ -91,31 +90,32 @@ fun OnboardingScreen(
                 accent = false,
                 onClick = onConnectSuwayomi,
             )
-            Spacer(Modifier.height(12.dp))
-            OnboardingOptionCard(
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            OnboardingOptionRow(
                 icon = Symbols.File,
                 title = t("Local PDFs", "PDF locales"),
                 subtitle = t(
-                    "Open PDF files directly from this device — no server required",
-                    "Abre archivos PDF directamente desde este dispositivo, sin servidor",
+                    "Open PDF and EPUB files directly from this device — no server required",
+                    "Abre archivos PDF y EPUB directamente desde este dispositivo, sin servidor",
                 ),
                 accent = false,
                 onClick = onOpenLocalPdf,
             )
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(14.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
                     .clickable(onClick = onConnectShelfmark)
-                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                    .padding(vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Symbols.Browse, null, Modifier.size(19.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(12.dp))
+                Icon(Symbols.Browse, null, Modifier.size(20.dp), tint = Ink.Muted)
+                Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(t("Connect Shelfmark", "Conectar Shelfmark"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         t(
                             "Browse and send new books to Calibre-Web-Automated",
@@ -125,6 +125,7 @@ fun OnboardingScreen(
                         color = Ink.Muted,
                     )
                 }
+                Spacer(Modifier.width(10.dp))
                 Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Muted)
             }
 
@@ -147,59 +148,43 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun OnboardingOptionCard(
+private fun OnboardingOptionRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
     accent: Boolean,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = if (accent) Ink.Accent.copy(alpha = .13f) else Ink.Surface,
-        border = BorderStroke(
-            width = if (accent) 1.dp else .5.dp,
-            color = if (accent) Ink.Accent.copy(alpha = .48f) else Ink.Line.copy(alpha = .7f),
-        ),
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (accent) Ink.Accent else Ink.Raised,
-                modifier = Modifier.size(42.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(21.dp),
-                        tint = if (accent) Ink.OnAccent else Ink.Accent,
-                    )
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Ink.Text,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Ink.Muted,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Icon(Symbols.Forward, null, Modifier.size(18.dp), tint = if (accent) Ink.Accent else Ink.Muted)
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = if (accent) Ink.Accent else Ink.Text,
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (accent) Ink.Accent else Ink.Text,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Muted,
+            )
         }
+        Spacer(Modifier.width(10.dp))
+        Icon(Symbols.Forward, null, Modifier.size(18.dp), tint = if (accent) Ink.Accent else Ink.Muted)
     }
 }
 

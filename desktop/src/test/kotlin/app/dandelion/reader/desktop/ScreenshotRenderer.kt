@@ -62,7 +62,7 @@ fun main(args: Array<String>) {
         seedShowcaseData(container, samplePdf, samplePaperPdf, sampleEpub)
 
         // 1. Books Library with Expanded Configurable Left Column + Book Detail Inspector (dual PDF + EPUB selector!)
-        renderPng(File(outDir, "01-books-library.png"), width = 1440, height = 900) {
+        renderPng(File(outDir, "01-books-library.png"), width = 1440, height = 900, warmupFrames = 10, waitMs = 450L) {
             DandelionDesktopApp(
                 container = container,
                 initialDestination = DesktopDestination.BOOKS_LIBRARY,
@@ -540,7 +540,20 @@ fun main(args: Array<String>) {
             }
         }
 
-        println("Rendered 19 desktop screenshots into ${outDir.absolutePath}")
+        // 20. Local Academic Paper & Local EPUB Imported with Zero-Metadata PDF Extraction + Calibre Parity!
+        val rawPaperFile = File(sandbox, "2503.08412.pdf")
+        generateRealisticAcademicPaperPdf(rawPaperFile)
+        val importedPaperEntry = runBlocking { container.libraryRepo.importLocalPdf(rawPaperFile).getOrThrow() }
+        container.preferences.update { it.copy(appMode = AppMode.BOOKS, sidebarCollapsed = false, appTheme = AppTheme.GREEN) }
+        renderPng(File(outDir, "20-local-paper-imported-library.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.BOOKS_LIBRARY,
+                initialSelectedBookId = importedPaperEntry.book.id,
+            )
+        }
+
+        println("Rendered 20 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
@@ -1189,5 +1202,174 @@ private fun generateShowcaseEpub(file: File) {
             </html>
             """.trimIndent(),
         )
+    }
+}
+
+private fun generateRealisticAcademicPaperPdf(file: File) {
+    file.parentFile?.mkdirs()
+    PDDocument().use { doc ->
+        // Intentionally leave PDF Info Title/Author empty to exercise real first-page metadata extraction!
+        val page = PDPage(PDRectangle.LETTER)
+        doc.addPage(page)
+        val bold = PDType1Font(Standard14Fonts.FontName.TIMES_BOLD)
+        val serif = PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN)
+        val italic = PDType1Font(Standard14Fonts.FontName.TIMES_ITALIC)
+        val sans = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+
+        PDPageContentStream(doc, page).use { cs ->
+            cs.beginText()
+            cs.setFont(sans, 8.5f)
+            cs.newLineAtOffset(72f, 756f)
+            cs.showText("Published as a conference paper at ICLR 2026")
+            cs.endText()
+
+            cs.beginText()
+            cs.setFont(bold, 18f)
+            cs.newLineAtOffset(72f, 718f)
+            cs.showText("Sparse Attention Routing for Long-Context")
+            cs.endText()
+            cs.beginText()
+            cs.setFont(bold, 18f)
+            cs.newLineAtOffset(72f, 695f)
+            cs.showText("Scientific Document Understanding")
+            cs.endText()
+
+            cs.beginText()
+            cs.setFont(bold, 11f)
+            cs.newLineAtOffset(72f, 662f)
+            cs.showText("Ashish Vaswani")
+            cs.endText()
+            cs.beginText()
+            cs.setFont(serif, 7f)
+            cs.newLineAtOffset(152f, 666f)
+            cs.showText("1*")
+            cs.endText()
+
+            cs.beginText()
+            cs.setFont(bold, 11f)
+            cs.newLineAtOffset(238f, 662f)
+            cs.showText("Noam Shazeer")
+            cs.endText()
+            cs.beginText()
+            cs.setFont(serif, 7f)
+            cs.newLineAtOffset(312f, 666f)
+            cs.showText("1*")
+            cs.endText()
+
+            cs.beginText()
+            cs.setFont(bold, 11f)
+            cs.newLineAtOffset(396f, 662f)
+            cs.showText("Aidan N. Gomez")
+            cs.endText()
+
+            cs.beginText()
+            cs.setFont(italic, 9.5f)
+            cs.newLineAtOffset(72f, 646f)
+            cs.showText("Google DeepMind     University of Toronto")
+            cs.endText()
+
+            cs.beginText()
+            cs.setFont(bold, 11f)
+            cs.newLineAtOffset(72f, 610f)
+            cs.showText("Abstract")
+            cs.endText()
+
+            val absLines = listOf(
+                "Understanding long scientific manuscripts requires capturing hierarchical citation",
+                "structures, mathematical notation, and dense two-column typography without losing",
+                "fine-grained structural signals. We introduce a sparse attention routing mechanism",
+                "that reduces memory footprint by 4x while improving theorem and reference retrieval",
+                "accuracy across twelve benchmark scientific corpora.",
+            )
+            var y = 592f
+            for (l in absLines) {
+                cs.beginText()
+                cs.setFont(serif, 10.5f)
+                cs.newLineAtOffset(72f, y)
+                cs.showText(l)
+                cs.endText()
+                y -= 15f
+            }
+
+            cs.beginText()
+            cs.setFont(italic, 9.5f)
+            cs.newLineAtOffset(72f, y - 6f)
+            cs.showText("Keywords: Sparse Attention, Scientific NLP, Transformers, Long Context")
+            cs.endText()
+
+            var bodyY = y - 30f
+            val col1 = listOf(
+                "1. Introduction",
+                "Modern scientific literature expands",
+                "by millions of papers every year across",
+                "physics, computer science, and biology.",
+                "Standard dense attention scales",
+                "quadratically with context length and",
+                "degrades across long proof chains where",
+                "definitions precede theorems by pages.",
+                "",
+                "2. Routing Architecture",
+                "Our sparse routing layer preserves",
+                "local typographic coherence while",
+                "indexing cross-references with sub-",
+                "linear memory overhead and exact",
+                "grounding for technical figures.",
+                "",
+                "3. Implementation Details",
+                "Block-sparse attention kernels operate",
+                "directly over section hierarchy tokens",
+                "without materializing dense quadratic",
+                "matrices during long-document passes.",
+            )
+            val col2 = listOf(
+                "4. Experimental Results",
+                "Across twelve scholarly benchmarks,",
+                "sparse routing improves multi-hop",
+                "theorem retrieval by 9.4 points while",
+                "cutting peak memory usage by 74%.",
+                "Human evaluators also preferred its",
+                "extracted summaries on dense IEEE",
+                "and arXiv manuscripts.",
+                "",
+                "5. Ablation Studies",
+                "Removing typographic hierarchy signals",
+                "reduces citation recall by 6.2 points,",
+                "confirming that layout structure aids",
+                "cross-section scientific reasoning.",
+                "",
+                "6. Conclusion",
+                "Structured typographic awareness turns",
+                "long-context scientific readers into",
+                "fast, calm research companions for",
+                "daily scientific literature review.",
+            )
+            var y1 = bodyY
+            for (l in col1) {
+                if (y1 < 56f) break
+                if (l.isNotEmpty()) {
+                    val isH = l[0].isDigit() && l.contains(". ")
+                    cs.beginText()
+                    cs.setFont(if (isH) bold else serif, if (isH) 11f else 10f)
+                    cs.newLineAtOffset(72f, y1)
+                    cs.showText(l)
+                    cs.endText()
+                }
+                y1 -= 16f
+            }
+            var y2 = bodyY
+            for (l in col2) {
+                if (y2 < 56f) break
+                if (l.isNotEmpty()) {
+                    val isH = l[0].isDigit() && l.contains(". ")
+                    cs.beginText()
+                    cs.setFont(if (isH) bold else serif, if (isH) 11f else 10f)
+                    cs.newLineAtOffset(322f, y2)
+                    cs.showText(l)
+                    cs.endText()
+                }
+                y2 -= 16f
+            }
+        }
+        doc.save(file)
     }
 }

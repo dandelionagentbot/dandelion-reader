@@ -5,9 +5,12 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.dandelion.reader.data.DesktopDatabase
+import app.dandelion.reader.data.ExtractedBookMetadata
+import app.dandelion.reader.data.LocalBookMetadataExtractor
 import app.dandelion.reader.data.LocalTitleExtractor
 import app.dandelion.reader.data.NativeBitmapReclaimer
 import app.dandelion.reader.data.PdfCropCacheEntity
+import app.dandelion.reader.data.PdfMetadataInput
 import app.dandelion.reader.data.PdfPageCacheEntity
 import app.dandelion.reader.data.TitleTextSpan
 import app.dandelion.reader.data.normalizeSearch
@@ -958,6 +961,45 @@ class DesktopPdfEngine private constructor(
 
         internal fun repairPdfMojibake(raw: String): String = LocalTitleExtractor.repairPdfMojibake(raw)
 
+        internal fun readRichMetadata(doc: PDDocument, fallbackFileName: String): ExtractedBookMetadata {
+            val info = doc.documentInformation
+            val xmpXml = runCatching {
+                doc.documentCatalog?.metadata?.exportXMPMetadata()?.use { it.readBytes().toString(Charsets.UTF_8) }
+            }.getOrNull()
+            val firstSpans = if (doc.numberOfPages > 0) extractTitleSpans(doc, 0) else emptyList()
+            val secondSpans = if (doc.numberOfPages > 1) extractTitleSpans(doc, 1) else emptyList()
+            val page1Text = if (doc.numberOfPages > 0) extractPlainPageText(doc, 0) else ""
+            val page2Text = if (doc.numberOfPages > 1) extractPlainPageText(doc, 1) else ""
+            val creationMs = runCatching { info?.creationDate?.timeInMillis ?: 0L }.getOrDefault(0L)
+            val catalogLang = runCatching { doc.documentCatalog?.language }.getOrNull()
+            return LocalBookMetadataExtractor.resolvePdfMetadata(
+                PdfMetadataInput(
+                    xmpXml = xmpXml,
+                    infoTitle = info?.title,
+                    infoAuthor = info?.author,
+                    infoSubject = info?.subject,
+                    infoKeywords = info?.keywords,
+                    infoCreator = info?.creator,
+                    infoProducer = info?.producer,
+                    infoCreationDateMs = creationMs,
+                    catalogLanguage = catalogLang,
+                    firstPageSpans = firstSpans,
+                    secondPageSpans = secondSpans,
+                    page1PlainText = page1Text,
+                    page2PlainText = page2Text,
+                    fallbackFileName = fallbackFileName,
+                ),
+            )
+        }
+
+        private fun extractPlainPageText(doc: PDDocument, pageIndex: Int): String = runCatching {
+            PDFTextStripper().apply {
+                sortByPosition = false
+                startPage = pageIndex + 1
+                endPage = pageIndex + 1
+            }.getText(doc).orEmpty()
+        }.getOrDefault("")
+
         internal fun extractFirstPageTitle(doc: PDDocument): String? {
             if (doc.numberOfPages <= 0) return null
             val maxPageToInspect = min(doc.numberOfPages, 2)
@@ -995,6 +1037,8 @@ class DesktopPdfEngine private constructor(
                     var maxSize = 0f
                     var maxHeight = 0f
                     var boldChars = 0
+                    var italicChars = 0
+                    var rotatedChars = 0
                     var count = 0
                     for (tp in textPositions) {
                         val u = tp.unicode.orEmpty()
@@ -1018,6 +1062,16 @@ class DesktopPdfEngine private constructor(
                         ) {
                             boldChars++
                         }
+                        if (fontName.contains("Italic", ignoreCase = true) ||
+                            fontName.contains("Oblique", ignoreCase = true) ||
+                            (tp.font?.fontDescriptor?.isItalic == true)
+                        ) {
+                            italicChars++
+                        }
+                        val dir = tp.dir
+                        if (abs(dir - 90f) < 5f || abs(dir - 270f) < 5f) {
+                            rotatedChars++
+                        }
                         count++
                     }
                     val text = buf.toString().trim()
@@ -1031,6 +1085,8 @@ class DesktopPdfEngine private constructor(
                         yNorm = ((avgY - maxHeight) / pageH).coerceIn(0f, 1f),
                         widthNorm = ((maxX - minX) / pageW).coerceIn(0f, 1f),
                         heightNorm = (maxHeight / pageH).coerceIn(0.005f, 0.5f),
+                        isItalic = italicChars * 2 >= count,
+                        isRotated = rotatedChars * 2 >= count,
                     )
                 }
             }

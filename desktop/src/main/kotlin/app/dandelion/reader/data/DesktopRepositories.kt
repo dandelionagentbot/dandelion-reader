@@ -44,6 +44,7 @@ class DesktopLibraryRepository(
     val preferences: DesktopPreferences,
     private val scope: CoroutineScope,
     private val covers: DesktopCovers = DesktopCovers(paths, db),
+    private val academicLookup: AcademicMetadataLookup = AcademicMetadataLookup(),
 ) {
     private val downloadMutexes = ConcurrentHashMap<String, Mutex>()
     private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
@@ -173,50 +174,58 @@ class DesktopLibraryRepository(
             }?.let { return@runCatching it }
 
             val coverFile = File(paths.coversDir, "book_${stableHash(id).take(16)}.png")
-            val (pdfTitle, pdfAuthor, epubAuthors) = if (format == BookFormat.EPUB) {
+            val extracted: ExtractedBookMetadata = if (format == BookFormat.EPUB) {
                 EpubBook.open(sourceFile).use { epub ->
                     epub.cover?.let { runCatching { coverFile.writeBytes(epub.image(it)) }.onFailure { coverFile.delete() } }
-                    val resolved = LocalTitleExtractor.resolveEpubTitle(epub.title, sourceFile.name)
-                    Triple(resolved, "", epub.authors)
+                    epub.extractMetadata(sourceFile.name)
                 }
             } else Loader.loadPDF(sourceFile, app.dandelion.reader.reader.DesktopPdfEngine.pdfStreamCache()).use { doc ->
-                val info = doc.documentInformation
-                val rawInfoTitle = info?.title?.let(LocalTitleExtractor::repairPdfMojibake)
-                val xmpXml = runCatching {
-                    doc.documentCatalog?.metadata?.exportXMPMetadata()?.use { it.readBytes().toString(Charsets.UTF_8) }
-                }.getOrNull()
-                val rawXmpTitle = LocalTitleExtractor.extractXmpTitle(xmpXml)
-                val metaTitle = LocalTitleExtractor.cleanMetadataTitle(rawXmpTitle)
-                    ?: LocalTitleExtractor.cleanMetadataTitle(rawInfoTitle)
-                val resolvedTitle = metaTitle
-                    ?: app.dandelion.reader.reader.DesktopPdfEngine.extractFirstPageTitle(doc)
-                    ?: LocalTitleExtractor.cleanFileNameFallback(sourceFile.name)
-                val a = info?.author?.let(LocalTitleExtractor::repairPdfMojibake)?.trim().orEmpty()
-                runCatching { renderFirstPageCover(doc, coverFile) }.onFailure { coverFile.delete() }
-                Triple(resolvedTitle, a, null)
+                val meta = app.dandelion.reader.reader.DesktopPdfEngine.readRichMetadata(doc, sourceFile.name)
+                val renderedCover = runCatching { renderFirstPageCover(doc, coverFile) }.getOrDefault(false)
+                if (!renderedCover) coverFile.delete()
+                meta
             }
 
             val dest = if (canonicalSource.parentFile == paths.booksDownloadDir.canonicalFile) {
                 canonicalSource
             } else {
-                val target = paths.bookDownloadFile(id, pdfTitle, format = format)
+                val target = paths.bookDownloadFile(id, extracted.title, format = format)
                 sourceFile.copyTo(target, overwrite = true)
                 target
             }
 
-            val authors = epubAuthors ?: if (pdfAuthor.isBlank()) emptyList() else listOf(pdfAuthor)
+            val now = System.currentTimeMillis()
+            val initialRevision = contentHash.take(12)
             val book = BookEntity(
                 id = id,
                 libraryKey = LOCAL_LIBRARY_KEY,
                 remoteId = dest.name,
-                title = pdfTitle,
-                authors = authors,
+                title = extracted.title,
+                authors = extracted.authors,
+                description = extracted.description,
+                tags = extracted.tags,
+                series = extracted.series,
                 coverPath = coverFile.takeIf { it.isFile }?.absolutePath,
                 pdfBytes = if (format != BookFormat.EPUB) dest.length() else 0,
                 epubBytes = if (format == BookFormat.EPUB) dest.length() else 0,
-                searchText = normalizeSearch((listOf(pdfTitle) + authors).joinToString(" ")),
-                seenAt = System.currentTimeMillis(),
+                revision = initialRevision,
+                searchText = LocalBookMetadataExtractor.buildSearchText(
+                    title = extracted.title,
+                    authors = extracted.authors,
+                    tags = extracted.tags,
+                    series = extracted.series,
+                    publisher = extracted.publisher,
+                    isbn = extracted.isbn,
+                    language = extracted.language,
+                    description = extracted.description,
+                    includeLocalToken = true,
+                ),
+                seenAt = now,
                 available = true,
+                publishedAt = extracted.publishedAt.takeIf { it > 0L } ?: now,
+                language = extracted.language,
+                publisher = extracted.publisher,
+                isbn = extracted.isbn,
                 formats = listOf(format.name),
             )
             db.upsertBooks(listOf(book))
@@ -229,7 +238,93 @@ class DesktopLibraryRepository(
                     path = dest.absolutePath,
                 ),
             )
+            if (extracted.hasAcademicIdentifier) {
+                scheduleAcademicEnrichment(id, initialRevision, extracted, sourceFile.name)
+            }
             db.getLibraryBook(id) ?: LibraryBook(book, null, db.getDownload(id))
+        }
+    }
+
+    private fun scheduleAcademicEnrichment(
+        bookId: String,
+        expectedRevision: String,
+        localMeta: ExtractedBookMetadata,
+        fallbackFileName: String,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val enriched = runCatching { academicLookup.enrich(localMeta, fallbackFileName) }.getOrNull() ?: return@launch
+                val current = db.getLibraryBook(bookId)?.book ?: return@launch
+                if (current.revision != expectedRevision || current.revision.startsWith("edited:")) return@launch
+                val effectivePublishedAt = enriched.publishedAt.takeIf { it > 0L } ?: current.publishedAt
+                db.updateLocalBookFullMetadata(
+                    id = bookId,
+                    title = enriched.title,
+                    authors = enriched.authors,
+                    series = enriched.series,
+                    tags = enriched.tags,
+                    description = enriched.description,
+                    publisher = enriched.publisher,
+                    language = enriched.language,
+                    isbn = enriched.isbn,
+                    publishedAt = effectivePublishedAt,
+                    revision = "${expectedRevision.take(12)}-enriched",
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best-effort enrichment never crashes background teardown.
+            }
+        }
+    }
+
+    suspend fun refreshLocalBookMetadata(bookId: String): Result<LibraryBook?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val entry = db.getLibraryBook(bookId) ?: return@runCatching null
+            if (!entry.book.isLocal) return@runCatching entry
+            val file = entry.download?.path?.let(::File)?.takeIf { it.isFile } ?: return@runCatching null
+            val format = BookFormat.fromPath(file.path)
+            val fallbackName = entry.book.remoteId.ifBlank { file.name }
+            val coverFile = File(paths.coversDir, "book_${stableHash(bookId).take(16)}.png")
+            val localMeta = if (format == BookFormat.EPUB) {
+                EpubBook.open(file).use { epub ->
+                    epub.cover?.let { runCatching { coverFile.writeBytes(epub.image(it)) }.onFailure { coverFile.delete() } }
+                    epub.extractMetadata(fallbackName)
+                }
+            } else {
+                Loader.loadPDF(file, app.dandelion.reader.reader.DesktopPdfEngine.pdfStreamCache()).use { doc ->
+                    val meta = app.dandelion.reader.reader.DesktopPdfEngine.readRichMetadata(doc, fallbackName)
+                    val renderedCover = runCatching { renderFirstPageCover(doc, coverFile) }.getOrDefault(false)
+                    if (!renderedCover) coverFile.delete()
+                    meta
+                }
+            }
+            val finalMeta = if (localMeta.hasAcademicIdentifier) {
+                runCatching { academicLookup.enrich(localMeta, fallbackName) }.getOrNull() ?: localMeta
+            } else {
+                localMeta
+            }
+            val effectivePublishedAt = finalMeta.publishedAt.takeIf { it > 0L } ?: entry.book.publishedAt
+            val nextRevision = "refreshed:${System.currentTimeMillis()}"
+            val coverPath = coverFile.takeIf { it.isFile }?.absolutePath
+            db.updateLocalBookFullMetadata(
+                id = bookId,
+                title = finalMeta.title,
+                authors = finalMeta.authors,
+                series = finalMeta.series,
+                tags = finalMeta.tags,
+                description = finalMeta.description,
+                publisher = finalMeta.publisher,
+                language = finalMeta.language,
+                isbn = finalMeta.isbn,
+                publishedAt = effectivePublishedAt,
+                revision = nextRevision,
+                coverPath = coverPath,
+            )
+            if (coverPath == null && entry.book.coverPath != null) {
+                db.setBookCover(bookId, null)
+            }
+            db.getLibraryBook(bookId)
         }
     }
 

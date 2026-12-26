@@ -8,6 +8,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.em
+import app.dandelion.reader.data.ExtractedBookMetadata
+import app.dandelion.reader.data.LocalBookMetadataExtractor
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -136,7 +138,28 @@ class EpubBook private constructor(
     val cover: String?,
     val rtl: Boolean,
     private val sectionWeights: DoubleArray,
+    val publisher: String = "",
+    val subjects: List<String> = emptyList(),
+    val series: String = "",
+    val seriesIndex: String = "",
+    val isbn: String = "",
+    val publishedDate: String = "",
 ) : AutoCloseable {
+
+    fun extractMetadata(fallbackFileName: String): ExtractedBookMetadata =
+        LocalBookMetadataExtractor.resolveEpubMetadata(
+            opfTitle = title,
+            opfAuthors = authors,
+            opfDescription = description,
+            opfSubjects = subjects,
+            opfSeries = series,
+            opfSeriesIndex = seriesIndex,
+            opfPublisher = publisher,
+            opfLanguage = language,
+            opfIsbn = isbn,
+            opfDate = publishedDate,
+            fallbackFileName = fallbackFileName,
+        )
 
     private val zipLock = Any()
     private var openZip: ZipFile? = null
@@ -732,6 +755,33 @@ class EpubBook private constructor(
                 val metaAuthors = pkg.select("metadata > *|creator, metadata > creator").eachText().map { it.trim() }.filter { it.isNotBlank() }
                 val metaLang = pkg.selectFirst("metadata > *|language, metadata > language")?.text()?.trim().orEmpty()
                 val metaDesc = pkg.selectFirst("metadata > *|description, metadata > description")?.text()?.trim().orEmpty()
+                val metaPublisher = pkg.selectFirst("metadata > *|publisher, metadata > publisher")?.text()?.trim().orEmpty()
+                val metaSubjects = pkg.select("metadata > *|subject, metadata > subject").eachText().map { it.trim() }.filter { it.isNotBlank() }
+                val metaDate = pkg.selectFirst("metadata > *|date, metadata > date")?.text()?.trim().orEmpty()
+
+                val calibreSeries = pkg.selectFirst("metadata > meta[name=calibre:series]")?.attr("content")?.trim().orEmpty()
+                val calibreSeriesIndex = pkg.selectFirst("metadata > meta[name=calibre:series_index]")?.attr("content")?.trim().orEmpty()
+                val collectionEl = pkg.selectFirst("metadata > meta[property=belongs-to-collection]")
+                val collectionSeries = collectionEl?.text()?.trim().orEmpty()
+                val collectionId = collectionEl?.id().orEmpty()
+                val collectionPos = if (collectionId.isNotEmpty()) {
+                    pkg.selectFirst("metadata > meta[property=group-position][refines=#$collectionId]")?.text()?.trim().orEmpty()
+                } else {
+                    pkg.selectFirst("metadata > meta[property=group-position]")?.text()?.trim().orEmpty()
+                }
+                val metaSeries = calibreSeries.ifBlank { collectionSeries }
+                val metaSeriesIndex = if (calibreSeries.isNotBlank()) calibreSeriesIndex else collectionPos
+
+                val metaIsbn = pkg.select("metadata > *|identifier, metadata > identifier")
+                    .firstNotNullOfOrNull { el ->
+                        val scheme = el.attr("opf:scheme").ifBlank { el.attr("scheme") }
+                        val raw = el.text().trim()
+                        if (scheme.equals("ISBN", ignoreCase = true) || raw.startsWith("urn:isbn:", ignoreCase = true)) {
+                            LocalBookMetadataExtractor.normalizeIsbn(raw)
+                        } else {
+                            LocalBookMetadataExtractor.normalizeIsbn(raw)
+                        }
+                    }.orEmpty()
 
                 EpubBook(
                     file = file,
@@ -744,6 +794,12 @@ class EpubBook private constructor(
                     cover = cover,
                     rtl = spineNode.attr("page-progression-direction").equals("rtl", ignoreCase = true),
                     sectionWeights = weights,
+                    publisher = metaPublisher,
+                    subjects = metaSubjects,
+                    series = metaSeries,
+                    seriesIndex = metaSeriesIndex,
+                    isbn = metaIsbn,
+                    publishedDate = metaDate,
                 )
             }
         } catch (e: InvalidEpub) {
