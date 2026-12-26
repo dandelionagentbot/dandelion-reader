@@ -380,41 +380,50 @@ fun main(args: Array<String>) {
             }
         }
 
-        // 17. Desktop PDF Reader — AI Assistant Docked Panel with Native PDF Attachment, Python & Web Search Traces
+        // 17. Desktop PDF Reader — AI Assistant Docked Panel with User Bubble, Dandelion Header, LaTeX, Markdown Table, & Highlighted Code
         val demoAiState = ReaderAiState(
             messages = listOf(
                 ReaderAiMessage(
                     id = "m1",
                     role = ReaderAiRole.USER,
-                    text = "Explain why four-quadrant overlap prevents line clipping and verify the 4% midline overlap on a 792pt page.",
+                    text = "Verify the 4% midline overlap formula on Letter vs A4 and show a Python snippet.",
                     attachmentLabels = listOf("Page 1"),
                 ),
                 ReaderAiMessage(
                     id = "m2",
                     role = ReaderAiRole.ASSISTANT,
-                    text = "Splitting a two-column PDF into **four quadrants** doubles effective magnification while preserving column reading order.\n\n### Why 4% overlap matters\n- On a standard **792 pt** tall page, a 4% vertical overlap adds **31.68 pt** of shared margin — roughly 2.6 lines of 12 pt body text.\n- This guarantees equations and descenders straddling the vertical midline remain legible across turns.\n\n> In typography studies, maintaining at least one full line of continuity across viewport breaks cuts re-fixation latency significantly.",
+                    reasoning = "Compute Δy = 0.04 · H for Letter (792 pt) and A4 (842 pt), then divide by 12 pt line height.",
+                    text = """
+                        For a page of height ${'$'}H${'$'} and overlap fraction ${'$'}\alpha = 0.04${'$'}, the shared midline band is:
+
+                        ${'$'}${'$'}
+                        \Delta y = \alpha H = \frac{4}{100}\,H, \qquad L = \frac{\Delta y}{\ell}
+                        ${'$'}${'$'}
+
+                        | Paper | Height (${'$'}H${'$'}) | Overlap (${'$'}\Delta y${'$'}) |
+                        | :--- | :---: | ---: |
+                        | Letter | 792 pt | **31.68 pt** |
+                        | A4 | 842 pt | **33.68 pt** |
+
+                        ```python
+                        def overlap_lines(height_pt: float, pct: float = 0.04) -> float:
+                            # Returns shared lines for 12pt body text
+                            return round((height_pt * pct) / 12.0, 2)
+                        ```
+                    """.trimIndent(),
                     toolTraces = listOf(
                         ReaderAiToolTrace(
                             id = "t1",
                             toolName = "run_python",
                             inputSummary = "overlap = 792 * 0.04; print(round(overlap, 2))",
-                            inputDetail = "overlap = 792 * 0.04\nprint(f'overlap = {overlap:.2f} pt, lines = {overlap/12:.2f}')",
-                            outputDetail = "overlap = 31.68 pt, lines = 2.64",
+                            inputDetail = "overlap = 792 * 0.04\nprint(f'overlap = {overlap:.2f} pt')",
+                            outputDetail = "overlap = 31.68 pt",
                             durationMs = 42L,
-                        ),
-                        ReaderAiToolTrace(
-                            id = "t2",
-                            toolName = "web_search",
-                            inputSummary = "two-column pdf viewport overlap legibility study",
-                            inputDetail = "two-column pdf viewport overlap legibility study",
-                            outputDetail = "## [Reading Dense Academic PDFs on Small Displays](https://example.org/hci-pdf)",
-                            providerName = "Parallel",
-                            durationMs = 640L,
                         ),
                     ),
                 ),
             ),
-            draftPrompt = "How would that change for an A4 page (842 pt)?",
+            draftPrompt = "How does that change with 10pt footnotes?",
             pendingAttachments = listOf(
                 ReaderAiAttachment(
                     id = "att1",
@@ -470,7 +479,68 @@ fun main(args: Array<String>) {
             }
         }
 
-        println("Rendered 18 desktop screenshots into ${outDir.absolutePath}")
+        // 19. Desktop PDF Reader — Borderless Editorial "Thinking…" State & Complex LaTeX Preview
+        container.preferences.update { it.copy(appTheme = AppTheme.GREEN, mode = ReadingMode.BOOK, pageTheme = PageTheme.ORIGINAL, readerMiniHud = false) }
+        val thinkingAiState = ReaderAiState(
+            messages = listOf(
+                ReaderAiMessage(
+                    id = "tm1",
+                    role = ReaderAiRole.USER,
+                    text = "Derive the Gaussian integral and prove why the normalization constant is 1/√(2πσ²).",
+                ),
+                ReaderAiMessage(
+                    id = "tm2",
+                    role = ReaderAiRole.ASSISTANT,
+                    text = """
+                        Starting from ${'$'}I = \int_{-\infty}^{\infty} e^{-x^2}\,dx${'$'}, squaring and switching to polar coordinates yields:
+
+                        ${'$'}${'$'}
+                        I^2 = \int_0^{2\pi} \int_0^{\infty} e^{-r^2} r\,dr\,d\theta = \pi \implies I = \sqrt{\pi}
+                        ${'$'}${'$'}
+
+                        Substituting ${'$'}u = \frac{x - \mu}{\sqrt{2}\,\sigma}${'$'} gives the normalized density:
+
+                        ${'$'}${'$'}
+                        \mathcal{N}(x \mid \mu, \sigma^2) = \frac{1}{\sqrt{2\pi\sigma^2}}\,\exp\!\left(-\frac{(x - \mu)^2}{2\sigma^2}\right)
+                        ${'$'}${'$'}
+                    """.trimIndent(),
+                ),
+                ReaderAiMessage(
+                    id = "tm3",
+                    role = ReaderAiRole.USER,
+                    text = "Now generalize this to a multivariate covariance matrix Σ.",
+                ),
+                ReaderAiMessage(
+                    id = "tm4",
+                    role = ReaderAiRole.ASSISTANT,
+                    text = "",
+                ),
+            ),
+            isRunning = true,
+            statusLabel = "Thinking…",
+        )
+        renderPng(File(outDir, "19-pdf-reader-ai-thinking.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.AI,
+                    initialLeftPanelOpen = true,
+                    initialAiStateOverride = thinkingAiState,
+                )
+            }
+        }
+
+        println("Rendered 19 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()

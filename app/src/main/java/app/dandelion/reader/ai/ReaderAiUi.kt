@@ -1,6 +1,7 @@
 package app.dandelion.reader.ai
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,8 +14,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
@@ -35,7 +40,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -48,6 +55,7 @@ import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.Symbols
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 object OpenRouterModelCache {
@@ -416,6 +424,7 @@ fun OpenRouterConfigPanel(
  * Refined editorial AI conversation panel shared across Android reader sheets and Desktop docked reader panels.
  * Uses cohesive 12–16dp rounded surfaces, warm tonal hierarchy, and zero pill clutter.
  */
+@Suppress("DEPRECATION")
 @Composable
 fun ReaderAiConversationPanel(
     state: ReaderAiState,
@@ -543,17 +552,6 @@ fun ReaderAiConversationPanel(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(onClick = onOpenSettings),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Symbols.Settings, t("OpenRouter settings", "Ajustes de OpenRouter"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
-                }
-
                 if (onClose != null) {
                     Box(
                         modifier = Modifier
@@ -647,45 +645,44 @@ fun ReaderAiConversationPanel(
                 }
 
                 else -> {
+                    val userBubbleColor = Ink.Raised.copy(alpha = 0.88f).compositeOver(Ink.Surface)
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        items(state.messages, key = { it.id }) { msg ->
+                        itemsIndexed(state.messages, key = { _, it -> it.id }) { idx, msg ->
+                            val isLastMessage = idx == state.messages.lastIndex
                             when (msg.role) {
                                 ReaderAiRole.USER -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = Ink.Raised.copy(alpha = 0.68f),
-                                        border = BorderStroke(0.75.dp, Ink.Line.copy(alpha = 0.58f)),
+                                    BoxWithConstraints(
                                         modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterEnd,
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(IntrinsicSize.Min)
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        val maxBubbleWidth = (maxWidth * 0.84f).coerceAtLeast(180.dp)
+                                        val bubbleShape = RoundedCornerShape(
+                                            topStart = 18.dp,
+                                            topEnd = 18.dp,
+                                            bottomStart = 18.dp,
+                                            bottomEnd = 5.dp,
+                                        )
+                                        Surface(
+                                            shape = bubbleShape,
+                                            color = userBubbleColor,
+                                            border = BorderStroke(0.75.dp, Ink.Line.copy(alpha = 0.62f)),
+                                            modifier = Modifier.widthIn(max = maxBubbleWidth),
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(3.dp)
-                                                    .fillMaxHeight()
-                                                    .clip(RoundedCornerShape(2.dp))
-                                                    .background(Ink.Accent),
-                                            )
-                                            Spacer(Modifier.width(11.dp))
                                             Column(
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 if (msg.attachmentLabels.isNotEmpty()) {
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                     ) {
-                                                        Icon(Symbols.File, null, tint = Ink.Accent, modifier = Modifier.size(13.dp))
+                                                        Icon(Symbols.File, null, tint = Ink.Accent, modifier = Modifier.size(12.dp))
                                                         Text(
                                                             text = msg.attachmentLabels.joinToString(" · "),
                                                             style = MaterialTheme.typography.labelSmall,
@@ -708,18 +705,53 @@ fun ReaderAiConversationPanel(
                                 }
 
                                 ReaderAiRole.ASSISTANT -> {
+                                    val showInlineThinking = isLastMessage && state.isRunning &&
+                                        !state.statusLabel.isNullOrBlank() &&
+                                        msg.text.isBlank() &&
+                                        msg.error.isNullOrBlank()
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
+                                        // Minimal Dandelion botanical identity header
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Symbols.Dandelion,
+                                                contentDescription = null,
+                                                tint = Ink.Accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "Dandelion",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Ink.Text.copy(alpha = 0.92f),
+                                            )
+                                        }
+
+                                        if (!msg.reasoning.isNullOrBlank()) {
+                                            EditorialReasoningSection(reasoning = msg.reasoning)
+                                        }
+
                                         for (trace in msg.toolTraces) {
                                             ReaderAiToolTraceRow(trace = trace)
                                         }
+
+                                        if (showInlineThinking) {
+                                            EditorialThinkingRow(
+                                                statusLabel = state.statusLabel!!,
+                                            )
+                                        }
+
                                         if (msg.text.isNotBlank()) {
                                             AiMarkdownText(
                                                 markdown = msg.text,
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
+                                            var copiedAnswer by remember(msg.id) { mutableStateOf(false) }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.End,
@@ -728,28 +760,50 @@ fun ReaderAiConversationPanel(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(8.dp))
                                                         .pointerHoverIcon(PointerIcon.Hand)
-                                                        .clickable { clipboard.setText(AnnotatedString(msg.text)) }
+                                                        .clickable {
+                                                            clipboard.setText(AnnotatedString(msg.text))
+                                                            copiedAnswer = true
+                                                            scope.launch {
+                                                                delay(1600L)
+                                                                copiedAnswer = false
+                                                            }
+                                                        }
                                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                 ) {
-                                                    Icon(Symbols.Copy, t("Copy answer", "Copiar respuesta"), tint = Ink.Muted, modifier = Modifier.size(12.dp))
-                                                    Text(t("Copy", "Copiar"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                                    Icon(
+                                                        imageVector = if (copiedAnswer) Symbols.Check else Symbols.Copy,
+                                                        contentDescription = t("Copy answer", "Copiar respuesta"),
+                                                        tint = if (copiedAnswer) Ink.Accent else Ink.Muted,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                    Text(
+                                                        text = if (copiedAnswer) t("Copied", "Copiado") else t("Copy", "Copiar"),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (copiedAnswer) Ink.Accent else Ink.Muted,
+                                                    )
                                                 }
                                             }
                                         }
+
                                         if (!msg.error.isNullOrBlank()) {
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = Ink.Error.copy(alpha = 0.14f),
-                                                border = BorderStroke(0.75.dp, Ink.Error.copy(alpha = 0.45f)),
-                                                modifier = Modifier.fillMaxWidth(),
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(2.5.dp)
+                                                        .fillMaxHeight()
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(Ink.Error.copy(alpha = 0.8f)),
+                                                )
                                                 Text(
                                                     text = msg.error,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = Ink.Error,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                    modifier = Modifier.weight(1f).padding(vertical = 2.dp),
                                                 )
                                             }
                                         }
@@ -758,43 +812,16 @@ fun ReaderAiConversationPanel(
                             }
                         }
 
-                        if (state.isRunning && !state.statusLabel.isNullOrBlank()) {
+                        // Fallback borderless status if running without an empty assistant placeholder at the tail
+                        val tailIsBlankAssistant = state.messages.lastOrNull()?.let {
+                            it.role == ReaderAiRole.ASSISTANT && it.text.isBlank() && it.error.isNullOrBlank()
+                        } == true
+                        if (state.isRunning && !state.statusLabel.isNullOrBlank() && !tailIsBlankAssistant) {
                             item(key = "live-status") {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Ink.Raised.copy(alpha = 0.5f),
-                                    border = BorderStroke(0.75.dp, Ink.Line.copy(alpha = 0.55f)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                    ) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 1.8.dp,
-                                            color = Ink.Accent,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = state.statusLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Ink.Text.copy(alpha = 0.9f),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = t("Stop", "Detener"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Ink.Error,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .clickable(onClick = onStop)
-                                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
+                                EditorialThinkingRow(
+                                    statusLabel = state.statusLabel,
+                                    modifier = Modifier.padding(horizontal = 2.dp),
+                                )
                             }
                         }
                     }
@@ -1166,6 +1193,130 @@ fun ReaderAiConversationPanel(
 }
 
 @Composable
+private fun EditorialThinkingRow(
+    statusLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "ai-thinking")
+    val shimmerProgress by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1550, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "shimmer",
+    )
+    val pulsePhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "dots",
+    )
+
+    val mutedColor = Ink.Muted.copy(alpha = 0.68f)
+    val gleamColor = Ink.Text.copy(alpha = 0.96f)
+    val shimmerBrush = Brush.linearGradient(
+        colors = listOf(mutedColor, gleamColor, mutedColor),
+        start = Offset(x = (shimmerProgress - 0.35f) * 260f, y = 0f),
+        end = Offset(x = (shimmerProgress + 0.35f) * 260f, y = 0f),
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (dotIdx in 0..2) {
+                val dist = kotlin.math.abs(pulsePhase - dotIdx).coerceAtMost(3f - kotlin.math.abs(pulsePhase - dotIdx))
+                val alpha = (1f - (dist * 0.55f)).coerceIn(0.24f, 0.95f)
+                Box(
+                    modifier = Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(Ink.Accent.copy(alpha = alpha)),
+                )
+            }
+        }
+        Text(
+            text = statusLabel,
+            style = TextStyle(
+                brush = shimmerBrush,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.Normal,
+                fontStyle = FontStyle.Italic,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun EditorialReasoningSection(
+    reasoning: String,
+) {
+    var expanded by remember(reasoning) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable { expanded = !expanded }
+                .padding(vertical = 2.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = t("Thought process", "Proceso de pensamiento"),
+                style = MaterialTheme.typography.labelSmall,
+                fontStyle = FontStyle.Italic,
+                color = Ink.Muted,
+            )
+            Icon(
+                imageVector = if (expanded) Symbols.Up else Symbols.Down,
+                contentDescription = null,
+                tint = Ink.Muted.copy(alpha = 0.75f),
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Ink.Line.copy(alpha = 0.75f)),
+                )
+                AiMarkdownText(
+                    markdown = reasoning,
+                    textColor = Ink.Muted,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReaderAiToolTraceRow(trace: ReaderAiToolTrace) {
     var expanded by remember(trace.id) { mutableStateOf(false) }
     val isPython = trace.toolName == ReaderAiController.TOOL_RUN_PYTHON
@@ -1181,115 +1332,99 @@ private fun ReaderAiToolTraceRow(trace: ReaderAiToolTrace) {
         if (trace.durationMs >= 1000L) "${"%.1f".format(trace.durationMs / 1000.0)}s" else "${trace.durationMs}ms"
     } else ""
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Ink.Raised.copy(alpha = 0.42f),
-        border = BorderStroke(
-            width = 0.75.dp,
-            color = if (trace.isError) Ink.Error.copy(alpha = 0.5f) else Ink.Line.copy(alpha = 0.62f),
-        ),
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Ink.Raised.copy(alpha = 0.34f)),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(
-                            if (trace.isError) Ink.Error.copy(alpha = 0.14f)
-                            else Ink.Accent.copy(alpha = 0.12f),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (trace.running) {
-                        CircularProgressIndicator(strokeWidth = 1.6.dp, color = Ink.Accent, modifier = Modifier.size(12.dp))
-                    } else {
-                        Icon(
-                            imageVector = if (isPython) Symbols.Terminal else Symbols.Browse,
-                            contentDescription = null,
-                            tint = if (trace.isError) Ink.Error else Ink.Accent,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (trace.isError) Ink.Error else Ink.Text,
-                    maxLines = 1,
-                )
-                if (trace.inputSummary.isNotBlank()) {
-                    Text(
-                        text = trace.inputSummary,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Ink.Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                if (durationLabel.isNotEmpty()) {
-                    Text(durationLabel, style = MaterialTheme.typography.labelSmall, color = Ink.Muted.copy(alpha = 0.8f))
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (trace.running) {
+                CircularProgressIndicator(strokeWidth = 1.6.dp, color = Ink.Accent, modifier = Modifier.size(13.dp))
+            } else {
                 Icon(
-                    imageVector = if (expanded) Symbols.Up else Symbols.Down,
+                    imageVector = if (isPython) Symbols.Terminal else Symbols.Browse,
                     contentDescription = null,
-                    tint = Ink.Muted,
-                    modifier = Modifier.size(13.dp),
+                    tint = if (trace.isError) Ink.Error else Ink.Accent,
+                    modifier = Modifier.size(14.dp),
                 )
             }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = if (trace.isError) Ink.Error else Ink.Text.copy(alpha = 0.9f),
+                maxLines = 1,
+            )
+            if (trace.inputSummary.isNotBlank()) {
+                Text(
+                    text = trace.inputSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (durationLabel.isNotEmpty()) {
+                Text(durationLabel, style = MaterialTheme.typography.labelSmall, color = Ink.Muted.copy(alpha = 0.78f))
+            }
+            Icon(
+                imageVector = if (expanded) Symbols.Up else Symbols.Down,
+                contentDescription = null,
+                tint = Ink.Muted,
+                modifier = Modifier.size(12.dp),
+            )
+        }
 
-            AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        if (trace.inputDetail.isNotBlank()) {
-                            Text(
-                                text = if (isPython) t("Code", "Código") else t("Query", "Consulta"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Ink.Muted,
-                            )
-                            Text(
-                                text = trace.inputDetail.take(2000),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = if (isPython) FontFamily.Monospace else FontFamily.Default,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 17.sp,
-                                ),
-                                color = Ink.Text,
-                            )
-                        }
-                        if (trace.outputDetail.isNotBlank()) {
-                            Text(
-                                text = t("Output", "Resultado"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (trace.isError) Ink.Error else Ink.Muted,
-                            )
-                            Text(
-                                text = trace.outputDetail.take(3000),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = if (isPython) FontFamily.Monospace else FontFamily.Default,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 17.sp,
-                                ),
-                                color = if (trace.isError) Ink.Error else Ink.Text.copy(alpha = 0.9f),
-                            )
-                        }
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (trace.inputDetail.isNotBlank()) {
+                        Text(
+                            text = if (isPython) t("Code", "Código") else t("Query", "Consulta"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ink.Muted,
+                        )
+                        Text(
+                            text = trace.inputDetail.take(2000),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = if (isPython) FontFamily.Monospace else FontFamily.Default,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                            ),
+                            color = Ink.Text,
+                        )
+                    }
+                    if (trace.outputDetail.isNotBlank()) {
+                        Text(
+                            text = t("Output", "Resultado"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (trace.isError) Ink.Error else Ink.Muted,
+                        )
+                        Text(
+                            text = trace.outputDetail.take(3000),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = if (isPython) FontFamily.Monospace else FontFamily.Default,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                            ),
+                            color = if (trace.isError) Ink.Error else Ink.Text.copy(alpha = 0.9f),
+                        )
                     }
                 }
             }

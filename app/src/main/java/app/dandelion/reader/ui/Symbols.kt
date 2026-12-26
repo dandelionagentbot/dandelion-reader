@@ -74,6 +74,39 @@ object Symbols {
     val Pause by lazy { outline("Pause", "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z") }
     val Drag by lazy { outline("Drag", "M9 6 H9.1 M15 6 H15.1 M9 12 H9.1 M15 12 H15.1 M9 18 H9.1 M15 18 H15.1") }
     val Sparkle by lazy { outline("AI assistant", "M12 3 L13.9 9.1 L20 11 L13.9 12.9 L12 19 L10.1 12.9 L4 11 L10.1 9.1 Z M18.5 3.5 L19.1 5.4 L21 6 L19.1 6.6 L18.5 8.5 L17.9 6.6 L16 6 L17.9 5.4 Z") }
+    val Dandelion by lazy {
+        ImageVector.Builder(
+            name = "Dandelion",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            // Curved stem + 6 crisp radial seed spokes + 1 drifting pappus seed
+            pathData = addPathNodes(
+                "M11.6 21.2 C11.4 17.6 10.9 14.6 10.3 12.1 " +
+                    "M10.2 8.2 L10.2 3.8 " +
+                    "M8.6 9.0 L5.4 6.2 " +
+                    "M7.9 10.9 L3.8 11.4 " +
+                    "M8.9 12.6 L6.3 15.8 " +
+                    "M12.0 12.2 L15.1 15.0 " +
+                    "M12.5 10.3 L16.5 9.8 " +
+                    "M16.6 7.0 L19.5 4.4 " +
+                    "M17.8 3.6 Q19.5 4.4 20.3 6.0",
+            ),
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 1.55f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ).addPath(
+            // Center seedhead dot + drifting seed tip
+            pathData = addPathNodes(
+                "M11.6 10.5 A1.4 1.4 0 1 1 8.8 10.5 A1.4 1.4 0 1 1 11.6 10.5 Z " +
+                    "M17.1 7.2 A0.75 0.75 0 1 1 15.6 7.2 A0.75 0.75 0 1 1 17.1 7.2 Z",
+            ),
+            fill = SolidColor(Color.White),
+        ).build()
+    }
     val Send by lazy { outline("Send", "M12 19 V5 M6 11 L12 5 L18 11") }
     val Attach by lazy { outline("Attach pages", "M20 11.2 L11.5 19.7 A4.6 4.6 0 0 1 5 13.2 L13.6 4.6 A3 3 0 0 1 17.8 8.8 L9.5 17.1 A1.4 1.4 0 0 1 7.5 15.1 L15 7.6") }
     val Terminal by lazy { outline("Python code", "M4 6 Q4 4 6 4 H18 Q20 4 20 6 V18 Q20 20 18 20 H6 Q4 20 4 18 Z M8 10 L11 12.5 L8 15 M13 15 H16.5") }

@@ -398,4 +398,110 @@ class AiAssistantTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun latexParser_parsesFractionsRootsBigOpsMatricesAndGreek() {
+        val quad = LatexParser.parse("""x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}""")
+        assertTrue(quad is MathNode.Row)
+        val row = quad as MathNode.Row
+        assertTrue(row.children.any { it is MathNode.Frac })
+        assertTrue(needsInlineComposable(quad))
+
+        val sumExpr = LatexParser.parse("""\sum_{i=1}^{n} \alpha_i^2 \in \mathbb{R}""")
+        assertTrue(sumExpr is MathNode.Row)
+        val bigOp = (sumExpr as MathNode.Row).children.first() as MathNode.BigOp
+        assertEquals("∑", bigOp.symbol)
+        assertNotNull(bigOp.lower)
+        assertNotNull(bigOp.upper)
+
+        val matrix = LatexParser.parse("""\begin{pmatrix} a & b \\ c & d \end{pmatrix}""")
+        assertTrue(matrix is MathNode.Matrix)
+        val m = matrix as MathNode.Matrix
+        assertEquals("(", m.leftDelim)
+        assertEquals(")", m.rightDelim)
+        assertEquals(2, m.rows.size)
+        assertEquals(2, m.rows[0].size)
+
+        // Simple inline math should render flat without requiring an inline composable box
+        val simple = LatexParser.parse("""e^{i\pi} + 1 = 0""")
+        assertFalse(needsInlineComposable(simple))
+
+        // Unclosed braces/commands must degrade cleanly without throwing
+        val malformed = LatexParser.parse("""\frac{a + \unknowncmd{b""")
+        assertNotNull(malformed)
+    }
+
+    @Test
+    fun markdownParser_parsesLatexBlocksTablesCodeBlocksAndGuardsCurrency() {
+        val md = """
+            ### Overlap Formula
+            On a page of height ${'$'}H = 792\text{ pt}${'$'}, a price of ${'$'}5 and ${'$'}10 is plain text.
+
+            ${'$'}${'$'}
+            \Delta y = \frac{\alpha H}{100}
+            ${'$'}${'$'}
+
+            | Format | Height | Overlap |
+            | :--- | :---: | ---: |
+            | Letter | 792 pt | 31.68 pt |
+            | A4 | 842 pt | 33.68 pt |
+
+            ```python
+            def overlap(h: float, pct: float = 0.04) -> float:
+                return round(h * pct, 2)
+            ```
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+        assertTrue(blocks.any { it is MdBlock.Heading && it.level == 3 })
+        assertTrue(blocks.any { it is MdBlock.MathBlock && it.latex.contains("\\frac") })
+        val table = blocks.filterIsInstance<MdBlock.Table>().single()
+        assertEquals(listOf("Format", "Height", "Overlap"), table.headers)
+        assertEquals(listOf(TableAlign.START, TableAlign.CENTER, TableAlign.END), table.alignments)
+        assertEquals(2, table.rows.size)
+        val code = blocks.filterIsInstance<MdBlock.CodeBlock>().single()
+        assertEquals("python", code.language)
+        assertTrue(code.code.contains("def overlap"))
+
+        // Currency safety check
+        val currency = "Costs $5 and $10 total."
+        val firstDollar = currency.indexOf('$')
+        assertEquals(-1, findInlineDollarClose(currency, firstDollar))
+        val inlineMath = "Value is \$x^2 + 1\$ here."
+        assertTrue(findInlineDollarClose(inlineMath, inlineMath.indexOf('$')) > inlineMath.indexOf('$'))
+    }
+
+    @Test
+    fun openRouterParser_extractsReasoningFieldAndInlineThinkTags() {
+        val withReasoningField = """
+            {
+              "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                  "role": "assistant",
+                  "reasoning": "First compute 792 * 0.04 = 31.68.",
+                  "content": "The overlap is 31.68 pt."
+                }
+              }]
+            }
+        """.trimIndent()
+        val parsed1 = OpenRouterClient.parseChatCompletion(withReasoningField)
+        assertEquals("The overlap is 31.68 pt.", parsed1.content)
+        assertEquals("First compute 792 * 0.04 = 31.68.", parsed1.reasoning)
+
+        val withInlineThink = """
+            {
+              "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                  "role": "assistant",
+                  "content": "<think>Step 1: differentiate x^2 to get 2x.</think>\n\nThe derivative is ${'$'}2x${'$'}."
+                }
+              }]
+            }
+        """.trimIndent()
+        val parsed2 = OpenRouterClient.parseChatCompletion(withInlineThink)
+        assertEquals("The derivative is \$2x\$.", parsed2.content)
+        assertEquals("Step 1: differentiate x^2 to get 2x.", parsed2.reasoning)
+    }
 }
