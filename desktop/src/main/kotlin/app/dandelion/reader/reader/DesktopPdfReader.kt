@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -768,39 +769,52 @@ fun DesktopPdfReader(
                         }
 
                         ReaderLeftTab.BOOKMARKS -> {
-                            Button(
-                                onClick = { toggleBookmark() },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = Ink.Raised, contentColor = Ink.Accent),
-                                shape = RoundedCornerShape(10.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { toggleBookmark() }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Symbols.Bookmark, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    Symbols.Bookmark,
+                                    null,
+                                    tint = if (isBookmarked) Ink.Warm else Ink.Accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Text(
                                     if (isBookmarked) {
                                         t("Remove bookmark (p. ${currentPage + 1})", "Quitar marcador (pág. ${currentPage + 1})")
                                     } else {
                                         t("Bookmark page ${currentPage + 1}", "Marcar página ${currentPage + 1}")
                                     },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Ink.Accent,
                                 )
                             }
-                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                            Spacer(Modifier.height(6.dp))
                             if (bookmarks.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(t("No bookmarks yet.", "Todavía no hay marcadores."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                                 }
                             } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(bookmarks) { bm ->
+                                LazyColumn {
+                                    itemsIndexed(bookmarks) { idx, bm ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Ink.Surface)
+                                                .pointerHoverIcon(PointerIcon.Hand)
                                                 .clickable { jumpToPage(bm.page, recordReturn = true) }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                .padding(vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            Icon(Symbols.Bookmark, null, tint = Ink.Warm, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(10.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Text(bm.label.ifBlank { t("Page ${bm.page + 1}", "Página ${bm.page + 1}") }, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text(t("Page ${bm.page + 1}", "Página ${bm.page + 1}"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
@@ -815,20 +829,23 @@ fun DesktopPdfReader(
                                                 Icon(Symbols.Delete, t("Remove", "Eliminar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
                                             }
                                         }
+                                        if (idx < bookmarks.lastIndex) {
+                                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                                        }
                                     }
                                 }
                             }
                         }
 
                         ReaderLeftTab.HIGHLIGHTS -> {
-                            Button(
-                                onClick = { highlighterToolActive = !highlighterToolActive },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (highlighterToolActive) Color(highlightColor).copy(alpha = 0.24f) else Ink.Raised,
-                                    contentColor = if (highlighterToolActive) Ink.Text else Ink.Accent,
-                                ),
-                                shape = RoundedCornerShape(10.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { highlighterToolActive = !highlighterToolActive }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -837,16 +854,21 @@ fun DesktopPdfReader(
                                         .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
                                         .border(0.75.dp, Ink.Text.copy(alpha = 0.45f), CircleShape),
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(9.dp))
                                 Text(
-                                    if (highlighterToolActive) {
-                                        t("Highlighter pen: On", "Resaltador: Activado")
-                                    } else {
-                                        t("Highlighter pen: Off", "Resaltador: Desactivado")
-                                    },
+                                    t("Highlighter pen", "Resaltador"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Ink.Text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = highlighterToolActive,
+                                    onCheckedChange = { highlighterToolActive = it },
                                 )
                             }
-                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                            Spacer(Modifier.height(6.dp))
                             if (highlights.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
@@ -859,21 +881,19 @@ fun DesktopPdfReader(
                                     )
                                 }
                             } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(highlights, key = { it.id }) { hl ->
+                                LazyColumn {
+                                    itemsIndexed(highlights, key = { _, it -> it.id }) { idx, hl ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Ink.Surface)
                                                 .pointerHoverIcon(PointerIcon.Hand)
                                                 .clickable { jumpToHighlight(hl, recordReturn = true) }
-                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                .padding(vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .width(4.dp)
+                                                    .width(3.dp)
                                                     .height(34.dp)
                                                     .clip(RoundedCornerShape(2.dp))
                                                     .background(Color(PdfHighlightColors.sanitizeColor(hl.colorArgb))),
@@ -899,6 +919,9 @@ fun DesktopPdfReader(
                                             ) {
                                                 Icon(Symbols.Delete, t("Remove", "Eliminar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
                                             }
+                                        }
+                                        if (idx < highlights.lastIndex) {
+                                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                                         }
                                     }
                                 }
@@ -943,23 +966,26 @@ fun DesktopPdfReader(
                                 color = Ink.Muted,
                             )
                             Spacer(Modifier.height(8.dp))
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LazyColumn {
                                 itemsIndexed(searchResults) { idx, match ->
                                     val selected = idx == activeSearchIdx
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (selected) Ink.Raised else Ink.Surface)
+                                            .background(if (selected) Ink.Raised.copy(alpha = 0.55f) else Color.Transparent)
+                                            .pointerHoverIcon(PointerIcon.Hand)
                                             .clickable {
                                                 activeSearchIdx = idx
                                                 jumpToSearchMatch(match, recordReturn = true)
                                             }
-                                            .padding(10.dp),
+                                            .padding(horizontal = 4.dp, vertical = 9.dp),
                                     ) {
                                         Text(t("Page ${match.page + 1}", "Página ${match.page + 1}"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                                         Spacer(Modifier.height(2.dp))
                                         Text(match.snippet, style = MaterialTheme.typography.bodySmall, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (idx < searchResults.lastIndex) {
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                                     }
                                 }
                             }
@@ -1449,9 +1475,10 @@ fun DesktopPdfReader(
             if (!selectedText.isNullOrBlank() && selectedBounds != null) {
                 val (selPage, selRects) = selectedBounds!!
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     color = Ink.Surface,
-                    border = BorderStroke(1.dp, Ink.Accent.copy(alpha = 0.5f)),
+                    border = BorderStroke(0.75.dp, Ink.Accent.copy(alpha = 0.5f)),
+                    shadowElevation = 4.dp,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
                 ) {
                     Row(
@@ -1508,9 +1535,10 @@ fun DesktopPdfReader(
                     if (cleanPaletteColor in base) base else listOf(cleanPaletteColor) + base.take(5)
                 }
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     color = Ink.Surface,
-                    border = BorderStroke(1.dp, Ink.Line),
+                    border = BorderStroke(0.75.dp, Ink.Line),
+                    shadowElevation = 4.dp,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
                 ) {
                     Row(
@@ -1601,7 +1629,10 @@ fun DesktopPdfReader(
                     append(timeStr)
                     if (battery != null) append("  ·  $battery%")
                 }
-                DesktopReaderMiniHud(label)
+                DesktopReaderMiniHud(
+                    label = label,
+                    lightBackground = backdrop.luminance() > 0.5f,
+                )
             }
 
             if (toastMessage != null) {

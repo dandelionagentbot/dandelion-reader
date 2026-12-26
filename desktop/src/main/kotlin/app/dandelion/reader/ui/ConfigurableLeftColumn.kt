@@ -270,9 +270,9 @@ fun DesktopWorkspaceHeader(
 }
 
 /**
- * Sleek desktop-native rounded search bar (pill-rounded, compact 40dp height, clean BasicTextField).
- * When [onSubmit] is provided, the search button is integrated directly inside the bar as a single
- * unified pill, and pressing Enter or Tab submits the search immediately.
+ * Sleek desktop-native search field (crisp 9dp corners — no bloated full-capsule pill).
+ * When [onSubmit] is provided, the submit action sits cleanly inside the right edge separated
+ * by a subtle hairline divider rather than a nested pill-inside-a-pill.
  */
 @Composable
 fun DesktopSearchBar(
@@ -291,15 +291,15 @@ fun DesktopSearchBar(
     val canSubmit = onSubmit != null && submitEnabled && !submitBusy
     Row(
         modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(38.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(Ink.Surface)
-            .border(0.75.dp, Ink.Line.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
-            .padding(start = 14.dp, end = if (onSubmit != null) 3.dp else 14.dp),
+            .border(0.75.dp, Ink.Line.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+            .padding(start = 12.dp, end = if (onSubmit != null) 4.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Symbols.Search, null, tint = Ink.Muted, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(10.dp))
+        Icon(Symbols.Search, null, tint = Ink.Muted, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(9.dp))
         androidx.compose.foundation.text.BasicTextField(
             value = value,
             onValueChange = onValueChange,
@@ -362,24 +362,20 @@ fun DesktopSearchBar(
         }
         if (onSubmit != null) {
             Spacer(Modifier.width(4.dp))
-            val activeBg = when {
-                submitBusy -> Ink.Accent.copy(alpha = 0.22f)
-                submitHighlighted -> Ink.Accent.copy(alpha = 0.2f)
-                canSubmit -> Ink.Accent
-                else -> Ink.Raised
-            }
+            Box(
+                modifier = Modifier
+                    .width(0.75.dp)
+                    .height(18.dp)
+                    .background(Ink.Line.copy(alpha = 0.7f)),
+            )
             val activeFg = when {
-                submitBusy -> Ink.Accent
-                submitHighlighted -> Ink.Accent
-                canSubmit -> Ink.OnAccent
-                else -> Ink.Muted.copy(alpha = 0.7f)
+                submitBusy || submitHighlighted || canSubmit -> Ink.Accent
+                else -> Ink.Muted.copy(alpha = 0.65f)
             }
             Row(
                 modifier = Modifier
-                    .height(34.dp)
-                    .widthIn(min = 84.dp)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(activeBg)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .then(
                         if (canSubmit) {
                             Modifier
@@ -389,7 +385,7 @@ fun DesktopSearchBar(
                             Modifier
                         },
                     )
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             ) {
@@ -414,6 +410,142 @@ fun DesktopSearchBar(
                 }
             }
         }
+    }
+}
+
+data class DesktopUnderlineTab(
+    val key: String,
+    val label: String,
+    val count: Int? = null,
+    val countTint: Color? = null,
+)
+
+/**
+ * Shared editorial underline tab bar for Desktop workspaces (shelves, browse sections,
+ * release sources, stats filters, servers) — clean typography + accent underline, zero pills.
+ */
+@Composable
+fun DesktopUnderlineTabBar(
+    tabs: List<DesktopUnderlineTab>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    showDivider: Boolean = true,
+    tabSpacing: androidx.compose.ui.unit.Dp = 20.dp,
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(tabSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                val selected = tab.key == selectedKey
+                Column(
+                    modifier = Modifier
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onSelect(tab.key) }
+                        .padding(top = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) Ink.Accent else Ink.Muted,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (tab.count != null) {
+                            Text(
+                                text = tab.count.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (tab.countTint != null) FontWeight.SemiBold else FontWeight.Normal,
+                                color = tab.countTint ?: if (selected) Ink.Accent.copy(alpha = 0.85f) else Ink.Muted.copy(alpha = 0.7f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (selected) Ink.Accent else Color.Transparent),
+                    )
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(color = Ink.Line.copy(alpha = 0.55f), thickness = 0.5.dp)
+        }
+    }
+}
+
+/** Flush cover corner tag docked cleanly into the cover edge (zero floating pill gap). */
+@Composable
+fun DesktopCoverCornerTag(
+    shape: androidx.compose.ui.graphics.Shape,
+    modifier: Modifier = Modifier,
+    containerColor: Color = Ink.Background.copy(alpha = 0.88f),
+    content: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(containerColor)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        content = content,
+    )
+}
+
+/** Compact borderless dropdown trigger for consolidated desktop filter bars. */
+@Composable
+fun DesktopInlineDropdownTrigger(
+    label: String,
+    active: Boolean,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    menuContent: @Composable ColumnScope.() -> Unit,
+) {
+    Box(modifier) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onExpand)
+                .padding(end = 4.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = label,
+                color = if (active) Ink.Accent else Ink.Muted,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 150.dp),
+            )
+            Icon(
+                imageVector = Symbols.Down,
+                contentDescription = null,
+                tint = if (active) Ink.Accent else Ink.Muted,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = Ink.Raised,
+            content = menuContent,
+        )
     }
 }
 
@@ -1036,6 +1168,7 @@ fun LeftColumnCustomizerDialog(
                     }
                     Button(
                         onClick = onDismiss,
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     ) {
                         Text(t("Done", "Listo"))

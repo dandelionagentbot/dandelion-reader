@@ -319,6 +319,7 @@ private fun MangaTabHeader(
     incognito: Boolean,
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
+    leadingActions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     AppScreenHeader(
         title = title,
@@ -326,18 +327,16 @@ private fun MangaTabHeader(
         onSwitchMode = onSwitchMode,
         badge = if (incognito) {
             {
-                Surface(
-                    color = Ink.Warm.copy(alpha = .16f),
-                    shape = RoundedCornerShape(8.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Symbols.Incognito, t("Incognito active", "Modo incógnito activo"), Modifier.size(13.dp), tint = Ink.Warm)
-                        Spacer(Modifier.width(4.dp))
-                        Text(t("Incognito", "Incógnito"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
-                    }
+                    Icon(Symbols.Incognito, t("Incognito active", "Modo incógnito activo"), Modifier.size(14.dp), tint = Ink.Warm)
+                    Text(t("Incognito", "Incógnito"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
                 }
             }
         } else null,
+        leadingActions = leadingActions,
         trailingActions = {
             IconButton(onSettings) {
                 Icon(Symbols.Settings, t("Manga settings", "Ajustes de manga"), tint = Ink.Text, modifier = Modifier.size(22.dp))
@@ -402,8 +401,8 @@ private fun MangaLibraryTab(
                     filterActive = ui.filter.hasActiveFilters,
                 )
 
-                Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    // Scrollable shelf pills (All + Suwayomi categories like Manga / Manhwa / Manhua)
+                Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    // Editorial underline tab strip for Suwayomi shelves (matching Desktop)
                     val displayCategories = remember(ui.visibleCategories, ui.countByCategory) {
                         val nonDefaultPresent = ui.visibleCategories.any { !it.isDefault }
                         ui.visibleCategories.filterNot { cat ->
@@ -411,52 +410,49 @@ private fun MangaLibraryTab(
                         }
                     }
                     if (displayCategories.isNotEmpty() || ui.allCategories.isNotEmpty()) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (ui.showAllShelf) {
-                                item(key = "shelf-all") {
-                                    ShelfPill(
-                                        label = t("All", "Todo"),
-                                        count = ui.allLibraryCount,
-                                        selected = ui.selectedCategoryId == null,
-                                        onClick = { vm.selectCategory(null) },
-                                    )
+                        val allLabel = t("All", "Todo")
+                        val shelfTabs = remember(displayCategories, ui.showAllShelf, ui.allLibraryCount, ui.countByCategory, allLabel) {
+                            buildList {
+                                if (ui.showAllShelf) {
+                                    add(EditorialTab(key = "all", label = allLabel, count = ui.allLibraryCount))
+                                }
+                                displayCategories.forEach { cat ->
+                                    add(EditorialTab(key = cat.id.toString(), label = cat.name, count = ui.countByCategory[cat.id] ?: 0))
                                 }
                             }
-                            items(displayCategories, key = { "shelf-${it.id}" }) { cat ->
-                                ShelfPill(
-                                    label = cat.name,
-                                    count = ui.countByCategory[cat.id] ?: 0,
-                                    selected = ui.selectedCategoryId == cat.id,
-                                    onClick = { vm.selectCategory(cat.id) },
-                                )
-                            }
                         }
+                        EditorialScrollableTabBar(
+                            tabs = shelfTabs,
+                            selectedKey = ui.selectedCategoryId?.toString() ?: "all",
+                            onSelect = { key ->
+                                vm.selectCategory(if (key == "all") null else key.toIntOrNull())
+                            },
+                        )
                     }
 
                     // Active filters / Offline / Pending sync / Live server update / Error status row
                     if (ui.filter.hasActiveFilters || !ui.online || ui.pendingSyncCount > 0 || serverUpdateStatus.isRunning || sync.error != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (ui.filter.hasActiveFilters) {
-                                CompactChipFlowRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
+                                val lang = LocalAppLanguage.current
+                                val activeFilters = buildList {
                                     if (ui.filter.unreadOnly) {
-                                        InputChip(selected = true, onClick = { vm.setUnreadOnly(false) }, label = { Text(t("Unread", "Sin leer")) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        add(ActiveFilterItem(tr("Unread", "Sin leer", lang), tr("Clear unread filter", "Quitar filtro sin leer", lang)) { vm.setUnreadOnly(false) })
                                     }
                                     if (ui.filter.downloadedOnly) {
-                                        InputChip(selected = true, onClick = { vm.setDownloadedOnly(false) }, label = { Text(t("Downloaded", "Descargados")) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        add(ActiveFilterItem(tr("Downloaded", "Descargados", lang), tr("Clear downloaded filter", "Quitar filtro descargados", lang)) { vm.setDownloadedOnly(false) })
                                     }
                                     if (ui.filter.bookmarkedOnly) {
-                                        InputChip(selected = true, onClick = { vm.setBookmarkedOnly(false) }, label = { Text(t("Bookmarked", "Marcados")) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        add(ActiveFilterItem(tr("Bookmarked", "Marcados", lang), tr("Clear bookmarked filter", "Quitar filtro marcados", lang)) { vm.setBookmarkedOnly(false) })
                                     }
                                     if (ui.filter.status != MangaStatusFilter.ALL) {
-                                        InputChip(selected = true, onClick = { vm.setStatusFilter(MangaStatusFilter.ALL) }, label = { Text(ui.filter.status.localizedLabel()) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        add(ActiveFilterItem(ui.filter.status.localizedLabel(), tr("Clear status filter", "Quitar filtro estado", lang)) { vm.setStatusFilter(MangaStatusFilter.ALL) })
                                     }
                                     if (ui.filter.sourceName.isNotBlank()) {
-                                        InputChip(selected = true, onClick = { vm.setSourceFilter("") }, label = { Text(ui.filter.sourceName) }, trailingIcon = { Icon(Symbols.Close, null, Modifier.size(14.dp)) })
+                                        add(ActiveFilterItem(ui.filter.sourceName, tr("Clear source filter", "Quitar filtro fuente", lang)) { vm.setSourceFilter("") })
                                     }
                                 }
+                                InlineActiveFilterBar(activeFilters)
                             }
                             if (serverUpdateStatus.isRunning) {
                                 ServerUpdateProgressBanner(serverUpdateStatus)
@@ -604,40 +600,6 @@ private fun MangaLibraryTab(
     }
 }
 
-@Composable
-private fun ShelfPill(
-    label: String,
-    count: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) Ink.Accent.copy(alpha = .18f) else Ink.Surface,
-        border = BorderStroke(.5.dp, if (selected) Ink.Accent.copy(alpha = .5f) else Ink.Line.copy(alpha = .6f)),
-        modifier = Modifier.semantics { this.selected = selected },
-    ) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                label,
-                color = if (selected) Ink.Accent else Ink.Text,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-            )
-            Text(
-                count.toString(),
-                color = if (selected) Ink.Accent.copy(alpha = .85f) else Ink.Muted,
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MangaContinueReadingStrip(
@@ -702,57 +664,48 @@ private fun MangaSeriesGridTile(
     ) {
         Box {
             MangaCover(series.id, series.title, series.coverPath, context, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-            // Top-left unread & downloaded count badges
+            // Single flush top-left corner strip combining unread & downloaded counts (zero floating pills)
             if (series.unreadCount > 0 || series.downloadedCount > 0) {
                 Row(
-                    Modifier.align(Alignment.TopStart).padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .clip(RoundedCornerShape(topStart = 6.dp, bottomEnd = 6.dp)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (series.unreadCount > 0) {
-                        val badgeHeight = if (dense) 18.dp else 20.dp
-                        Surface(
-                            color = Ink.Background.copy(alpha = .88f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(badgeHeight).widthIn(min = badgeHeight),
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .background(Ink.Accent)
+                                .padding(horizontal = if (dense) 5.dp else 6.dp, vertical = if (dense) 2.dp else 2.5.dp),
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = if (series.unreadCount < 10) 0.dp else 6.dp),
-                            ) {
-                                Text(
-                                    series.unreadCount.toString(),
-                                    color = Ink.Accent,
-                                    fontSize = if (dense) 9.sp else 10.sp,
-                                    lineHeight = if (dense) 9.sp else 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                            }
+                            Text(
+                                series.unreadCount.toString(),
+                                color = Ink.OnAccent,
+                                fontSize = if (dense) 9.sp else 10.sp,
+                                lineHeight = if (dense) 11.sp else 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
                         }
                     }
                     if (series.downloadedCount > 0) {
-                        val badgeHeight = if (dense) 18.dp else 20.dp
-                        Surface(
-                            color = Ink.Background.copy(alpha = .88f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.height(badgeHeight),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .background(Ink.Background.copy(alpha = .90f))
+                                .padding(horizontal = if (dense) 5.dp else 6.dp, vertical = if (dense) 2.dp else 2.5.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier.padding(horizontal = if (dense) 5.dp else 6.dp),
-                            ) {
-                                Icon(Symbols.Downloaded, null, Modifier.size(if (dense) 9.dp else 10.dp), tint = Ink.Warm)
-                                Text(
-                                    series.downloadedCount.toString(),
-                                    color = Ink.Warm,
-                                    fontSize = if (dense) 9.sp else 10.sp,
-                                    lineHeight = if (dense) 9.sp else 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                            }
+                            Icon(Symbols.Downloaded, null, Modifier.size(if (dense) 9.dp else 10.dp), tint = Ink.Warm)
+                            Text(
+                                series.downloadedCount.toString(),
+                                color = Ink.Warm,
+                                fontSize = if (dense) 9.sp else 10.sp,
+                                lineHeight = if (dense) 11.sp else 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -778,37 +731,38 @@ private fun MangaSeriesListRow(
     onClick: () -> Unit,
     onResume: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Ink.Surface.copy(alpha = .65f))
-            .clickable(onClick = onClick)
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(44.dp).height(64.dp))
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(series.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val meta = buildList {
-                if (series.author.isNotBlank()) add(series.author)
-                if (series.sourceName.isNotBlank()) add(series.sourceName)
-            }.joinToString(" · ")
-            if (meta.isNotBlank()) {
-                Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MangaCover(series.id, series.title, series.coverPath, context, Modifier.width(44.dp).height(64.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(series.title, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val meta = buildList {
+                    if (series.author.isNotBlank()) add(series.author)
+                    if (series.sourceName.isNotBlank()) add(series.sourceName)
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (series.unreadCount > 0) {
+                        Text(t("${series.unreadCount} unread", "${series.unreadCount} sin leer"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (series.downloadedCount > 0) {
+                        Text(t("${series.downloadedCount} offline", "${series.downloadedCount} sin conexión"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
-            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (series.unreadCount > 0) {
-                    Text(t("${series.unreadCount} unread", "${series.unreadCount} sin leer"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
-                }
-                if (series.downloadedCount > 0) {
-                    Text(t("${series.downloadedCount} offline", "${series.downloadedCount} sin conexión"), color = Ink.Warm, style = MaterialTheme.typography.labelSmall)
-                }
+            IconButton(onResume) {
+                Icon(Symbols.Forward, t("Resume series", "Continuar serie"), Modifier.size(18.dp), tint = Ink.Accent)
             }
         }
-        IconButton(onResume) {
-            Icon(Symbols.Forward, t("Resume series", "Continuar serie"), Modifier.size(18.dp), tint = Ink.Accent)
-        }
+        HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
     }
 }
 
@@ -917,40 +871,34 @@ internal fun BrowseRemoteCover(
 
 @Composable
 private fun ServerUpdateProgressBanner(status: SuwayomiLibraryUpdateStatus) {
-    Surface(
-        color = Ink.Surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .6f)),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Symbols.Updates, null, Modifier.size(14.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(8.dp))
-                val progressText = if (status.totalJobs > 0) {
-                    t("Updating library on Suwayomi · ${status.finishedJobs}/${status.totalJobs}", "Actualizando biblioteca en Suwayomi · ${status.finishedJobs}/${status.totalJobs}")
-                } else {
-                    t("Updating library on Suwayomi…", "Actualizando biblioteca en Suwayomi…")
-                }
-                Text(progressText, color = Ink.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                if (status.failedJobs > 0) {
-                    Text(t("${status.failedJobs} failed", "${status.failedJobs} fallidas"), color = Ink.Error, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            if (status.totalJobs > 0) {
-                LinearProgressIndicator(
-                    progress = { (status.finishedJobs.toFloat() / status.totalJobs.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)),
-                    color = Ink.Accent,
-                    trackColor = Ink.Line,
-                    drawStopIndicator = {},
-                )
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Symbols.Updates, null, Modifier.size(14.dp), tint = Ink.Accent)
+            Spacer(Modifier.width(8.dp))
+            val progressText = if (status.totalJobs > 0) {
+                t("Updating library on Suwayomi · ${status.finishedJobs}/${status.totalJobs}", "Actualizando biblioteca en Suwayomi · ${status.finishedJobs}/${status.totalJobs}")
             } else {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(2.dp)),
-                    color = Ink.Accent,
-                    trackColor = Ink.Line,
-                )
+                t("Updating library on Suwayomi…", "Actualizando biblioteca en Suwayomi…")
             }
+            Text(progressText, color = Ink.Text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            if (status.failedJobs > 0) {
+                Text(t("${status.failedJobs} failed", "${status.failedJobs} fallidas"), color = Ink.Error, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (status.totalJobs > 0) {
+            LinearProgressIndicator(
+                progress = { (status.finishedJobs.toFloat() / status.totalJobs.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
+                color = Ink.Accent,
+                trackColor = Ink.Line.copy(alpha = .5f),
+                drawStopIndicator = {},
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
+                color = Ink.Accent,
+                trackColor = Ink.Line.copy(alpha = .5f),
+            )
         }
     }
 }
@@ -1092,49 +1040,50 @@ private fun MangaUpdatesTab(
                         val series = item.series ?: return@items
                         val ch = item.chapter
                         val prog = downloadProgress[ch.id]
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Ink.Surface.copy(alpha = .65f))
-                                .clickable { vm.openChapterInReader(series.id, ch.id) }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MangaCover(
-                                series.id,
-                                series.title,
-                                series.coverPath,
-                                context,
-                                Modifier.width(44.dp).height(64.dp).clickable { vm.openSeriesDetail(series.id) },
-                            )
-                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text(
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { vm.openChapterInReader(series.id, ch.id) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MangaCover(
+                                    series.id,
                                     series.title,
-                                    color = if (ch.isRead) Ink.Muted else Ink.Text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    series.coverPath,
+                                    context,
+                                    Modifier.width(44.dp).height(64.dp).clickable { vm.openSeriesDetail(series.id) },
                                 )
-                                Text(
-                                    ch.name,
-                                    color = if (ch.isRead) Ink.Muted.copy(alpha = .75f) else Ink.Text.copy(alpha = .85f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (ch.scanlator.isNotBlank()) {
-                                    Text(ch.scanlator, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    Text(
+                                        series.title,
+                                        color = if (ch.isRead) Ink.Muted else Ink.Text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        ch.name,
+                                        color = if (ch.isRead) Ink.Muted.copy(alpha = .75f) else Ink.Text.copy(alpha = .85f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (ch.scanlator.isNotBlank()) {
+                                        Text(ch.scanlator, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
+                                ChapterDownloadButton(
+                                    chapter = ch,
+                                    progress = prog,
+                                    onDownload = { vm.downloadChapter(ch.id) },
+                                    onCancel = { vm.cancelChapterDownload(ch.id) },
+                                    onDelete = { vm.deleteChapterDownload(ch.id) },
+                                )
                             }
-                            ChapterDownloadButton(
-                                chapter = ch,
-                                progress = prog,
-                                onDownload = { vm.downloadChapter(ch.id) },
-                                onCancel = { vm.cancelChapterDownload(ch.id) },
-                                onDelete = { vm.deleteChapterDownload(ch.id) },
-                            )
+                            HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
                         }
                     }
                 }
@@ -1303,54 +1252,23 @@ private fun MangaBrowseTab(
                 }
             }
 
-        // Section switcher: Sources | Extensions | Migrate
+        // Section switcher: editorial underline tabs (Sources | Extensions | Migrate)
         item(key = "browse-sections", contentType = "sections") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-                    .background(Ink.Raised, RoundedCornerShape(12.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                BrowseSection.entries.forEach { tab ->
-                    val active = section == tab
-                    Surface(
-                        onClick = { vm.requestBrowseSection(tab) },
-                        modifier = Modifier.weight(1f).height(40.dp).semantics { selected = active },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (active) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
-                    ) {
-                        Row(
-                            Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                tab.localizedLabel(),
-                                color = if (active) Ink.Accent else Ink.Muted,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (tab == BrowseSection.EXTENSIONS && outdatedExtensions.isNotEmpty()) {
-                                Spacer(Modifier.width(5.dp))
-                                Surface(color = Ink.Warm.copy(alpha = .22f), shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        outdatedExtensions.size.toString(),
-                                        color = Ink.Warm,
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            val warmColor = Ink.Warm
+            val browseTabs = BrowseSection.entries.map { tab ->
+                EditorialTab(
+                    key = tab.name,
+                    label = tab.localizedLabel(),
+                    count = if (tab == BrowseSection.EXTENSIONS && outdatedExtensions.isNotEmpty()) outdatedExtensions.size else null,
+                    countTint = if (tab == BrowseSection.EXTENSIONS && outdatedExtensions.isNotEmpty()) warmColor else null,
+                )
             }
+            EditorialEqualTabBar(
+                tabs = browseTabs,
+                selectedKey = section.name,
+                onSelect = { key -> BrowseSection.entries.firstOrNull { it.name == key }?.let(vm::requestBrowseSection) },
+                modifier = Modifier.padding(bottom = 14.dp),
+            )
         }
 
         when (section) {
@@ -1367,30 +1285,33 @@ private fun MangaBrowseTab(
                             onClear = vm::clearGlobalSearch,
                             trailing = {
                                 val currentQuery = searchState.text.toString()
-                                Surface(
-                                    onClick = {
-                                        if (globalActive) {
-                                            focusManager.clearFocus()
-                                            vm.clearGlobalSearch()
-                                        } else if (currentQuery.isNotBlank()) {
-                                            focusManager.clearFocus()
-                                            vm.runGlobalSearch(currentQuery)
-                                        }
-                                    },
-                                    color = when {
-                                        globalActive -> Ink.Accent.copy(alpha = .20f)
-                                        currentQuery.isNotBlank() -> Ink.Raised
-                                        else -> Ink.Raised.copy(alpha = .65f)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.padding(end = 10.dp),
+                                val highlight = globalActive || currentQuery.isNotBlank()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(end = 6.dp),
                                 ) {
+                                    Box(
+                                        Modifier
+                                            .width(0.75.dp)
+                                            .height(20.dp)
+                                            .background(Ink.Line.copy(alpha = .7f)),
+                                    )
                                     Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                if (globalActive) {
+                                                    focusManager.clearFocus()
+                                                    vm.clearGlobalSearch()
+                                                } else if (currentQuery.isNotBlank()) {
+                                                    focusManager.clearFocus()
+                                                    vm.runGlobalSearch(currentQuery)
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        val highlight = globalActive || currentQuery.isNotBlank()
                                         Icon(
                                             Symbols.Browse,
                                             t("Global search", "Búsqueda global"),
@@ -1400,7 +1321,7 @@ private fun MangaBrowseTab(
                                         Text(
                                             if (globalActive) t("Sources", "Fuentes") else t("Global", "Global"),
                                             color = if (highlight) Ink.Accent else Ink.Muted,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelMedium,
                                         )
                                     }
                                 }
@@ -1438,12 +1359,11 @@ private fun MangaBrowseTab(
                                                 Box {
                                                     BrowseRemoteCover(manga, vm, Modifier.width(96.dp).height(140.dp))
                                                     if (manga.inLibrary) {
-                                                        Surface(
-                                                            color = Ink.Background.copy(alpha = .9f),
-                                                            shape = RoundedCornerShape(6.dp),
-                                                            modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                                                        CoverCornerTag(
+                                                            shape = RoundedCornerShape(topStart = 6.dp, bottomEnd = 6.dp),
+                                                            modifier = Modifier.align(Alignment.TopStart),
                                                         ) {
-                                                            Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                                            Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                         }
                                                     }
                                                 }
@@ -1832,16 +1752,17 @@ private fun BrowseFilterPill(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) Ink.Accent.copy(alpha = .18f) else Ink.Surface,
-        border = BorderStroke(.5.dp, if (selected) Ink.Accent.copy(alpha = .5f) else Ink.Line.copy(alpha = .6f)),
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) Ink.Accent.copy(alpha = .16f) else Ink.Surface.copy(alpha = .75f),
+        border = BorderStroke(.5.dp, if (selected) Ink.Accent.copy(alpha = .45f) else Ink.Line.copy(alpha = .45f)),
         modifier = Modifier.semantics { this.selected = selected },
     ) {
         Text(
             label,
-            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            color = if (selected) Ink.Accent else Ink.Text,
+            Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            color = if (selected) Ink.Accent else Ink.Muted,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2052,33 +1973,33 @@ private fun SourceBrowseScreen(
                 }
             }
 
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrowseFilterPill(
-                    label = t("Popular", "Populares"),
-                    selected = state.mode == SourceFetchType.POPULAR,
-                    onClick = {
-                        lastBrowseMode = SourceFetchType.POPULAR
-                        vm.switchSourceMode(SourceFetchType.POPULAR)
-                    },
-                )
+            val sourceModeTabs = buildList {
+                add(EditorialTab(SourceFetchType.POPULAR.name, t("Popular", "Populares")))
                 if (state.source.supportsLatest) {
-                    BrowseFilterPill(
-                        label = t("Latest", "Recientes"),
-                        selected = state.mode == SourceFetchType.LATEST,
-                        onClick = {
+                    add(EditorialTab(SourceFetchType.LATEST.name, t("Latest", "Recientes")))
+                }
+                add(EditorialTab(SourceFetchType.SEARCH.name, t("Search", "Buscar")))
+            }
+            EditorialScrollableTabBar(
+                tabs = sourceModeTabs,
+                selectedKey = state.mode.name,
+                onSelect = { key ->
+                    when (key) {
+                        SourceFetchType.POPULAR.name -> {
+                            lastBrowseMode = SourceFetchType.POPULAR
+                            vm.switchSourceMode(SourceFetchType.POPULAR)
+                        }
+                        SourceFetchType.LATEST.name -> {
                             lastBrowseMode = SourceFetchType.LATEST
                             vm.switchSourceMode(SourceFetchType.LATEST)
-                        },
-                    )
-                }
-                BrowseFilterPill(
-                    label = t("Search", "Buscar"),
-                    selected = state.mode == SourceFetchType.SEARCH,
-                    onClick = {
-                        if (searchText.isNotBlank()) vm.switchSourceMode(SourceFetchType.SEARCH, searchText)
-                    },
-                )
-            }
+                        }
+                        SourceFetchType.SEARCH.name -> {
+                            if (searchText.isNotBlank()) vm.switchSourceMode(SourceFetchType.SEARCH, searchText)
+                        }
+                    }
+                },
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
 
             Spacer(Modifier.height(12.dp))
             Box(Modifier.padding(horizontal = 20.dp)) {
@@ -2144,12 +2065,11 @@ private fun SourceBrowseScreen(
                             Box {
                                 BrowseRemoteCover(manga, vm, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
                                 if (manga.inLibrary) {
-                                    Surface(
-                                        color = Ink.Background.copy(alpha = .9f),
-                                        shape = RoundedCornerShape(6.dp),
-                                        modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
+                                    CoverCornerTag(
+                                        shape = RoundedCornerShape(topStart = 6.dp, bottomEnd = 6.dp),
+                                        modifier = Modifier.align(Alignment.TopStart),
                                     ) {
-                                        Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                        Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
                                 }
                             }
@@ -2217,50 +2137,74 @@ private fun MangaDownloadsTab(
     ) {
         item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
             Column(Modifier.fillMaxWidth()) {
+                val hasServerActivity = serverDownloadStatus.isRunning || serverDownloadStatus.queue.isNotEmpty()
                 MangaTabHeader(
                     title = t("Downloaded", "Descargados"),
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
+                    leadingActions = {
+                        IconButton(onClick = onOpenServerQueue) {
+                            Box {
+                                Icon(
+                                    Symbols.Server,
+                                    t("Suwayomi server queue", "Cola del servidor Suwayomi"),
+                                    tint = if (hasServerActivity) Ink.Accent else Ink.Text,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                if (hasServerActivity) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 3.dp, y = (-2).dp)
+                                            .size(7.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (serverDownloadStatus.isRunning) Ink.Accent else Ink.Warm),
+                                    )
+                                }
+                            }
+                        }
+                    },
                 )
                 Spacer(Modifier.height(16.dp))
                 SearchField(
                     state = searchState,
                     placeholder = t("Search your downloads", "Buscar en tus descargas"),
                 )
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    onClick = onOpenServerQueue,
-                    color = Ink.Surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .6f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                if (hasServerActivity) {
+                    Spacer(Modifier.height(12.dp))
                     Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenServerQueue)
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Symbols.Server,
-                            null,
-                            Modifier.size(18.dp),
-                            tint = if (serverDownloadStatus.isRunning) Ink.Accent else Ink.Muted,
+                        Box(
+                            Modifier
+                                .width(2.5.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (serverDownloadStatus.isRunning) Ink.Accent else Ink.Warm),
                         )
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(t("Suwayomi server queue", "Cola del servidor Suwayomi"), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                            Text(t("Suwayomi server queue", "Cola del servidor Suwayomi"), color = Ink.Text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                             val queueSub = when {
                                 serverDownloadStatus.queue.isNotEmpty() ->
                                     t(
                                         "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
                                         "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
                                     )
-                                serverDownloadStatus.isRunning -> t("Downloader active", "Descargador activo")
-                                else -> t("Inspect or pause server downloads", "Revisa o pausa las descargas del servidor")
+                                else -> t("Downloader active", "Descargador activo")
                             }
-                            Text(queueSub, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(queueSub, color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                         }
-                        Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Muted)
+                        Text(
+                            t("Manage", "Gestionar"),
+                            color = Ink.Accent,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
             }
@@ -2268,7 +2212,7 @@ private fun MangaDownloadsTab(
 
         if (activeQueue.isNotEmpty()) {
             item(key = "queue", span = { GridItemSpan(maxLineSpan) }, contentType = "queue") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(t("In progress", "En curso"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                         if (activeQueue.any { it.chapter.isDownloadActive }) {
@@ -2278,16 +2222,14 @@ private fun MangaDownloadsTab(
                             ) { Text(t("Cancel all", "Cancelar todo"), color = Ink.Error, style = MaterialTheme.typography.labelMedium) }
                         }
                     }
-                    activeQueue.forEach { entry ->
+                    activeQueue.forEachIndexed { idx, entry ->
                         val ch = entry.chapter
                         val series = entry.series
                         val prog = downloadProgress[ch.id]
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Ink.Surface.copy(alpha = .75f))
-                                .padding(12.dp),
+                                .padding(vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2317,15 +2259,18 @@ private fun MangaDownloadsTab(
                                 if (prog != null && prog.totalPages > 0) {
                                     LinearProgressIndicator(
                                         progress = { (prog.completedPages.toFloat() / prog.totalPages).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                                        modifier = Modifier.fillMaxWidth().height(2.dp),
                                         color = Ink.Accent,
-                                        trackColor = Ink.Line,
+                                        trackColor = Ink.Line.copy(alpha = .5f),
                                         drawStopIndicator = {},
                                     )
                                 } else {
-                                    LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp), color = Ink.Accent, trackColor = Ink.Line)
+                                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Ink.Accent, trackColor = Ink.Line.copy(alpha = .5f))
                                 }
                             }
+                        }
+                        if (idx < activeQueue.lastIndex) {
+                            HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
                         }
                     }
                 }
@@ -2379,14 +2324,11 @@ private fun MangaDownloadsTab(
             ) {
                 Box {
                     MangaCover(series.id, series.title, series.coverPath, context, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-                    Surface(
-                        Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp),
-                        color = Ink.Background.copy(alpha = .88f),
-                        shape = RoundedCornerShape(50),
+                    CoverCornerTag(
+                        shape = RoundedCornerShape(topEnd = 6.dp, bottomStart = 6.dp),
+                        modifier = Modifier.align(Alignment.TopEnd),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Symbols.Downloaded, null, Modifier.size(14.dp), tint = Ink.Accent)
-                        }
+                        Icon(Symbols.Downloaded, null, Modifier.size(13.dp), tint = Ink.Accent)
                     }
                 }
                 Spacer(Modifier.height(9.dp))

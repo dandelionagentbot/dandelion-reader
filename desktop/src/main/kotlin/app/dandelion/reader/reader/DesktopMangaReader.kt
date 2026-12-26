@@ -986,7 +986,10 @@ fun DesktopMangaReader(
 
             if (miniHud && pages.isNotEmpty()) {
                 val timeStr = remember(currentPage) { LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")) }
-                DesktopReaderMiniHud("${activeChapter.name} · ${currentPage + 1}/${pages.size} · $timeStr")
+                DesktopReaderMiniHud(
+                    label = "${activeChapter.name} · ${currentPage + 1}/${pages.size} · $timeStr",
+                    lightBackground = background == MangaBackground.INK && palette.isLight,
+                )
             }
 
             toastMessage?.let { msg ->

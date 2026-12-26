@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -73,7 +74,7 @@ private fun ShelfSettings(p: DesktopAppPreferences, change: ChangeSettings, cate
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(name, { name = it.take(80); error = null }, Modifier.weight(1f), singleLine = true,
             enabled = !creating, label = { Text(t("New shelf on Suwayomi", "Nueva estantería en Suwayomi")) }, isError = error != null)
-        Button(enabled = name.isNotBlank() && !creating, onClick = {
+        Button(enabled = name.isNotBlank() && !creating, shape = RoundedCornerShape(8.dp), onClick = {
             creating = true
             scope.launch {
                 repo.createCategory(name.trim()).onSuccess { name = "" }.onFailure { error = it.message }

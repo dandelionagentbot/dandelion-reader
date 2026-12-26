@@ -58,24 +58,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun CompactChipFlowRow(
-    modifier: Modifier = Modifier,
-    horizontalSpacing: Dp = 8.dp,
-    verticalSpacing: Dp = 8.dp,
-    content: @Composable FlowRowScope.() -> Unit,
-) {
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        FlowRow(
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
-            verticalArrangement = Arrangement.spacedBy(verticalSpacing),
-            content = content,
-        )
-    }
-}
-
 internal fun sheetScrollGuard(): NestedScrollConnection = object : NestedScrollConnection {
     private var sheetDraggedDown = false
 
@@ -212,20 +194,21 @@ fun BookDetailSheet(
                         )
                     }
                     if (item.book.formats.isNotEmpty()) {
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            item.book.formats.take(4).forEach { fmt ->
+                        Row(
+                            Modifier.padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item.book.formats.take(4).forEachIndexed { idx, fmt ->
                                 val supported = fmt.equals("PDF", ignoreCase = true) || fmt.equals("EPUB", ignoreCase = true)
-                                Surface(
-                                    color = if (supported) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
-                                    shape = RoundedCornerShape(6.dp),
-                                ) {
-                                    Text(
-                                        fmt,
-                                        color = if (supported) Ink.Accent else Ink.Muted,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
+                                if (idx > 0) {
+                                    Text("·", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                                 }
+                                Text(
+                                    fmt,
+                                    color = if (supported) Ink.Accent else Ink.Muted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                     }
@@ -347,10 +330,13 @@ fun BookDetailSheet(
                 Text(item.book.description.take(24_000), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
             }
             if (item.book.tags.isNotEmpty()) {
-                Spacer(Modifier.height(16.dp))
-                CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 6.dp) {
-                    item.book.tags.forEach { tag -> SuggestionChip(onClick = { vm.filter("tag", tag); dismiss() }, label = { Text(tag) }) }
-                }
+                HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 12.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+                Text(t("Tags", "Etiquetas"), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                InlineTappableMetadataRow(
+                    items = item.book.tags,
+                    onClickItem = { tag -> vm.filter("tag", tag); dismiss() },
+                )
             }
         }
     }
@@ -510,24 +496,23 @@ fun SettingsSheet(
             ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), preferences.keepAwake, vm::keepAwake)
 
             if (stats.total > 0 || history.totalDurationMs > 0L) {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Ink.Raised.copy(alpha = .55f))
                         .clickable(onClick = onOpenStats)
-                        .padding(vertical = 12.dp, horizontal = 14.dp),
+                        .padding(vertical = 14.dp),
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         StatCell(stats.total.toString(), t("Books", "Libros"), Modifier.weight(1f))
                         StatCell(stats.reading.toString(), t("Reading", "Leyendo"), Modifier.weight(1f))
                         StatCell(stats.finished.toString(), t("Finished", "Terminados"), Modifier.weight(1f))
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Ink.Line.copy(alpha = .7f), thickness = .5.dp)
+                    Spacer(Modifier.height(12.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         val historyHint = when {
                             history.totalDurationMs > 0L && history.streakDays > 0 ->
                                 t(
@@ -545,6 +530,7 @@ fun SettingsSheet(
                         Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
                     }
                 }
+                HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
             }
 
             SectionLabel(t("Library", "Biblioteca"))
@@ -1112,11 +1098,16 @@ fun ReadingStatsSheet(
     ReaderSheet(dismiss = dismiss, fixedHeight = true) {
         Text(t("Reading history", "Historial de lectura"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
         if (allSessions != null && (hasMangaSessions || hasBookSessions)) {
-            Row(Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = filterMode == "all", onClick = { filterMode = "all" }, label = { Text(t("All", "Todo")) })
-                FilterChip(selected = filterMode == "books", onClick = { filterMode = "books" }, label = { Text(t("Books", "Libros")) })
-                FilterChip(selected = filterMode == "manga", onClick = { filterMode = "manga" }, label = { Text("Manga") })
-            }
+            EditorialEqualTabBar(
+                tabs = listOf(
+                    EditorialTab("all", t("All", "Todo")),
+                    EditorialTab("books", t("Books", "Libros")),
+                    EditorialTab("manga", "Manga"),
+                ),
+                selectedKey = filterMode,
+                onSelect = { filterMode = it },
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 14.dp),
+            )
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Row(
@@ -1357,17 +1348,12 @@ fun FilterSheet(
         Text(t("Display, sort & filter", "Vista, orden y filtros"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text(t("Layout", "Diseño"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to t("List", "Lista"), 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
-                        FilterChip(
-                            selected = ui.gridColumns == cols,
-                            onClick = { vm.setBookGridColumns(cols) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
+            SegmentedRowPicker(
+                options = listOf(0, 2, 3, 4),
+                selected = ui.gridColumns,
+                labelOf = { cols -> if (cols == 0) t("List", "Lista") else "$cols col" },
+                onSelect = vm::setBookGridColumns,
+            )
 
             ReaderSettingsSwitchRow(
                 title = t("Group by series", "Agrupar por serie"),
@@ -1400,47 +1386,37 @@ fun FilterSheet(
                 }
             }
 
-            Text(t("Filter", "Filtrar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-            CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
-                BookStatusFilter.entries.filter { it != BookStatusFilter.ALL }.forEach { status ->
-                    FilterChip(
-                        selected = currentQuery.effectiveStatus == status,
-                        onClick = { vm.setStatusFilter(if (currentQuery.effectiveStatus == status) BookStatusFilter.ALL else status) },
-                        label = { Text(status.localizedLabel()) },
-                    )
-                }
-                FilterChip(
-                    selected = currentQuery.downloadedOnly,
-                    onClick = { vm.setDownloadedOnly(!currentQuery.downloadedOnly) },
-                    label = { Text(t("Downloaded only", "Solo descargados")) },
-                )
-                FilterChip(
-                    selected = currentQuery.hideNonPdf,
-                    onClick = { vm.setBookHideNonPdf(!currentQuery.hideNonPdf) },
-                    label = { Text(t("PDF & EPUB only", "Solo PDF y EPUB")) },
-                )
-            }
+            Text(t("Status", "Estado"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
+            SegmentedRowPicker(
+                options = BookStatusFilter.entries,
+                selected = currentQuery.effectiveStatus,
+                labelOf = { it.localizedLabel() },
+                onSelect = vm::setStatusFilter,
+            )
+            Spacer(Modifier.height(6.dp))
+            ReaderSettingsSwitchRow(
+                title = t("Downloaded only", "Solo descargados"),
+                subtitle = t("Show only books saved on this device", "Muestra solo libros guardados en este dispositivo"),
+                checked = currentQuery.downloadedOnly,
+                onCheckedChange = vm::setDownloadedOnly,
+            )
+            ReaderSettingsSwitchRow(
+                title = t("PDF & EPUB only", "Solo PDF y EPUB"),
+                subtitle = t("Hide formats that cannot be opened here", "Oculta formatos que no se pueden abrir aquí"),
+                checked = currentQuery.hideNonPdf,
+                onCheckedChange = vm::setBookHideNonPdf,
+            )
 
-            Text(t("By facet", "Por categoría"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = facet == "author",
-                        onClick = { facet = "author"; queryState.clearText() },
-                        label = { Text(if (currentQuery.effectiveAuthor.isNotBlank()) t("Authors •", "Autores •") else t("Authors", "Autores")) },
-                    )
-                    FilterChip(
-                        selected = facet == "series",
-                        onClick = { facet = "series"; queryState.clearText() },
-                        label = { Text(if (currentQuery.effectiveSeries.isNotBlank()) t("Series •", "Series •") else t("Series", "Series")) },
-                    )
-                    FilterChip(
-                        selected = facet == "tag",
-                        onClick = { facet = "tag"; queryState.clearText() },
-                        label = { Text(if (currentQuery.effectiveTag.isNotBlank()) t("Tags •", "Etiquetas •") else t("Tags", "Etiquetas")) },
-                    )
-                }
-            }
+            Text(t("By facet", "Por categoría"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+            EditorialEqualTabBar(
+                tabs = listOf(
+                    EditorialTab("author", if (currentQuery.effectiveAuthor.isNotBlank()) t("Authors •", "Autores •") else t("Authors", "Autores")),
+                    EditorialTab("series", if (currentQuery.effectiveSeries.isNotBlank()) t("Series •", "Series •") else t("Series", "Series")),
+                    EditorialTab("tag", if (currentQuery.effectiveTag.isNotBlank()) t("Tags •", "Etiquetas •") else t("Tags", "Etiquetas")),
+                ),
+                selectedKey = facet,
+                onSelect = { facet = it; queryState.clearText() },
+            )
             Spacer(Modifier.height(10.dp))
             SearchField(
                 state = queryState,

@@ -206,13 +206,34 @@ fun SuwayomiConnectionScreen(
             Spacer(Modifier.height(18.dp))
             Text(t("Authentication", "Autenticación"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
             Spacer(Modifier.height(8.dp))
-            CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
-                SuwayomiAuthMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = authMode == mode,
-                        onClick = { if (!busy) authMode = mode },
-                        label = { Text(mode.localizedLabel()) },
-                    )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Ink.Raised, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                SuwayomiAuthMode.entries.chunked(3).forEach { rowModes ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        rowModes.forEach { mode ->
+                            val active = authMode == mode
+                            Surface(
+                                onClick = { if (!busy) authMode = mode },
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                shape = RoundedCornerShape(7.dp),
+                                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                                    Text(
+                                        mode.localizedLabel().substringBefore(" ("),
+                                        color = if (active) Ink.Accent else Ink.Muted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Text(

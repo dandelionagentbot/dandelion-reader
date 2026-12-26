@@ -222,17 +222,51 @@ fun MangaDownloadSheet(
                         }
                     }
 
-                    Text(t("Chapters", "Capítulos"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
-                    CompactChipFlowRow(
-                        horizontalSpacing = 8.dp,
-                        verticalSpacing = 8.dp,
-                    ) {
-                        ChapterSelectionPreset.entries.forEach { option ->
-                            FilterChip(
-                                selected = preset == option,
-                                onClick = { preset = option },
-                                label = { Text(option.localizedLabel()) },
-                            )
+                    Text(t("Chapters", "Capítulos"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 6.dp))
+                    val unreadRemaining = remember(chaptersAsc, destination) { chaptersAsc.count { !it.isRead && !isAlreadyDownloaded(it) } }
+                    val readRemaining = remember(chaptersAsc, destination) { chaptersAsc.count { it.isRead && !isAlreadyDownloaded(it) } }
+                    val allRemaining = remember(chaptersAsc, destination) { chaptersAsc.count { !isAlreadyDownloaded(it) } }
+                    Column(Modifier.fillMaxWidth()) {
+                        ChapterSelectionPreset.entries.forEachIndexed { idx, option ->
+                            val selectedOption = preset == option
+                            val optionCount: Int? = when (option) {
+                                ChapterSelectionPreset.NEXT_5_UNREAD -> minOf(5, unreadRemaining)
+                                ChapterSelectionPreset.NEXT_10_UNREAD -> minOf(10, unreadRemaining)
+                                ChapterSelectionPreset.ALL_UNREAD -> unreadRemaining
+                                ChapterSelectionPreset.ALL_READ -> readRemaining
+                                ChapterSelectionPreset.ALL -> allRemaining
+                                else -> null
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { preset = option }
+                                    .semantics { selected = selectedOption }
+                                    .padding(vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    option.localizedLabel(),
+                                    color = if (selectedOption) Ink.Accent else Ink.Text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selectedOption) FontWeight.Medium else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (optionCount != null) {
+                                    Text(
+                                        optionCount.toString(),
+                                        color = if (selectedOption) Ink.Accent else Ink.Muted,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(end = if (selectedOption) 8.dp else 0.dp),
+                                    )
+                                }
+                                if (selectedOption) {
+                                    Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent)
+                                }
+                            }
+                            if (idx < ChapterSelectionPreset.entries.lastIndex) {
+                                HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
+                            }
                         }
                     }
 
@@ -492,15 +526,12 @@ fun ServerDownloadQueueSheet(
             LazyColumn(
                 Modifier.weight(1f, fill = false).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(status.queue, key = { idx, item -> "srvq:${item.chapterRemoteId}:$idx" }) { _, item ->
+                itemsIndexed(status.queue, key = { idx, item -> "srvq:${item.chapterRemoteId}:$idx" }) { idx, item ->
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Ink.Raised.copy(alpha = .55f))
-                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            .padding(vertical = 9.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val safeProgress = if (item.progress.isFinite()) item.progress.coerceIn(0f, 1f) else 0f
@@ -524,12 +555,15 @@ fun ServerDownloadQueueSheet(
                         if (item.state.equals("DOWNLOADING", ignoreCase = true)) {
                             LinearProgressIndicator(
                                 progress = { safeProgress },
-                                modifier = Modifier.fillMaxWidth().padding(end = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
+                                modifier = Modifier.fillMaxWidth().padding(end = 8.dp).height(2.dp).clip(RoundedCornerShape(1.dp)),
                                 color = Ink.Accent,
-                                trackColor = Ink.Line,
+                                trackColor = Ink.Line.copy(alpha = .5f),
                                 drawStopIndicator = {},
                             )
                         }
+                    }
+                    if (idx < status.queue.lastIndex) {
+                        HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
                     }
                 }
             }
@@ -779,12 +813,11 @@ fun MangaMigrateScreen(
                                             Box {
                                                 BrowseRemoteCover(candidate, vm, Modifier.width(96.dp).height(140.dp))
                                                 if (candidate.inLibrary) {
-                                                    Surface(
-                                                        color = Ink.Background.copy(alpha = .9f),
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                                                    CoverCornerTag(
+                                                        shape = RoundedCornerShape(topStart = 6.dp, bottomEnd = 6.dp),
+                                                        modifier = Modifier.align(Alignment.TopStart),
                                                     ) {
-                                                        Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                                        Text(t("In library", "En biblioteca"), color = Ink.Accent, fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                     }
                                                 }
                                             }

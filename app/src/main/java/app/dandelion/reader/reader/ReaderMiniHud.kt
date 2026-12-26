@@ -9,15 +9,17 @@ import android.text.format.DateFormat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,7 +29,8 @@ import app.dandelion.reader.ui.Ink
 import java.util.Date
 
 /**
- * Minimal, unobtrusive always-on corner HUD showing page progress, local time, and battery level.
+ * Minimal, unobtrusive always-on corner HUD showing page progress, local time, and battery level
+ * rendered as clean frameless corner typography (no pill box).
  * Uses Android's sticky ACTION_BATTERY_CHANGED intent and ACTION_TIME_TICK — no extra permissions required.
  * Pass [visible] instead of conditionally unmounting so the receiver stays registered across HUD toggles.
  */
@@ -35,6 +38,8 @@ import java.util.Date
 fun ReaderMiniHud(
     progressText: String,
     visible: Boolean = true,
+    contentColor: Color? = null,
+    shadowColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -86,22 +91,23 @@ fun ReaderMiniHud(
     if (alpha <= 0.01f) return
 
     val hudDesc = t("Reading status: $label", "Estado de lectura: $label")
-    Surface(
-        color = Ink.Background.copy(alpha = .62f),
-        shape = RoundedCornerShape(8.dp),
-        modifier = modifier
-            .alpha(alpha)
-            .semantics { contentDescription = hudDesc },
-    ) {
-        Text(
-            text = label,
-            color = Ink.Text.copy(alpha = .78f),
+    val resolvedColor = contentColor ?: Ink.Text.copy(alpha = .72f)
+    val resolvedShadow = shadowColor ?: Color.Black.copy(alpha = .45f)
+    Text(
+        text = label,
+        color = resolvedColor,
+        style = TextStyle(
             fontSize = 10.5.sp,
             lineHeight = 13.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
+            letterSpacing = 0.2.sp,
+            shadow = Shadow(color = resolvedShadow, offset = Offset(0f, 1f), blurRadius = 3f),
+        ),
+        modifier = modifier
+            .alpha(alpha)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .semantics { contentDescription = hudDesc },
+    )
 }
 
 private fun formatLocalClock(context: Context): String =

@@ -272,17 +272,19 @@ fun ShelfmarkBrowseTab(
                 item(key = "sort_row", span = { GridItemSpan(maxLineSpan) }, contentType = "sort_row") {
                     val lang = LocalAppLanguage.current
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(sortOptions, key = { it.value }) { option ->
-                                val selected = searchUi.sort == option.value
-                                ShelfmarkPillChip(
+                        val sortTabs = remember(sortOptions, lang) {
+                            sortOptions.map { option ->
+                                EditorialTab(
+                                    key = option.value,
                                     label = SharedLabels.shelfmarkSortOption(option.value, option.label, lang),
-                                    selected = selected,
-                                    onSheet = false,
-                                    onClick = { vm.setSort(option.value) },
                                 )
                             }
                         }
+                        EditorialScrollableTabBar(
+                            tabs = sortTabs,
+                            selectedKey = searchUi.sort,
+                            onSelect = vm::setSort,
+                        )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 if (searchUi.loading && searchUi.books.isEmpty()) t("Searching…", "Buscando…") else t("Search results", "Resultados de búsqueda"),
@@ -690,19 +692,17 @@ private fun ShelfmarkBookTile(
                 modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3),
             )
             if (inLibrary) {
-                Surface(
-                    color = Ink.Background.copy(alpha = .9f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                CoverCornerTag(
+                    shape = RoundedCornerShape(topStart = 6.dp, bottomEnd = 6.dp),
+                    modifier = Modifier.align(Alignment.TopStart),
                 ) {
                     Text(
                         t("In library", "En la biblioteca"),
                         color = Ink.Accent,
                         fontSize = 9.sp,
-                        lineHeight = 12.sp,
+                        lineHeight = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -718,14 +718,11 @@ private fun ShelfmarkBookTile(
                     downloadItem.bucket == ShelfmarkQueueBucket.COMPLETE -> Symbols.Check
                     else -> Symbols.Download
                 }
-                Surface(
-                    Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp),
-                    color = Ink.Background.copy(alpha = .9f),
-                    shape = CircleShape,
+                CoverCornerTag(
+                    shape = RoundedCornerShape(topEnd = 6.dp, bottomStart = 6.dp),
+                    modifier = Modifier.align(Alignment.TopEnd),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(icon, downloadItem.bucket.localizedLabel(), Modifier.size(13.dp), tint = badgeColor)
-                    }
+                    Icon(icon, downloadItem.bucket.localizedLabel(), Modifier.size(12.dp), tint = badgeColor)
                 }
             }
         }
@@ -899,21 +896,18 @@ fun ShelfmarkReleasesSheet(
                                 Text(chips, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                             }
                             if (matchedLibraryBook != null) {
-                                Spacer(Modifier.height(8.dp))
-                                Surface(
-                                    onClick = { dismiss(); onOpenLibraryBook(matchedLibraryBook) },
-                                    color = Ink.Accent.copy(alpha = .16f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(.5.dp, Ink.Accent.copy(alpha = .45f)),
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { dismiss(); onOpenLibraryBook(matchedLibraryBook) }
+                                        .padding(vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(Symbols.Check, null, Modifier.size(13.dp), tint = Ink.Accent)
-                                        Text(t("In library · Open", "En la biblioteca · Abrir"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
-                                    }
+                                    Icon(Symbols.Check, null, Modifier.size(14.dp), tint = Ink.Accent)
+                                    Text(t("In library · Open", "En la biblioteca · Abrir"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                    Icon(Symbols.Forward, null, Modifier.size(13.dp), tint = Ink.Accent)
                                 }
                             }
                         }
@@ -1030,71 +1024,96 @@ fun ShelfmarkReleasesSheet(
                             color = Ink.Error,
                         )
                     } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(sources, key = { it.name }) { source ->
-                                ShelfmarkPillChip(
-                                    label = source.displayName,
-                                    selected = ui.selectedSource == source.name,
-                                    onSheet = true,
-                                    onClick = { vm.selectReleaseSource(source.name) },
-                                )
-                            }
-                        }
+                        EditorialScrollableTabBar(
+                            tabs = sources.map { EditorialTab(it.name, it.displayName) },
+                            selectedKey = ui.selectedSource.orEmpty(),
+                            onSelect = vm::selectReleaseSource,
+                        )
                     }
                 }
             }
 
-            // Format, sort & provider filter chips once releases load
+            // Consolidated borderless filter bar (Sort / Format / Provider) — zero stacked pill rows
             if (!ui.loading && ui.releases.isNotEmpty()) {
                 item(key = "filters") {
-                    Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(ShelfmarkReleaseSort.entries, key = { "sort_${it.name}" }) { sortOption ->
-                                ShelfmarkFilterTag(
-                                    label = sortOption.localizedLabel(),
-                                    selected = ui.releaseSort == sortOption,
-                                    highlight = sortOption == ShelfmarkReleaseSort.PDF_FIRST,
-                                    onClick = { vm.setReleaseSort(sortOption) },
+                    var sortMenuOpen by remember { mutableStateOf(false) }
+                    var formatMenuOpen by remember { mutableStateOf(false) }
+                    var providerMenuOpen by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        InlineDropdownTrigger(
+                            label = ui.releaseSort.localizedLabel(),
+                            active = ui.releaseSort != ShelfmarkReleaseSort.PDF_FIRST,
+                            expanded = sortMenuOpen,
+                            onExpand = { sortMenuOpen = true },
+                            onDismiss = { sortMenuOpen = false },
+                        ) {
+                            ShelfmarkReleaseSort.entries.forEach { sortOption ->
+                                val active = ui.releaseSort == sortOption
+                                DropdownMenuItem(
+                                    text = { Text(sortOption.localizedLabel(), color = if (active) Ink.Accent else Ink.Text) },
+                                    trailingIcon = if (active) { { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) } } else null,
+                                    onClick = { sortMenuOpen = false; vm.setReleaseSort(sortOption) },
                                 )
                             }
                         }
                         if (formats.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item(key = "fmt_all") {
-                                    ShelfmarkFilterTag(
-                                        label = t("All (${ui.releases.size})", "Todos (${ui.releases.size})"),
-                                        selected = ui.formatFilter == ShelfmarkReleasesUi.ALL_FILTER,
-                                        highlight = false,
-                                        onClick = { vm.setFormatFilter(ShelfmarkReleasesUi.ALL_FILTER) },
-                                    )
-                                }
-                                items(formats, key = { "fmt_$it" }) { fmt ->
+                            val fmtLabel = if (ui.formatFilter == ShelfmarkReleasesUi.ALL_FILTER) {
+                                t("Format: All", "Formato: Todos")
+                            } else ui.formatFilter
+                            InlineDropdownTrigger(
+                                label = fmtLabel,
+                                active = ui.formatFilter != ShelfmarkReleasesUi.ALL_FILTER,
+                                expanded = formatMenuOpen,
+                                onExpand = { formatMenuOpen = true },
+                                onDismiss = { formatMenuOpen = false },
+                            ) {
+                                val allActive = ui.formatFilter == ShelfmarkReleasesUi.ALL_FILTER
+                                DropdownMenuItem(
+                                    text = { Text(t("All (${ui.releases.size})", "Todos (${ui.releases.size})"), color = if (allActive) Ink.Accent else Ink.Text) },
+                                    trailingIcon = if (allActive) { { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) } } else null,
+                                    onClick = { formatMenuOpen = false; vm.setFormatFilter(ShelfmarkReleasesUi.ALL_FILTER) },
+                                )
+                                formats.forEach { fmt ->
                                     val count = ui.releases.count { it.displayFormat.ifBlank { "OTHER" } == fmt }
-                                    ShelfmarkFilterTag(
-                                        label = "$fmt ($count)",
-                                        selected = ui.formatFilter == fmt,
-                                        highlight = fmt == "PDF",
-                                        onClick = { vm.setFormatFilter(fmt) },
+                                    val active = ui.formatFilter == fmt
+                                    DropdownMenuItem(
+                                        text = { Text("$fmt ($count)", color = if (active) Ink.Accent else Ink.Text) },
+                                        trailingIcon = if (active) { { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) } } else null,
+                                        onClick = { formatMenuOpen = false; vm.setFormatFilter(fmt) },
                                     )
                                 }
                             }
                         }
                         if (indexers.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item(key = "idx_all") {
-                                    ShelfmarkFilterTag(
-                                        label = t("All providers", "Todos los proveedores"),
-                                        selected = ui.indexerFilter == ShelfmarkReleasesUi.ALL_FILTER,
-                                        highlight = false,
-                                        onClick = { vm.setIndexerFilter(ShelfmarkReleasesUi.ALL_FILTER) },
-                                    )
-                                }
-                                items(indexers.take(15), key = { "idx_$it" }) { idx ->
-                                    ShelfmarkFilterTag(
-                                        label = idx,
-                                        selected = ui.indexerFilter == idx,
-                                        highlight = false,
-                                        onClick = { vm.setIndexerFilter(idx) },
+                            val idxLabel = if (ui.indexerFilter == ShelfmarkReleasesUi.ALL_FILTER) {
+                                t("Provider: All", "Proveedor: Todos")
+                            } else ui.indexerFilter
+                            InlineDropdownTrigger(
+                                label = idxLabel,
+                                active = ui.indexerFilter != ShelfmarkReleasesUi.ALL_FILTER,
+                                expanded = providerMenuOpen,
+                                onExpand = { providerMenuOpen = true },
+                                onDismiss = { providerMenuOpen = false },
+                            ) {
+                                val allActive = ui.indexerFilter == ShelfmarkReleasesUi.ALL_FILTER
+                                DropdownMenuItem(
+                                    text = { Text(t("All providers", "Todos los proveedores"), color = if (allActive) Ink.Accent else Ink.Text) },
+                                    trailingIcon = if (allActive) { { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) } } else null,
+                                    onClick = { providerMenuOpen = false; vm.setIndexerFilter(ShelfmarkReleasesUi.ALL_FILTER) },
+                                )
+                                indexers.take(15).forEach { idx ->
+                                    val active = ui.indexerFilter == idx
+                                    DropdownMenuItem(
+                                        text = { Text(idx, color = if (active) Ink.Accent else Ink.Text) },
+                                        trailingIcon = if (active) { { Icon(Symbols.Check, null, Modifier.size(16.dp), tint = Ink.Accent) } } else null,
+                                        onClick = { providerMenuOpen = false; vm.setIndexerFilter(idx) },
                                     )
                                 }
                             }
@@ -1835,78 +1854,6 @@ private fun ShelfmarkActivityRow(
         }
         if (showDivider) {
             HorizontalDivider(thickness = .5.dp, color = Ink.Line.copy(alpha = .35f))
-        }
-    }
-}
-
-@Composable
-private fun ShelfmarkPillChip(
-    label: String,
-    selected: Boolean,
-    onSheet: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val container = when {
-        selected -> Ink.Accent.copy(alpha = .18f)
-        onSheet -> Ink.Raised.copy(alpha = .55f)
-        else -> Ink.Surface
-    }
-    val border = if (selected) Ink.Accent.copy(alpha = .5f) else Ink.Line.copy(alpha = .6f)
-    Surface(
-        onClick = onClick,
-        color = container,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(.5.dp, border),
-        modifier = Modifier.heightIn(min = 40.dp).semantics { this.selected = selected },
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-            Text(
-                label,
-                color = if (selected) Ink.Accent else Ink.Text,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ShelfmarkFilterTag(
-    label: String,
-    selected: Boolean,
-    highlight: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = when {
-        selected -> Ink.Accent.copy(alpha = .18f)
-        else -> Ink.Raised.copy(alpha = .35f)
-    }
-    val border = when {
-        selected -> Ink.Accent.copy(alpha = .5f)
-        highlight -> Ink.Accent.copy(alpha = .4f)
-        else -> Ink.Line.copy(alpha = .55f)
-    }
-    val fg = when {
-        selected -> Ink.Accent
-        highlight -> Ink.Accent
-        else -> Ink.Muted
-    }
-    Surface(
-        onClick = onClick,
-        color = bg,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(.5.dp, border),
-        modifier = Modifier.heightIn(min = 38.dp).semantics { this.selected = selected },
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
-            Text(
-                label,
-                color = fg,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

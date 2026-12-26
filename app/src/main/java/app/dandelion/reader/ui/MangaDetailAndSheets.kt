@@ -256,11 +256,14 @@ fun MangaSeriesDetailScreen(
                                     if (creator.isNotBlank()) {
                                         Text(creator, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(color = Ink.Raised, shape = RoundedCornerShape(6.dp)) {
-                                            Text(series.localizedStatusLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
-                                        }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            series.localizedStatusLabel(),
+                                            color = Ink.Accent,
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
                                         if (series.sourceName.isNotBlank()) {
+                                            Text("·", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
                                             Text(series.sourceName, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
@@ -268,98 +271,50 @@ fun MangaSeriesDetailScreen(
                             }
                         }
 
-                        // Library / Shelves pills
+                        // Clean editorial icon-over-label action bar (no bordered pills)
                         item(key = "actions", contentType = "actions") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(bottom = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Surface(
-                                    onClick = {
-                                        if (!series.inLibrary && allCategories.size > 1) {
-                                            showCategoriesSheet = true
-                                        } else {
-                                            val defaultIds = allCategories.filter { it.isDefault }.map { it.id }.toSet()
-                                            vm.toggleSeriesInLibrary(series.id, series.inLibrary, defaultIds)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (series.inLibrary) Ink.Accent.copy(alpha = .14f) else Ink.Surface,
-                                    border = BorderStroke(
-                                        .5.dp,
-                                        if (series.inLibrary) Ink.Accent.copy(alpha = .45f) else Ink.Line.copy(alpha = .7f),
-                                    ),
-                                    modifier = Modifier.height(38.dp),
+                            Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                                HorizontalDivider(color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 13.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            if (series.inLibrary) Symbols.Check else Symbols.Add,
-                                            null,
-                                            Modifier.size(15.dp),
-                                            tint = if (series.inLibrary) Ink.Accent else Ink.Muted,
-                                        )
-                                        Text(
-                                            if (series.inLibrary) t("In library", "En la biblioteca") else t("Add to library", "Añadir a la biblioteca"),
-                                            color = if (series.inLibrary) Ink.Accent else Ink.Text,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
+                                    SeriesActionBarButton(
+                                        icon = if (series.inLibrary) Symbols.Check else Symbols.Add,
+                                        label = if (series.inLibrary) t("In library", "En la biblioteca") else t("Add to library", "Añadir"),
+                                        active = series.inLibrary,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            if (!series.inLibrary && allCategories.size > 1) {
+                                                showCategoriesSheet = true
+                                            } else {
+                                                val defaultIds = allCategories.filter { it.isDefault }.map { it.id }.toSet()
+                                                vm.toggleSeriesInLibrary(series.id, series.inLibrary, defaultIds)
+                                            }
+                                        },
+                                    )
+                                    if (allCategories.isNotEmpty()) {
+                                        val shelfNames = allCategories.filter { it.id in detail.categoryIds }.map { it.name }
+                                        SeriesActionBarButton(
+                                            icon = Symbols.Shelf,
+                                            label = if (shelfNames.isEmpty()) t("Shelves", "Estanterías") else shelfNames.joinToString(", "),
+                                            active = shelfNames.isNotEmpty(),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { showCategoriesSheet = true },
                                         )
                                     }
+                                    val currentModeLabel = series.preferredReaderMode
+                                        ?.let { runCatching { MangaReaderMode.valueOf(it) }.getOrNull()?.localizedLabel() }
+                                        ?: t("Auto", "Auto")
+                                    SeriesActionBarButton(
+                                        icon = Symbols.Book,
+                                        label = currentModeLabel,
+                                        active = series.preferredReaderMode != null,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { showReaderModeSheet = true },
+                                    )
                                 }
-                                if (allCategories.isNotEmpty()) {
-                                    val shelfNames = allCategories.filter { it.id in detail.categoryIds }.map { it.name }
-                                    Surface(
-                                        onClick = { showCategoriesSheet = true },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = Ink.Surface,
-                                        border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
-                                        modifier = Modifier.height(38.dp).weight(1f, fill = false),
-                                    ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 13.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(
-                                                Symbols.Shelf,
-                                                null,
-                                                Modifier.size(15.dp),
-                                                tint = if (shelfNames.isNotEmpty()) Ink.Accent else Ink.Muted,
-                                            )
-                                            Text(
-                                                if (shelfNames.isEmpty()) t("Shelves", "Estanterías") else shelfNames.joinToString(", "),
-                                                color = Ink.Text,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                                val currentModeLabel = series.preferredReaderMode
-                                    ?.let { runCatching { MangaReaderMode.valueOf(it) }.getOrNull()?.localizedLabel() }
-                                    ?: t("Auto", "Auto")
-                                Surface(
-                                    onClick = { showReaderModeSheet = true },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Ink.Surface,
-                                    border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .7f)),
-                                    modifier = Modifier.height(38.dp),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(Symbols.Book, null, Modifier.size(14.dp), tint = Ink.Muted)
-                                        Text(currentModeLabel, color = Ink.Text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                    }
-                                }
+                                HorizontalDivider(color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
                             }
                         }
 
@@ -393,22 +348,14 @@ fun MangaSeriesDetailScreen(
                                         }
                                     }
                                     if (series.genres.isNotEmpty()) {
-                                        CompactChipFlowRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
-                                            series.genres.forEach { genre ->
-                                                Surface(
-                                                    onClick = {
-                                                        vm.search(genre)
-                                                        vm.destination(MangaDestination.LIBRARY)
-                                                        onBack()
-                                                    },
-                                                    color = Ink.Surface,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    border = BorderStroke(.5.dp, Ink.Line.copy(alpha = .5f)),
-                                                ) {
-                                                    Text(genre, color = Ink.Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
-                                                }
-                                            }
-                                        }
+                                        InlineTappableMetadataRow(
+                                            items = series.genres,
+                                            onClickItem = { genre ->
+                                                vm.search(genre)
+                                                vm.destination(MangaDestination.LIBRARY)
+                                                onBack()
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -847,17 +794,12 @@ fun MangaDisplayFilterSheet(
         Text(t("Display, sort & filter", "Vista, orden y filtros"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             Text(t("Layout", "Diseño"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to t("List", "Lista"), 2 to "2 col", 3 to "3 col", 4 to "4 col").forEach { (cols, label) ->
-                        FilterChip(
-                            selected = ui.gridColumns == cols,
-                            onClick = { vm.setGridColumns(cols) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
+            SegmentedRowPicker(
+                options = listOf(0, 2, 3, 4),
+                selected = ui.gridColumns,
+                labelOf = { cols -> if (cols == 0) t("List", "Lista") else "$cols col" },
+                onSelect = vm::setGridColumns,
+            )
 
             Text(t("Sort by", "Ordenar por"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
             MangaSort.entries.forEach { sort ->
@@ -894,29 +836,50 @@ fun MangaDisplayFilterSheet(
                 Switch(ui.filter.pushCaughtUpToBottom, onCheckedChange = null)
             }
 
-            Text(t("Filter", "Filtrar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-            CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
-                FilterChip(selected = ui.filter.unreadOnly, onClick = { vm.setUnreadOnly(!ui.filter.unreadOnly) }, label = { Text(t("Unread only", "Solo sin leer")) })
-                FilterChip(selected = ui.filter.downloadedOnly, onClick = { vm.setDownloadedOnly(!ui.filter.downloadedOnly) }, label = { Text(t("Downloaded only", "Solo descargados")) })
-                FilterChip(selected = ui.filter.bookmarkedOnly, onClick = { vm.setBookmarkedOnly(!ui.filter.bookmarkedOnly) }, label = { Text(t("Bookmarked", "Marcados")) })
-                MangaStatusFilter.entries.filter { it != MangaStatusFilter.ALL }.forEach { status ->
-                    FilterChip(
-                        selected = ui.filter.status == status,
-                        onClick = { vm.setStatusFilter(if (ui.filter.status == status) MangaStatusFilter.ALL else status) },
-                        label = { Text(status.localizedLabel()) },
-                    )
-                }
-            }
+            Text(t("Filter", "Filtrar"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
+            ReaderSettingsSwitchRow(
+                title = t("Unread only", "Solo sin leer"),
+                subtitle = t("Show series with unread chapters", "Muestra series con capítulos sin leer"),
+                checked = ui.filter.unreadOnly,
+                onCheckedChange = vm::setUnreadOnly,
+            )
+            ReaderSettingsSwitchRow(
+                title = t("Downloaded only", "Solo descargados"),
+                subtitle = t("Show series with offline chapters on this device", "Muestra series con capítulos descargados en este dispositivo"),
+                checked = ui.filter.downloadedOnly,
+                onCheckedChange = vm::setDownloadedOnly,
+            )
+            ReaderSettingsSwitchRow(
+                title = t("Bookmarked only", "Solo marcados"),
+                subtitle = t("Show series containing bookmarked chapters", "Muestra series con capítulos marcados"),
+                checked = ui.filter.bookmarkedOnly,
+                onCheckedChange = vm::setBookmarkedOnly,
+            )
+
+            Text(t("Status", "Estado"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 14.dp, bottom = 10.dp))
+            SegmentedRowPicker(
+                options = MangaStatusFilter.entries,
+                selected = ui.filter.status,
+                labelOf = { it.localizedLabel() },
+                onSelect = vm::setStatusFilter,
+            )
 
             if (ui.availableSources.isNotEmpty()) {
-                Text(t("By source", "Por fuente"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 10.dp))
-                CompactChipFlowRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
-                    ui.availableSources.forEach { src ->
-                        FilterChip(
-                            selected = ui.filter.sourceName == src,
-                            onClick = { vm.setSourceFilter(if (ui.filter.sourceName == src) "" else src) },
-                            label = { Text(src) },
-                        )
+                Text(t("By source", "Por fuente"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
+                ui.availableSources.forEachIndexed { idx, src ->
+                    val active = ui.filter.sourceName == src
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.setSourceFilter(if (active) "" else src) }
+                            .padding(vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(src, Modifier.weight(1f), color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (active) Icon(Symbols.Check, t("Selected", "Seleccionado"), Modifier.size(17.dp), tint = Ink.Accent)
+                    }
+                    if (idx < ui.availableSources.lastIndex) {
+                        HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
                     }
                 }
             }
@@ -1143,28 +1106,19 @@ fun MangaSettingsSheet(
             Spacer(Modifier.height(10.dp))
             MangaReaderModePicker(prefs.mangaReaderMode, vm::setDefaultReaderMode)
 
-            Spacer(Modifier.height(16.dp))
-            Surface(
-                color = Ink.Raised.copy(alpha = .55f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().clickable { dismiss(); onOpenStats() },
-            ) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Symbols.History, null, Modifier.size(18.dp), tint = Ink.Accent)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(t("Reading statistics & history", "Estadísticas e historial de lectura"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-                        val hint = if (history.totalDurationMs > 0L) {
-                            t(
-                                "${formatReadingDuration(history.totalDurationMs)} total · ${history.streakDays}d streak",
-                                "${formatReadingDuration(history.totalDurationMs)} en total · racha de ${history.streakDays}d",
-                            )
-                        } else t("Books & manga sessions unified", "Sesiones de libros y manga unificadas")
-                        Text(hint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Accent)
-                }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
+            val historyHint = if (history.totalDurationMs > 0L) {
+                t(
+                    "${formatReadingDuration(history.totalDurationMs)} total · ${history.streakDays}d streak",
+                    "${formatReadingDuration(history.totalDurationMs)} en total · racha de ${history.streakDays}d",
+                )
+            } else t("Books & manga sessions unified", "Sesiones de libros y manga unificadas")
+            ActionRow(t("Reading statistics & history", "Estadísticas e historial de lectura"), Symbols.History, historyHint) {
+                dismiss()
+                onOpenStats()
             }
+            HorizontalDivider(color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
 
             SectionLabel("Suwayomi-Server")
             if (servers.size > 1) {
@@ -1271,6 +1225,39 @@ fun MangaSettingsSheet(
             onClear = vm::clearServerDownloader,
             onDequeue = vm::dequeueServerDownload,
             dismiss = { showServerQueue = false },
+        )
+    }
+}
+
+@Composable
+private fun SeriesActionBarButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (active) Ink.Accent else Ink.Muted,
+            modifier = Modifier.size(19.dp),
+        )
+        Text(
+            text = label,
+            color = if (active) Ink.Accent else Ink.Text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
