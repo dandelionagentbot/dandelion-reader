@@ -17,6 +17,16 @@ data class TitleTextSpan(
     val yNorm: Float = 0f,
     val widthNorm: Float = 0f,
     val heightNorm: Float = 0f,
+    val isItalic: Boolean = false,
+    val isRotated: Boolean = false,
+)
+
+data class ExtractedTitleBlock(
+    val title: String,
+    val minYNorm: Float,
+    val maxYNorm: Float,
+    val fontSizePt: Float,
+    val endLineIndex: Int,
 )
 
 /**
@@ -211,13 +221,14 @@ object LocalTitleExtractor {
         if (URL_RE.matches(s)) return null
         if (DOI_OR_ARXIV_RE.matches(s)) return null
         if (OPAQUE_ID_RE.matches(s) && !s.contains(' ')) return null
+        if (s.contains('_') && !s.contains(' ') && s.length <= 48) return null
         val lower = s.lowercase(Locale.ROOT)
         if (lower in JUNK_EXACT) return null
         if (JUNK_PREFIXES.any { lower.startsWith(it) }) return null
         return s
     }
 
-    private fun chooseBetterMetadataTitle(xmp: String?, info: String?): String? {
+    internal fun chooseBetterMetadataTitle(xmp: String?, info: String?): String? {
         if (xmp == null) return info
         if (info == null) return xmp
         if (xmp.equals(info, ignoreCase = true)) return xmp
@@ -236,9 +247,13 @@ object LocalTitleExtractor {
         val heightNorm: Float,
     )
 
-    fun extractTitleFromFirstPage(spans: List<TitleTextSpan>): String? {
+    fun extractTitleFromFirstPage(spans: List<TitleTextSpan>): String? =
+        extractTitleBlockFromFirstPage(spans)?.title
+
+    fun extractTitleBlockFromFirstPage(spans: List<TitleTextSpan>): ExtractedTitleBlock? {
         if (spans.isEmpty()) return null
         val cleanedSpans = spans
+            .filterNot { it.isRotated }
             .mapNotNull { span ->
                 val t = repairPdfMojibake(span.text).replace(WHITESPACE_RE, " ").trim()
                 if (t.isEmpty() || !span.fontSizePt.isFinite() || span.fontSizePt <= 1f) null
@@ -254,7 +269,7 @@ object LocalTitleExtractor {
         val upperLines = lines.filter { it.yNorm <= 0.72f }.ifEmpty { lines }
 
         // Candidate lines eligible to seed a title block.
-        val candidates = upperLines.filterIndexed { idx, line ->
+        val candidates = upperLines.filterIndexed { _, line ->
             isEligibleTitleSeed(line, bodyFontSize, isVeryTop = line.yNorm < 0.08f, hasMultipleLines = lines.size > 1)
         }
         if (candidates.isEmpty()) return null
@@ -276,6 +291,7 @@ object LocalTitleExtractor {
         titleLines += seed
         var prev = seed
         var totalChars = seed.text.length
+        var endLineIdx = seedIdxInLines
 
         for (i in (seedIdxInLines + 1) until lines.size) {
             if (titleLines.size >= 5 || totalChars >= 220) break
@@ -290,10 +306,20 @@ object LocalTitleExtractor {
             titleLines += next
             totalChars += next.text.length + 1
             prev = next
+            endLineIdx = i
         }
 
         val joined = joinTitleLines(titleLines.map { it.text })
-        return validateExtractedPageTitle(joined)
+        val validated = validateExtractedPageTitle(joined) ?: return null
+        val minY = titleLines.minOf { it.yNorm }
+        val maxY = titleLines.maxOf { it.yNorm + it.heightNorm }
+        return ExtractedTitleBlock(
+            title = validated,
+            minYNorm = minY,
+            maxYNorm = maxY,
+            fontSizePt = seed.fontSizePt,
+            endLineIndex = endLineIdx,
+        )
     }
 
     private fun buildVisualLines(spans: List<TitleTextSpan>): List<VisualLine> {
@@ -436,7 +462,7 @@ object LocalTitleExtractor {
         return cleaned
     }
 
-    private fun unescapeXmlEntities(raw: String): String {
+    internal fun unescapeXmlEntities(raw: String): String {
         if (!raw.contains('&')) return raw
         val numericReplaced = Regex("&#(x?[0-9A-Fa-f]+);").replace(raw) { m ->
             val token = m.groupValues[1]

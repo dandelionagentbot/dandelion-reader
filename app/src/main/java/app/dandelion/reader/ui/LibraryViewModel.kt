@@ -574,13 +574,29 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         series: String,
         tagsText: String,
         description: String,
+        publisher: String? = null,
     ) {
         viewModelScope.launch {
             try {
                 val authors = authorsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
                 val tags = tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                repository.updateLocalBookMetadata(id, title, authors, series, tags, description)
+                repository.updateLocalBookMetadata(id, title, authors, series, tags, description, publisher)
                 message.value = tr("Updated book details", "Detalles del libro actualizados")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun refreshLocalBookMetadata(id: String) {
+        viewModelScope.launch {
+            try {
+                val updated = repository.refreshLocalBookMetadata(id)
+                if (updated != null) {
+                    message.value = tr("Refreshed metadata", "Metadatos actualizados")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

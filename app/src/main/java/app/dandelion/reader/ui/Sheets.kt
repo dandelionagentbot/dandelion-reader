@@ -180,8 +180,10 @@ fun BookDetailSheet(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    val pubYear = LocalBookMetadataExtractor.formatPublicationYear(item.book.publishedAt, item.book.seenAt)
                     val metaBits = buildList {
                         if (item.book.publisher.isNotBlank()) add(item.book.publisher)
+                        if (pubYear != null && !item.book.publisher.contains(pubYear)) add(pubYear)
                         if (item.book.language.isNotBlank()) add(item.book.language.uppercase(Locale.ROOT))
                         if (item.book.isbn.isNotBlank()) add("ISBN ${item.book.isbn}")
                     }
@@ -297,7 +299,8 @@ fun BookDetailSheet(
                     }
                 }
                 if (item.book.isLocal) {
-                    ActionRow(t("Edit details", "Editar detalles"), Symbols.Edit, t("Title, author, series, and tags", "Título, autor, serie y etiquetas")) { editingLocal = true }
+                    ActionRow(t("Edit details", "Editar detalles"), Symbols.Edit, t("Title, author, venue, series, and tags", "Título, autor, editorial, serie y etiquetas")) { editingLocal = true }
+                    ActionRow(t("Refresh metadata", "Actualizar metadatos"), Symbols.Refresh, t("Re-extract authors, abstract, and cover", "Volver a extraer autores, resumen y portada")) { vm.refreshLocalBookMetadata(item.book.id) }
                     ActionRow(t("Remove from library", "Quitar de la biblioteca"), Symbols.Delete, formatBytes(maxOf(item.book.pdfBytes, item.book.epubBytes))) { confirmRemoveLocal = true }
                 } else if (local) {
                     val alternateFormat = availableFormats.firstOrNull { it != activeFormat }
@@ -346,7 +349,12 @@ fun BookDetailSheet(
     if (confirmRemoveLocal) {
         AlertDialog(
             onDismissRequest = { confirmRemoveLocal = false },
-            title = { Text(t("Remove local PDF?", "¿Quitar el PDF local?")) },
+            title = {
+                Text(
+                    if (item.format == BookFormat.EPUB) t("Remove local EPUB?", "¿Quitar el EPUB local?")
+                    else t("Remove local PDF?", "¿Quitar el PDF local?"),
+                )
+            },
             text = {
                 Text(
                     t(
@@ -371,8 +379,8 @@ fun BookDetailSheet(
         EditLocalBookMetadataDialog(
             book = item.book,
             onDismiss = { editingLocal = false },
-            onSave = { title, authors, series, tags, description ->
-                vm.updateLocalBookMetadata(item.book.id, title, authors, series, tags, description)
+            onSave = { title, authors, publisher, series, tags, description ->
+                vm.updateLocalBookMetadata(item.book.id, title, authors, series, tags, description, publisher)
                 editingLocal = false
             },
         )
@@ -383,10 +391,11 @@ fun BookDetailSheet(
 private fun EditLocalBookMetadataDialog(
     book: BookEntity,
     onDismiss: () -> Unit,
-    onSave: (title: String, authors: String, series: String, tags: String, description: String) -> Unit,
+    onSave: (title: String, authors: String, publisher: String, series: String, tags: String, description: String) -> Unit,
 ) {
     var title by rememberSaveable(book.id) { mutableStateOf(book.title) }
     var authors by rememberSaveable(book.id) { mutableStateOf(book.author) }
+    var publisher by rememberSaveable(book.id) { mutableStateOf(book.publisher) }
     var series by rememberSaveable(book.id) { mutableStateOf(book.series) }
     var tags by rememberSaveable(book.id) { mutableStateOf(book.tags.joinToString(", ")) }
     var description by rememberSaveable(book.id) { mutableStateOf(book.description) }
@@ -413,6 +422,13 @@ private fun EditLocalBookMetadataDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
+                    value = publisher,
+                    onValueChange = { publisher = it },
+                    label = { Text(t("Publisher / Venue", "Editorial / Publicación")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     value = series,
                     onValueChange = { series = it },
                     label = { Text(t("Series", "Serie")) },
@@ -429,7 +445,7 @@ private fun EditLocalBookMetadataDialog(
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
-                    label = { Text(t("Notes / description", "Notas / descripción")) },
+                    label = { Text(t("Abstract / description", "Resumen / descripción")) },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
@@ -438,7 +454,7 @@ private fun EditLocalBookMetadataDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(title, authors, series, tags, description) },
+                onClick = { onSave(title, authors, publisher, series, tags, description) },
                 enabled = title.isNotBlank(),
             ) { Text(t("Save", "Guardar"), color = Ink.Accent) }
         },

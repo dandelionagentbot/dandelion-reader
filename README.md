@@ -10,7 +10,7 @@ Installable releases for **Windows (`.exe` installer)**, **Linux (`.AppImage` & 
 - **Books Library (Calibre-Web OPDS + Local PDFs)**
   - Multi-server support with backup routes (LAN, Tailscale, public HTTPS) and incremental OPDS sync with `ETag` / `Last-Modified` validators.
   - Flexible library views: **List / 2–4 column grid density**, **Series grouping**, **6 sort orders** (Alphabetical, Last read, Recently added, Author, Series, Unread first), combinable multi-filters (Status, Downloaded, Author, Series, Tag), offline search, and a draggable **fast-scroll thumb**.
-  - Import and read local device PDFs & EPUBs (`OpenDocument`, `ACTION_VIEW`, `ACTION_SEND`) without connecting a server—automatically extracting real document titles from XMP / PDF Info metadata or first-page typography (Zotero-style) with clean filename fallback.
+  - Import and read local device PDFs & EPUBs (`OpenDocument`, `ACTION_VIEW`, `ACTION_SEND`) without connecting a server—automatically extracting rich bibliographic metadata (titles, multi-column authors, abstracts, venues/publishers, series, tags/keywords, language, ISBNs, and publication years) from XMP, PDF Info, EPUB OPF, first-page paper typography, and identifier-gated arXiv/Crossref lookup, paired with crisp 2:3 archival paper cover framing and editorial fallback covers.
 - **Shelfmark Browse Integration (Books mode)**
   - Search books across configured metadata providers, inspect native PDF/EPUB releases by source, format, and indexer, monitor live download activity, and retry failed downloads on alternate providers.
   - **"In library"** badges on matching titles, automatic incremental OPDS refresh when downloads complete, and one-tap **Open in Library**.

@@ -38,6 +38,8 @@ class LibraryRepository(
     val preferences: Preferences,
     private val scope: CoroutineScope,
     private val onPdfRemoved: ((String, File) -> Unit)? = null,
+    private val academicLookup: AcademicMetadataLookup = AcademicMetadataLookup(),
+    private val pdfValidator: PdfValidator = AndroidPdfValidator(),
 ) {
     private val syncMutex = Mutex()
     private val progressMutex = Mutex()
@@ -395,7 +397,7 @@ class LibraryRepository(
     // Derive storage paths locally, including when recovering an interrupted promotion.
     private fun storedFile(id: String) = bookFile(id, BookFormat.EPUB).takeIf { it.isFile } ?: pdfFile(id)
 
-    private fun validateBook(file: File) = if (file.extension == "epub") EpubBook.validate(file) else AndroidPdfValidator().validate(file)
+    private fun validateBook(file: File) = if (file.extension == "epub") EpubBook.validate(file) else pdfValidator.validate(file)
 
     fun deletePartialFiles(id: String) {
         for (format in BookFormat.entries) {
@@ -496,7 +498,7 @@ class LibraryRepository(
             if (copied < 16L) throw InvalidPdfException("The selected file is not a valid PDF.")
             val isZip = temp.inputStream().use { it.read() == 0x50 && it.read() == 0x4b }
             val format = if (isZip) BookFormat.EPUB else BookFormat.PDF
-            if (isZip) EpubBook.validate(temp) else AndroidPdfValidator().validate(temp)
+            if (isZip) EpubBook.validate(temp) else pdfValidator.validate(temp)
             val contentHash = digest.digest().joinToString("") { "%02x".format(it) }
             val bookId = "local:${contentHash.take(24)}"
             val destination = bookFile(bookId, format)
@@ -512,42 +514,70 @@ class LibraryRepository(
             }
             val epub = if (isZip) EpubBook.open(destination) else null
             try {
-                val info = if (isZip) null else PdfDocumentTools.readInfo(destination, context)
-                val title = if (epub != null) {
-                    LocalTitleExtractor.resolveEpubTitle(epub.title, displayName)
+                val extracted = if (epub != null) {
+                    epub.extractMetadata(displayName)
                 } else {
-                    info?.title ?: displayName
+                    PdfDocumentTools.readRichMetadata(destination, displayName, context)
                 }
-                val authors = epub?.authors ?: info?.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
+                val title = existing?.title?.takeIf { existing.revision.startsWith("edited:") && it.isNotBlank() }
+                    ?: extracted.title
+                val authors = existing?.authors?.takeIf { existing.revision.startsWith("edited:") || it.isNotEmpty() }
+                    ?: extracted.authors
+                val description = existing?.description?.takeIf { it.isNotBlank() } ?: extracted.description
+                val tags = existing?.tags?.takeIf { it.isNotEmpty() } ?: extracted.tags
+                val series = existing?.series?.takeIf { it.isNotBlank() } ?: extracted.series
+                val publisher = existing?.publisher?.takeIf { it.isNotBlank() } ?: extracted.publisher
+                val language = existing?.language?.takeIf { it.isNotBlank() } ?: extracted.language
+                val isbn = existing?.isbn?.takeIf { it.isNotBlank() } ?: extracted.isbn
+                val now = System.currentTimeMillis()
+                val publishedAt = extracted.publishedAt.takeIf { it > 0L }
+                    ?: existing?.publishedAt?.takeIf { it > 0L }
+                    ?: now
                 val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: if (epub != null) {
                     epub.cover?.let { path -> runCatching {
                         File(coverDirectory, "local-${stableHash(bookId).take(16)}.img").apply { writeBytes(epub.image(path)) }.path
                     }.getOrNull() }
                 } else renderLocalCover(bookId, destination)?.path
-                val searchText = normalizeSearch("$title ${authors.joinToString(" ")} local")
-                val now = System.currentTimeMillis()
+                val searchText = LocalBookMetadataExtractor.buildSearchText(
+                    title = title,
+                    authors = authors,
+                    tags = tags,
+                    series = series,
+                    publisher = publisher,
+                    isbn = isbn,
+                    language = language,
+                    description = description,
+                    includeLocalToken = true,
+                )
+                val initialRevision = existing?.revision?.takeIf { it.startsWith("edited:") } ?: contentHash.take(12)
                 val entity = BookEntity(
                     id = bookId,
                     libraryKey = LOCAL_LIBRARY_KEY,
                     remoteId = bookId,
                     title = title,
                     authors = authors,
-                    description = existing?.description.orEmpty(),
-                    tags = existing?.tags.orEmpty(),
-                    series = existing?.series.orEmpty(),
+                    description = description,
+                    tags = tags,
+                    series = series,
                     coverUrl = null,
                     coverPath = coverPath,
                     pdfUrl = null,
                     pdfBytes = if (isZip) 0 else destination.length(),
                     epubBytes = if (isZip) destination.length() else 0,
-                    revision = contentHash.take(12),
+                    revision = initialRevision,
                     searchText = searchText,
                     seenAt = now,
                     available = true,
-                    publishedAt = existing?.publishedAt?.takeIf { it > 0L } ?: now,
+                    publishedAt = publishedAt,
+                    language = language,
+                    publisher = publisher,
+                    isbn = isbn,
                     formats = listOf(format.name),
                 )
                 dao.upsertBooks(listOf(entity))
+                if (extracted.hasAcademicIdentifier && !initialRevision.startsWith("edited:")) {
+                    scheduleAcademicEnrichment(bookId, initialRevision, extracted, displayName)
+                }
                 entity
             } finally {
                 epub?.close()
@@ -561,6 +591,111 @@ class LibraryRepository(
         }
     }
 
+    private fun scheduleAcademicEnrichment(
+        bookId: String,
+        expectedRevision: String,
+        localMeta: ExtractedBookMetadata,
+        fallbackFileName: String,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val enriched = runCatching { academicLookup.enrich(localMeta, fallbackFileName) }.getOrNull() ?: return@launch
+                val current = dao.book(bookId) ?: return@launch
+                if (current.revision != expectedRevision || current.revision.startsWith("edited:")) return@launch
+                val effectivePublishedAt = enriched.publishedAt.takeIf { it > 0L } ?: current.publishedAt
+                val searchText = LocalBookMetadataExtractor.buildSearchText(
+                    title = enriched.title,
+                    authors = enriched.authors,
+                    tags = enriched.tags,
+                    series = enriched.series,
+                    publisher = enriched.publisher,
+                    isbn = enriched.isbn,
+                    language = enriched.language,
+                    description = enriched.description,
+                    includeLocalToken = true,
+                )
+                dao.updateLocalBookFullMetadata(
+                    id = bookId,
+                    title = enriched.title,
+                    authors = enriched.authors,
+                    series = enriched.series,
+                    tags = enriched.tags,
+                    description = enriched.description,
+                    publisher = enriched.publisher,
+                    language = enriched.language,
+                    isbn = enriched.isbn,
+                    publishedAt = effectivePublishedAt,
+                    revision = "${expectedRevision.take(12)}-enriched",
+                    searchText = searchText,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best-effort enrichment never crashes background teardown.
+            }
+        }
+    }
+
+    suspend fun refreshLocalBookMetadata(id: String): BookEntity? = withContext(Dispatchers.IO) {
+        val current = dao.book(id) ?: return@withContext null
+        if (!current.isLocal) return@withContext current
+        val file = localPdf(id) ?: return@withContext null
+        val isEpub = BookFormat.fromPath(file.path) == BookFormat.EPUB
+        val fallbackName = current.title.ifBlank { file.name }
+        val localExtracted = if (isEpub) {
+            EpubBook.open(file).use { it.extractMetadata(fallbackName) }
+        } else {
+            PdfDocumentTools.readRichMetadata(file, fallbackName, context)
+        }
+        val finalMeta = if (localExtracted.hasAcademicIdentifier) {
+            runCatching { academicLookup.enrich(localExtracted, fallbackName) }.getOrNull() ?: localExtracted
+        } else {
+            localExtracted
+        }
+        val nextCover = if (isEpub) {
+            EpubBook.open(file).use { epub ->
+                epub.cover?.let { path ->
+                    runCatching {
+                        File(coverDirectory, "local-${stableHash(id).take(16)}.img").apply { writeBytes(epub.image(path)) }.path
+                    }.getOrNull()
+                }
+            }
+        } else {
+            renderLocalCover(id, file)?.path
+        }
+        val effectivePublishedAt = finalMeta.publishedAt.takeIf { it > 0L } ?: current.publishedAt
+        val nextRevision = "refreshed:${System.currentTimeMillis()}"
+        val searchText = LocalBookMetadataExtractor.buildSearchText(
+            title = finalMeta.title,
+            authors = finalMeta.authors,
+            tags = finalMeta.tags,
+            series = finalMeta.series,
+            publisher = finalMeta.publisher,
+            isbn = finalMeta.isbn,
+            language = finalMeta.language,
+            description = finalMeta.description,
+            includeLocalToken = true,
+        )
+        dao.updateLocalBookFullMetadata(
+            id = id,
+            title = finalMeta.title,
+            authors = finalMeta.authors,
+            series = finalMeta.series,
+            tags = finalMeta.tags,
+            description = finalMeta.description,
+            publisher = finalMeta.publisher,
+            language = finalMeta.language,
+            isbn = finalMeta.isbn,
+            publishedAt = effectivePublishedAt,
+            revision = nextRevision,
+            searchText = searchText,
+        )
+        if (nextCover != current.coverPath) {
+            dao.setCover(id, nextCover)
+        }
+        dao.book(id)
+    }
+
     suspend fun updateLocalBookMetadata(
         id: String,
         title: String,
@@ -568,23 +703,41 @@ class LibraryRepository(
         series: String,
         tags: List<String>,
         description: String,
+        publisher: String? = null,
     ) = withContext(Dispatchers.IO) {
+        val current = dao.book(id)
         val cleanTitle = title.trim().ifBlank { "Untitled" }
         val cleanAuthors = authors.map { it.trim() }.filter { it.isNotBlank() }
         val cleanSeries = series.trim()
         val cleanTags = tags.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val cleanDescription = description.trim()
-        val searchText = normalizeSearch(
-            listOf(cleanTitle, cleanAuthors.joinToString(" "), cleanTags.joinToString(" "), cleanSeries, cleanDescription, "local")
-                .joinToString(" "),
+        val cleanPublisher = (publisher ?: current?.publisher.orEmpty()).trim()
+        val language = current?.language.orEmpty()
+        val isbn = current?.isbn.orEmpty()
+        val publishedAt = current?.publishedAt ?: 0L
+        val searchText = LocalBookMetadataExtractor.buildSearchText(
+            title = cleanTitle,
+            authors = cleanAuthors,
+            tags = cleanTags,
+            series = cleanSeries,
+            publisher = cleanPublisher,
+            isbn = isbn,
+            language = language,
+            description = cleanDescription,
+            includeLocalToken = true,
         )
-        dao.updateLocalBookMetadata(
+        dao.updateLocalBookFullMetadata(
             id = id,
             title = cleanTitle,
             authors = cleanAuthors,
             series = cleanSeries,
             tags = cleanTags,
             description = cleanDescription,
+            publisher = cleanPublisher,
+            language = language,
+            isbn = isbn,
+            publishedAt = publishedAt,
+            revision = "edited:${System.currentTimeMillis()}",
             searchText = searchText,
         )
     }
@@ -616,25 +769,61 @@ class LibraryRepository(
         val partial = File(coverDirectory, "local-${stableHash(bookId).take(16)}.part")
         val descriptor = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
         val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+        var wrote = false
         renderer.use { r ->
             if (r.pageCount <= 0) return null
             r.openPage(0).use { page ->
-                val maxSide = 600f
-                val scale = (maxSide / max(page.width, page.height).coerceAtLeast(1)).coerceIn(0.1f, 3f)
+                val renderMaxSide = 1200f
+                val scale = (renderMaxSide / max(page.width, page.height).coerceAtLeast(1)).coerceIn(0.2f, 3.5f)
                 val w = (page.width * scale).roundToInt().coerceAtLeast(1)
                 val h = (page.height * scale).roundToInt().coerceAtLeast(1)
-                val bitmap = createBitmap(w, h)
+                val rendered = createBitmap(w, h)
                 try {
-                    bitmap.eraseColor(Color.WHITE)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    rendered.eraseColor(Color.WHITE)
+                    page.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    val pixels = IntArray(w * h)
+                    rendered.getPixels(pixels, 0, w, 0, 0, w, h)
+                    val analysis = LocalCoverFraming.analyze(w, h, pixels)
+                    if (analysis.isBlankPage) return@use
+
                     val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
-                    partial.outputStream().use { bitmap.compress(format, 88, it) }
+                    val output: Bitmap = if (analysis.isWhitePaperDocument) {
+                        val dstW = LocalCoverFraming.COVER_WIDTH
+                        val dstH = LocalCoverFraming.COVER_HEIGHT
+                        val rect = LocalCoverFraming.computePaperFrame(w, h, analysis, dstW, dstH)
+                        val framed = createBitmap(dstW, dstH)
+                        framed.eraseColor(Color.WHITE)
+                        val canvas = android.graphics.Canvas(framed)
+                        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+                        val srcRect = android.graphics.Rect(rect.srcLeft, rect.srcTop, rect.srcLeft + rect.srcWidth, rect.srcTop + rect.srcHeight)
+                        val dstRect = android.graphics.Rect(rect.dstLeft, rect.dstTop, rect.dstLeft + rect.dstWidth, rect.dstTop + rect.dstHeight)
+                        canvas.drawBitmap(rendered, srcRect, dstRect, paint)
+                        val outPx = IntArray(dstW * dstH)
+                        framed.getPixels(outPx, 0, dstW, 0, 0, dstW, dstH)
+                        for (i in outPx.indices) {
+                            outPx[i] = LocalCoverFraming.tintPixelToArchivalPaper(outPx[i])
+                        }
+                        framed.setPixels(outPx, 0, dstW, 0, 0, dstW, dstH)
+                        framed
+                    } else {
+                        val outScale = (720f / max(w, h)).coerceAtMost(1f)
+                        val outW = (w * outScale).roundToInt().coerceAtLeast(1)
+                        val outH = (h * outScale).roundToInt().coerceAtLeast(1)
+                        if (outW == w && outH == h) rendered
+                        else Bitmap.createScaledBitmap(rendered, outW, outH, true)
+                    }
+                    try {
+                        partial.outputStream().use { output.compress(format, 90, it) }
+                        wrote = true
+                    } finally {
+                        if (output !== rendered) output.recycle()
+                    }
                 } finally {
-                    bitmap.recycle()
+                    rendered.recycle()
                 }
             }
         }
-        if (partial.renameTo(target)) target else { partial.delete(); null }
+        if (wrote && partial.renameTo(target)) target else { partial.delete(); null }
     }.getOrNull()
 
     suspend fun saveReadingSession(session: ReadingSessionEntity): Long = withContext(Dispatchers.IO) {

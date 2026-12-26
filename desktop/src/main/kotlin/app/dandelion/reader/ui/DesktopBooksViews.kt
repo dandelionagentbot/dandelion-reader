@@ -111,7 +111,8 @@ fun DesktopBooksWorkspace(
     onCancelDownload: (String) -> Unit,
     onRemoveDownload: (BookEntity) -> Unit,
     onMarkUnread: (String) -> Unit,
-    onUpdateLocalMetadata: (String, String, List<String>, String, List<String>, String) -> Unit,
+    onUpdateLocalMetadata: (String, String, List<String>, String, List<String>, String, String?) -> Unit,
+    onRefreshLocalMetadata: (String) -> Unit = {},
     onImportPdf: () -> Unit,
 ) {
     val visibleBooks = remember(allBooks, destination, filter, preferences.bookSort, preferences.bookSortAscending, preferences.bookHideNonPdf) {
@@ -312,6 +313,10 @@ fun DesktopBooksWorkspace(
                 onRemoveDownload = { onRemoveDownload(selectedBook.book) },
                 onMarkUnread = { onMarkUnread(selectedBook.book.id) },
                 onUpdateLocalMetadata = onUpdateLocalMetadata,
+                onRefreshLocalMetadata = { onRefreshLocalMetadata(selectedBook.book.id) },
+                onFilterByAuthor = { author -> onFilterChange(filter.copy(author = author)) },
+                onFilterBySeries = { series -> onFilterChange(filter.copy(series = series)) },
+                onFilterByTag = { tag -> onFilterChange(filter.copy(tag = tag)) },
                 onClose = { onSelectBook(null) },
             )
         }
@@ -398,10 +403,14 @@ private fun DesktopBookGridCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (book.author.isNotBlank()) {
+        val localFallback = if (item.format == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local")
+        val cardSubtitle = book.author.ifBlank {
+            book.publisher.ifBlank { if (book.isLocal) localFallback else "" }
+        }
+        if (cardSubtitle.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
             Text(
-                text = book.author,
+                text = cardSubtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = Ink.Muted,
                 maxLines = 1,
@@ -437,11 +446,15 @@ private fun DesktopBookListRow(
         DesktopCoverArtwork(book, Modifier.size(44.dp, 62.dp).clip(RoundedCornerShape(4.dp)))
         Column(modifier = Modifier.weight(1f)) {
             Text(book.title, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (book.author.isNotBlank()) {
-                Text(book.author, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1)
+            val localFallback = if (item.format == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local")
+            val rowSubtitle = book.author.ifBlank {
+                book.publisher.ifBlank { if (book.isLocal) localFallback else "" }
+            }
+            if (rowSubtitle.isNotBlank()) {
+                Text(rowSubtitle, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (book.series.isNotBlank()) {
-                Text(book.series, style = MaterialTheme.typography.labelSmall, color = Ink.Warm, maxLines = 1)
+                Text(book.series, style = MaterialTheme.typography.labelSmall, color = Ink.Warm, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (item.download?.state == DownloadEntity.READY) {
@@ -463,7 +476,11 @@ private fun BookDetailInspectorPanel(
     onCancelDownload: () -> Unit,
     onRemoveDownload: () -> Unit,
     onMarkUnread: () -> Unit,
-    onUpdateLocalMetadata: (String, String, List<String>, String, List<String>, String) -> Unit,
+    onUpdateLocalMetadata: (String, String, List<String>, String, List<String>, String, String?) -> Unit,
+    onRefreshLocalMetadata: () -> Unit,
+    onFilterByAuthor: (String) -> Unit,
+    onFilterBySeries: (String) -> Unit,
+    onFilterByTag: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val book = item.book
@@ -493,16 +510,45 @@ private fun BookDetailInspectorPanel(
                 DesktopCoverArtwork(book, Modifier.size(92.dp, 134.dp).clip(RoundedCornerShape(6.dp)))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(book.title, style = MaterialTheme.typography.titleLarge, color = Ink.Text)
+                    val primaryAuthor = book.authors.firstOrNull()?.takeIf { it.isNotBlank() }
                     if (book.author.isNotBlank()) {
-                        Text(book.author, style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                        Text(
+                            book.author,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (primaryAuthor != null) Ink.Accent else Ink.Muted,
+                            modifier = if (primaryAuthor != null) {
+                                Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onFilterByAuthor(primaryAuthor) }
+                            } else Modifier,
+                        )
                     }
                     if (book.series.isNotBlank()) {
-                        Text(book.series, style = MaterialTheme.typography.labelMedium, color = Ink.Warm)
+                        Text(
+                            book.series,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Ink.Warm,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onFilterBySeries(book.series) },
+                        )
+                    }
+                    val pubYear = LocalBookMetadataExtractor.formatPublicationYear(book.publishedAt, book.seenAt)
+                    val metaBits = buildList {
+                        if (book.publisher.isNotBlank()) add(book.publisher)
+                        if (pubYear != null && !book.publisher.contains(pubYear)) add(pubYear)
+                        if (book.language.isNotBlank()) add(book.language.uppercase(java.util.Locale.ROOT))
+                        if (book.isbn.isNotBlank()) add("ISBN ${book.isbn}")
+                    }
+                    if (metaBits.isNotEmpty()) {
+                        Text(
+                            metaBits.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     val sizeBytes = activeFormat.bytes(book)
                     if (book.formats.isNotEmpty() || sizeBytes > 0L) {
                         Row(
-                            Modifier.padding(top = 3.dp),
+                            Modifier.padding(top = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -520,13 +566,6 @@ private fun BookDetailInspectorPanel(
                                 Text(formatBytes(sizeBytes), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                             }
                         }
-                    }
-                    if (book.isLocal) {
-                        Text(
-                            if (activeFormat == BookFormat.EPUB) t("Local EPUB", "EPUB local") else t("Local PDF", "PDF local"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Ink.Accent,
-                        )
                     }
                 }
             }
@@ -630,6 +669,7 @@ private fun BookDetailInspectorPanel(
                 }
                 if (book.isLocal) {
                     DesktopActionRow(t("Edit details", "Editar detalles"), Symbols.Edit) { editingMeta = true }
+                    DesktopActionRow(t("Refresh metadata", "Actualizar metadatos"), Symbols.Refresh) { onRefreshLocalMetadata() }
                 }
                 if (downloaded) {
                     DesktopActionRow(
@@ -645,7 +685,21 @@ private fun BookDetailInspectorPanel(
             if (book.tags.isNotEmpty()) {
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
                 Text(t("Tags", "Etiquetas"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                Text(book.tags.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    book.tags.forEachIndexed { idx, tag ->
+                        if (idx > 0) Text("·", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        Text(
+                            tag,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Text,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onFilterByTag(tag) },
+                        )
+                    }
+                }
             }
 
             if (book.description.isNotBlank()) {
@@ -659,6 +713,7 @@ private fun BookDetailInspectorPanel(
     if (editingMeta) {
         var title by remember { mutableStateOf(book.title) }
         var authors by remember { mutableStateOf(book.author) }
+        var publisher by remember { mutableStateOf(book.publisher) }
         var series by remember { mutableStateOf(book.series) }
         var tags by remember { mutableStateOf(book.tags.joinToString(", ")) }
         var desc by remember { mutableStateOf(book.description) }
@@ -670,9 +725,10 @@ private fun BookDetailInspectorPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(380.dp)) {
                     OutlinedTextField(title, { title = it }, label = { Text(t("Title", "Título")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(authors, { authors = it }, label = { Text(t("Authors (comma-separated)", "Autores (separados por comas)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(publisher, { publisher = it }, label = { Text(t("Publisher / Venue", "Editorial / Publicación")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(series, { series = it }, label = { Text(t("Series", "Serie")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(tags, { tags = it }, label = { Text(t("Tags (comma-separated)", "Etiquetas (separadas por comas)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(desc, { desc = it }, label = { Text(t("Description", "Descripción")) }, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(desc, { desc = it }, label = { Text(t("Abstract / Description", "Resumen / Descripción")) }, maxLines = 4, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -685,6 +741,7 @@ private fun BookDetailInspectorPanel(
                             series.trim(),
                             tags.split(',').map(String::trim).filter(String::isNotBlank),
                             desc.trim(),
+                            publisher.trim(),
                         )
                         editingMeta = false
                     },
@@ -2361,7 +2418,7 @@ internal val LocalArtwork = staticCompositionLocalOf<DesktopArtwork?> { null }
 internal fun DesktopCoverArtwork(book: BookEntity, modifier: Modifier) {
     CoverImage(
         title = book.title,
-        author = book.author,
+        author = book.author.ifBlank { book.publisher },
         seedKey = book.id,
         revision = Triple(book.coverUrl, book.revision, book.coverPath),
         modifier = modifier,
@@ -2432,7 +2489,7 @@ private fun CoverImage(
     }
     val bmp = loaded
     if (bmp != null) {
-        Image(bmp, contentDescription = title, contentScale = ContentScale.Crop, modifier = modifier, filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium)
+        Image(bmp, contentDescription = title, contentScale = ContentScale.Crop, modifier = modifier, filterQuality = androidx.compose.ui.graphics.FilterQuality.High)
     } else {
         // Refined editorial cover card matching Dandelion Editions aesthetic
         val toneIdx = (seedKey.hashCode() and 0x7FFFFFFF) % 5
