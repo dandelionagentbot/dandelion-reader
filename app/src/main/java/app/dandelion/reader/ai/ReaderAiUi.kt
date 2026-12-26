@@ -28,7 +28,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -41,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -470,100 +470,83 @@ fun ReaderAiConversationPanel(
 
     Column(modifier = modifier) {
         if (showHeader) {
+            val headerModelLabel = if (config.isConfigured) {
+                config.displayModel.substringAfter(": ", config.displayModel)
+            } else {
+                t("Configure OpenRouter…", "Configurar OpenRouter…")
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Ink.Accent.copy(alpha = 0.13f))
-                        .border(0.75.dp, Ink.Accent.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Symbols.Sparkle, null, tint = Ink.Accent, modifier = Modifier.size(16.dp))
-                }
-
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(onClick = onOpenSettings)
-                        .padding(horizontal = 2.dp, vertical = 1.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
+                    Icon(Symbols.Sparkle, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
                     Text(
-                        text = t("AI Assistant", "Asistente IA"),
+                        text = headerModelLabel,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Ink.Text,
+                        fontWeight = FontWeight.Medium,
+                        color = if (config.isConfigured) Ink.Text else Ink.Accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = if (config.isConfigured) config.modelSlug else t("Configure OpenRouter…", "Configurar OpenRouter…"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (config.isConfigured) Ink.Muted else Ink.Accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Icon(
-                            Symbols.Down,
-                            contentDescription = null,
-                            tint = if (config.isConfigured) Ink.Muted.copy(alpha = 0.7f) else Ink.Accent,
-                            modifier = Modifier.size(11.dp),
-                        )
-                    }
+                    Icon(
+                        Symbols.Down,
+                        contentDescription = null,
+                        tint = if (config.isConfigured) Ink.Muted.copy(alpha = 0.7f) else Ink.Accent,
+                        modifier = Modifier.size(12.dp),
+                    )
                 }
 
                 // Reset context action (always accessible on the chat box)
                 val resetDesc = t("Reset context", "Reiniciar contexto")
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (state.hasConversation) Ink.Raised.copy(alpha = 0.65f) else Color.Transparent)
+                        .clip(RoundedCornerShape(8.dp))
                         .then(
                             if (state.hasConversation) {
                                 Modifier
-                                    .border(0.75.dp, Ink.Line.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(onClick = onResetContext)
                             } else {
                                 Modifier
                             },
                         )
-                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                         .semantics { contentDescription = resetDesc },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         Symbols.Restart,
                         contentDescription = null,
-                        tint = if (state.hasConversation) Ink.Text else Ink.Muted.copy(alpha = 0.38f),
+                        tint = if (state.hasConversation) Ink.Text else Ink.Muted.copy(alpha = 0.35f),
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = t("Reset", "Reiniciar"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
-                        color = if (state.hasConversation) Ink.Text else Ink.Muted.copy(alpha = 0.38f),
+                        color = if (state.hasConversation) Ink.Text else Ink.Muted.copy(alpha = 0.35f),
                     )
                 }
 
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(onClick = onOpenSettings),
                     contentAlignment = Alignment.Center,
@@ -575,7 +558,7 @@ fun ReaderAiConversationPanel(
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center,
@@ -605,16 +588,6 @@ fun ReaderAiConversationPanel(
                                 modifier = Modifier.padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Ink.Accent.copy(alpha = 0.14f))
-                                        .border(0.75.dp, Ink.Accent.copy(alpha = 0.3f), RoundedCornerShape(12.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Symbols.Sparkle, null, tint = Ink.Accent, modifier = Modifier.size(20.dp))
-                                }
                                 Text(
                                     text = t("Connect OpenRouter", "Conectar OpenRouter"),
                                     style = MaterialTheme.typography.titleMedium,
@@ -647,74 +620,31 @@ fun ReaderAiConversationPanel(
 
                 state.messages.isEmpty() -> {
                     Box(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 20.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Ink.Accent.copy(alpha = 0.12f))
-                                        .border(0.75.dp, Ink.Accent.copy(alpha = 0.26f), RoundedCornerShape(12.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Symbols.Sparkle, null, tint = Ink.Accent, modifier = Modifier.size(19.dp))
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = bookTitle.ifBlank { t("Reading Assistant", "Asistente de lectura") },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Ink.Text,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = t(
-                                        "Ask about a concept or edit your selected passage below. Context clears automatically when you close this file.",
-                                        "Pregunta sobre cualquier concepto o edita el pasaje seleccionado abajo. El contexto se limpia automáticamente al cerrar este archivo.",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    lineHeight = 20.sp,
-                                    color = Ink.Muted,
-                                )
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Ink.Raised.copy(alpha = 0.42f),
-                                border = BorderStroke(0.75.dp, Ink.Line.copy(alpha = 0.55f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(9.dp),
-                                ) {
-                                    CapabilityRow(
-                                        icon = Symbols.File,
-                                        text = if (isEpub) {
-                                            t("Attach book chapters as direct reading context", "Adjunta capítulos del libro como contexto directo")
-                                        } else {
-                                            t("Attach native PDF pages directly (no conversion)", "Adjunta páginas PDF nativas directamente (sin conversión)")
-                                        },
-                                    )
-                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
-                                    CapabilityRow(
-                                        icon = Symbols.Terminal,
-                                        text = t("Sandboxed local Python for calculations & proofs", "Python local aislado para cálculos y demostraciones"),
-                                    )
-                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
-                                    CapabilityRow(
-                                        icon = Symbols.Browse,
-                                        text = t("Automatic keyless web search across rotating providers", "Búsqueda web gratuita automática con rotación de proveedores"),
-                                    )
-                                }
-                            }
+                            Text(
+                                text = bookTitle.ifBlank { t("Reading Assistant", "Asistente de lectura") },
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = Ink.Text,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = t("Ask anything", "Pregunta lo que quieras"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Ink.Muted,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 }
@@ -1235,27 +1165,6 @@ fun ReaderAiConversationPanel(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CapabilityRow(
-    icon: ImageVector,
-    text: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(icon, null, tint = Ink.Accent.copy(alpha = 0.88f), modifier = Modifier.size(15.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            lineHeight = 16.sp,
-            color = Ink.Text.copy(alpha = 0.84f),
-            modifier = Modifier.weight(1f),
-        )
     }
 }
 
