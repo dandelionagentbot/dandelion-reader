@@ -1,5 +1,6 @@
 package app.dandelion.reader
 
+import android.app.Application
 import app.dandelion.reader.data.AppPreferences
 import app.dandelion.reader.localmanga.BinaryAxmlParser
 import app.dandelion.reader.localmanga.ExtensionRepoParser
@@ -13,12 +14,14 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.GZIPOutputStream
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class LocalMangaModeTest {
 
     @Test
