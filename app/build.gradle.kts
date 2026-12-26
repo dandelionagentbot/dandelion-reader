@@ -41,8 +41,8 @@ android {
         applicationId = "app.dandelion.reader"
         minSdk = 28
         targetSdk = 36
-        versionCode = 37
-        versionName = "3.4.0"
+        versionCode = 38
+        versionName = "3.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     val hasReleaseKey = releaseSigningProperties?.getProperty("storeFile")?.let { file(it).isFile } == true

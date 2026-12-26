@@ -9,8 +9,8 @@ import java.util.Locale
 object SharedLabels {
     fun readingMode(enumName: String, lang: AppLanguage = AppI18n.currentLanguage): String = when (enumName) {
         "CONTINUOUS" -> tr("Continuous", "Continuo", lang)
-        "BOOK" -> tr("Paged (LTR)", "Paginado (I→D)", lang)
-        "BOOK_RTL" -> tr("Paged (RTL)", "Paginado (D→I)", lang)
+        "BOOK" -> tr("Paged", "Paginado", lang)
+        "PAPER" -> tr("Paper", "Artículo", lang)
         "DOUBLE_PAGE" -> tr("Double Page", "Doble página", lang)
         else -> enumName
     }

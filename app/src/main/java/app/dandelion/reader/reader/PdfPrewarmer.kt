@@ -2,6 +2,7 @@ package app.dandelion.reader.reader
 
 import app.dandelion.reader.DandelionApplication
 import app.dandelion.reader.data.BookEntity
+import app.dandelion.reader.data.PaperReadingLayout
 import app.dandelion.reader.data.PdfCropCacheEntity
 import app.dandelion.reader.data.PdfPageCacheEntity
 import app.dandelion.reader.data.ReadingMode
@@ -227,13 +228,15 @@ class PdfPrewarmer(private val app: DandelionApplication) {
         val dm = app.resources.displayMetrics
         val isLandscape = dm.widthPixels > dm.heightPixels
         val doublePage = preferred == ReadingMode.DOUBLE_PAGE ||
-            (isLandscape && prefs.pdfDoublePageLandscape && (preferred == ReadingMode.BOOK || preferred == ReadingMode.BOOK_RTL))
+            (isLandscape && prefs.pdfDoublePageLandscape && preferred == ReadingMode.BOOK)
         engine.prewarmViewport(
             page = clampedPage,
             viewportWidthPx = dm.widthPixels.coerceAtLeast(360),
             viewportHeightPx = dm.heightPixels.coerceAtLeast(640),
             continuous = preferred == ReadingMode.CONTINUOUS,
             doublePage = doublePage,
+            paperMode = preferred == ReadingMode.PAPER,
+            initialPart = PaperReadingLayout.partFromFraction(old?.offset ?: 0f),
         )
         PreparedPdf(
             book = book,
@@ -327,7 +330,7 @@ class PdfPrewarmer(private val app: DandelionApplication) {
         val dm = app.resources.displayMetrics
         val isLandscape = dm.widthPixels > dm.heightPixels
         val doublePage = preferred == ReadingMode.DOUBLE_PAGE ||
-            (isLandscape && prefs.pdfDoublePageLandscape && (preferred == ReadingMode.BOOK || preferred == ReadingMode.BOOK_RTL))
+            (isLandscape && prefs.pdfDoublePageLandscape && preferred == ReadingMode.BOOK)
         val clampedPage = initialPage.coerceIn(engine.pages.indices)
         engine.prewarmViewport(
             page = clampedPage,
@@ -335,6 +338,8 @@ class PdfPrewarmer(private val app: DandelionApplication) {
             viewportHeightPx = dm.heightPixels.coerceAtLeast(640),
             continuous = preferred == ReadingMode.CONTINUOUS,
             doublePage = doublePage,
+            paperMode = preferred == ReadingMode.PAPER,
+            initialPart = PaperReadingLayout.partFromFraction(old?.offset ?: 0f),
         )
 
         PreparedPdf(

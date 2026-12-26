@@ -22,6 +22,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     private val booksSignal = MutableStateFlow(0L)
     private val sessionsSignal = MutableStateFlow(0L)
     private val bookmarksSignal = MutableStateFlow(0L)
+    private val highlightsSignal = MutableStateFlow(0L)
     private val mangaSignal = MutableStateFlow(0L)
 
     init {
@@ -152,6 +153,22 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             )
             """.trimIndent(),
         )
+
+        st.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pdf_highlights (
+                id TEXT PRIMARY KEY NOT NULL,
+                bookId TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                colorArgb INTEGER NOT NULL,
+                text TEXT NOT NULL DEFAULT '',
+                rectsJson TEXT NOT NULL,
+                createdAt INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        st.execute("CREATE INDEX IF NOT EXISTS index_pdf_highlights_bookId ON pdf_highlights(bookId)")
+        st.execute("CREATE INDEX IF NOT EXISTS index_pdf_highlights_bookId_page ON pdf_highlights(bookId, page)")
 
         st.execute(
             """
@@ -444,6 +461,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         conn.prepareStatement("DELETE FROM progress WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM downloads WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_bookmarks WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        conn.prepareStatement("DELETE FROM pdf_highlights WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_page_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_crop_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
     }
@@ -636,6 +654,71 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         conn.prepareStatement("DELETE FROM pdf_bookmarks WHERE bookId = ? AND page = ?").use { ps ->
             ps.setString(1, bookId)
             ps.setInt(2, page)
+            ps.executeUpdate()
+        }
+    }
+
+    fun observeHighlights(bookId: String): Flow<List<PdfHighlightEntity>> = highlightsSignal
+        .mapLatest { withContext(Dispatchers.IO) { queryHighlights(bookId) } }
+
+    fun queryHighlights(bookId: String): List<PdfHighlightEntity> = dbRead {
+        conn.prepareStatement("SELECT * FROM pdf_highlights WHERE bookId = ? ORDER BY page ASC, createdAt ASC").use { ps ->
+            ps.setString(1, bookId)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<PdfHighlightEntity>()
+                while (rs.next()) {
+                    out += PdfHighlightEntity(
+                        id = rs.getString("id"),
+                        bookId = rs.getString("bookId"),
+                        page = rs.getInt("page"),
+                        colorArgb = rs.getInt("colorArgb"),
+                        text = rs.getString("text"),
+                        rectsJson = rs.getString("rectsJson"),
+                        createdAt = rs.getLong("createdAt"),
+                    )
+                }
+                out
+            }
+        }
+    }
+
+    fun putHighlight(highlight: PdfHighlightEntity) = dbWrite(highlightsSignal) {
+        val sql = """
+            INSERT INTO pdf_highlights (id, bookId, page, colorArgb, text, rectsJson, createdAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                colorArgb=excluded.colorArgb, text=excluded.text, rectsJson=excluded.rectsJson
+        """.trimIndent()
+        conn.prepareStatement(sql).use { ps ->
+            ps.setString(1, highlight.id)
+            ps.setString(2, highlight.bookId)
+            ps.setInt(3, highlight.page)
+            ps.setInt(4, highlight.colorArgb)
+            ps.setString(5, highlight.text)
+            ps.setString(6, highlight.rectsJson)
+            ps.setLong(7, highlight.createdAt)
+            ps.executeUpdate()
+        }
+    }
+
+    fun updateHighlightColor(id: String, colorArgb: Int) = dbWrite(highlightsSignal) {
+        conn.prepareStatement("UPDATE pdf_highlights SET colorArgb = ? WHERE id = ?").use { ps ->
+            ps.setInt(1, colorArgb)
+            ps.setString(2, id)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteHighlight(id: String) = dbWrite(highlightsSignal) {
+        conn.prepareStatement("DELETE FROM pdf_highlights WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteHighlightsForBook(bookId: String) = dbWrite(highlightsSignal) {
+        conn.prepareStatement("DELETE FROM pdf_highlights WHERE bookId = ?").use { ps ->
+            ps.setString(1, bookId)
             ps.executeUpdate()
         }
     }
@@ -1252,7 +1335,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 page = rs.getInt("p_page"),
                 pageCount = rs.getInt("p_pageCount"),
                 offset = rs.getFloat("p_offset"),
-                mode = runCatching { ReadingMode.valueOf(rs.getString("p_mode")) }.getOrDefault(ReadingMode.CONTINUOUS),
+                mode = ReadingMode.fromStored(rs.getString("p_mode"), ReadingMode.CONTINUOUS),
                 started = rs.getInt("p_started") != 0,
                 finished = rs.getInt("p_finished") != 0,
                 lastRead = rs.getLong("p_lastRead"),

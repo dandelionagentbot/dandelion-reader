@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import app.dandelion.reader.data.PageTheme
+import app.dandelion.reader.data.PaperReadingLayout
 import app.dandelion.reader.data.ReadingMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,9 +30,15 @@ data class PageCrop(
     val right: Float = 1f,
     val bottom: Float = 1f,
 ) {
-    val widthFraction: Float get() = (right - left).coerceAtLeast(0.1f)
-    val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.1f)
+    val widthFraction: Float get() = (right - left).coerceAtLeast(0.05f)
+    val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.05f)
     val isCropped: Boolean get() = left > 0.001f || top > 0.001f || right < 0.999f || bottom < 0.999f
+
+    fun quadrant(part: Int): PageCrop {
+        if (part !in 0 until PaperReadingLayout.PARTS_PER_PAGE) return this
+        val q = PaperReadingLayout.quadrantBounds(left, top, right, bottom, part)
+        return PageCrop(q.left, q.top, q.right, q.bottom)
+    }
 
     fun project(bounds: NormalizedRect) = NormalizedRect(
         (bounds.left - left) / widthFraction, (bounds.top - top) / heightFraction,
@@ -63,7 +70,7 @@ data class PdfSearchMatch(
     val bounds: List<NormalizedRect>,
 )
 
-data class DoublePageSpread(val pageIndices: List<Int>) {
+data class DoublePageSpread(val pageIndices: List<Int>, val part: Int = -1) {
     val primaryPage: Int get() = pageIndices.first()
 }
 
@@ -249,7 +256,7 @@ class DesktopReadingGeometry(
     val height: Float,
     val mode: ReadingMode,
     gap: Float = 10f,
-    val rtl: Boolean = mode == ReadingMode.BOOK_RTL,
+    val rtl: Boolean = false,
 ) {
     val spreads: List<DoublePageSpread>
     val rects: List<PageRect>
@@ -270,6 +277,29 @@ class DesktopReadingGeometry(
                 PageRect(0.0, top, w, h).also { top += h + gap }
             }
             documentHeight = (top - gap).coerceAtLeast(0.0)
+        } else if (mode == ReadingMode.PAPER) {
+            val builtSpreads = ArrayList<DoublePageSpread>(pages.size * PaperReadingLayout.PARTS_PER_PAGE)
+            val builtRects = arrayOfNulls<PageRect>(pages.size)
+            val quadWFrac = PaperReadingLayout.LEFT_COL_END
+            val quadHFrac = PaperReadingLayout.TOP_HALF_END
+            for (pIdx in pages.indices) {
+                val page = pages[pIdx]
+                val qW = (page.width * quadWFrac).coerceAtLeast(1f)
+                val qH = (page.height * quadHFrac).coerceAtLeast(1f)
+                val scale = min(width / qW, height / qH)
+                val w = qW * scale
+                val h = qH * scale
+                for (part in 0 until PaperReadingLayout.PARTS_PER_PAGE) {
+                    val slotIdx = pIdx * PaperReadingLayout.PARTS_PER_PAGE + part
+                    val slotLeft = slotIdx * width.toDouble()
+                    val r = PageRect(slotLeft + (width - w) / 2.0, (height - h) / 2.0, w, h)
+                    builtSpreads += DoublePageSpread(listOf(pIdx), part = part)
+                    if (part == 0) builtRects[pIdx] = r
+                }
+            }
+            spreads = builtSpreads
+            rects = builtRects.map { it!! }
+            documentHeight = height.toDouble()
         } else {
             spreads = if (mode == ReadingMode.DOUBLE_PAGE) {
                 DesktopTilingMath.pairDoublePages(pages.map { it.width.roundToInt() to it.height.roundToInt() })

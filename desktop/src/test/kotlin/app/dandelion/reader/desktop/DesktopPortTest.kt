@@ -1256,4 +1256,150 @@ class DesktopPortTest {
             doc.save(file)
         }
     }
+
+    @Test
+    fun desktopHighlightsPersistRecolorDeleteAndMergeLines() {
+        val dbFile = File(temp.root, "highlights.db")
+        val db = DesktopDatabase(dbFile)
+        val merged = app.dandelion.reader.reader.mergeHighlightLineRects(
+            listOf(
+                NormalizedRect(0.10f, 0.20f, 0.22f, 0.23f),
+                NormalizedRect(0.24f, 0.20f, 0.42f, 0.23f),
+                NormalizedRect(0.10f, 0.26f, 0.35f, 0.29f),
+            ),
+        )
+        assertEquals("Words on the same line should merge into one band", 2, merged.size)
+        assertEquals(0.10f, merged[0].left, 0.001f)
+        assertEquals(0.42f, merged[0].right, 0.001f)
+
+        val entity = PdfHighlightEntity(
+            id = "h1",
+            bookId = "book:notes",
+            page = 1,
+            colorArgb = PdfHighlightColors.PRESETS[1].argb,
+            text = "Key result from column one",
+            rectsJson = PdfHighlightCodec.encodeRects(merged),
+            createdAt = 12345L,
+        )
+        db.putHighlight(entity)
+        db.updateHighlightColor("h1", PdfHighlightColors.PRESETS[4].argb)
+        db.close()
+
+        val reopened = DesktopDatabase(dbFile)
+        try {
+            val loaded = reopened.queryHighlights("book:notes")
+            assertEquals(1, loaded.size)
+            assertEquals(PdfHighlightColors.PRESETS[4].argb, loaded[0].colorArgb)
+            assertEquals("Key result from column one", loaded[0].text)
+            assertEquals(2, PdfHighlightCodec.decodeRects(loaded[0].rectsJson).size)
+
+            reopened.deleteHighlight("h1")
+            assertTrue(reopened.queryHighlights("book:notes").isEmpty())
+        } finally {
+            reopened.close()
+        }
+
+        // Highlighter color & legacy BOOK_RTL reading mode migration in DesktopPreferences
+        val prefsFile = File(temp.root, "hl_prefs.json")
+        prefsFile.writeText("""{"mode":"BOOK_RTL","pdfHighlightColor":${PdfHighlightColors.PRESETS[3].argb}}""")
+        val prefs = DesktopPreferences(prefsFile)
+        assertEquals(ReadingMode.BOOK, prefs.current.mode)
+        assertEquals(PdfHighlightColors.PRESETS[3].argb, prefs.current.pdfHighlightColor)
+        val customColor = PdfHighlightColors.hsvToArgb(285f, 0.55f, 0.95f)
+        prefs.update { it.copy(pdfHighlightColor = customColor, mode = ReadingMode.PAPER) }
+        val reloaded = DesktopPreferences(prefsFile).current
+        assertEquals(ReadingMode.PAPER, reloaded.mode)
+        assertEquals(customColor, reloaded.pdfHighlightColor)
+    }
+
+    @Test
+    fun desktopPaperModeSplitsPagesIntoFourQuadrantsAndRendersCrisply() = runBlocking {
+        val samplePdf = File(temp.root, "two_col_paper.pdf")
+        PDDocument().use { doc ->
+            doc.documentInformation.title = "Two Column Paper"
+            val font = PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD)
+            val page = PDPage(PDRectangle.LETTER)
+            doc.addPage(page)
+            PDPageContentStream(doc, page).use { cs ->
+                // Distinct text in all 4 quadrants
+                cs.beginText(); cs.setFont(font, 16f); cs.newLineAtOffset(60f, 680f); cs.showText("QUADRANT ONE LEFT TOP"); cs.endText()
+                cs.beginText(); cs.setFont(font, 16f); cs.newLineAtOffset(60f, 180f); cs.showText("QUADRANT TWO LEFT BOTTOM"); cs.endText()
+                cs.beginText(); cs.setFont(font, 16f); cs.newLineAtOffset(340f, 680f); cs.showText("QUADRANT THREE RIGHT TOP"); cs.endText()
+                cs.beginText(); cs.setFont(font, 16f); cs.newLineAtOffset(340f, 180f); cs.showText("QUADRANT FOUR RIGHT BOTTOM"); cs.endText()
+            }
+            doc.save(samplePdf)
+        }
+
+        val geom = DesktopReadingGeometry(listOf(PageSize(612f, 792f), PageSize(612f, 792f)), 800f, 900f, ReadingMode.PAPER)
+        assertEquals(8, geom.spreads.size)
+        assertEquals(listOf(0, 1, 2, 3), geom.spreads.take(4).map { it.part })
+        assertEquals(listOf(0, 0, 0, 0, 1, 1, 1, 1), geom.spreads.map { it.primaryPage })
+
+        DesktopPdfEngine.open("paper-test", samplePdf, null).use { eng ->
+            val bitmaps = (0..3).map { part ->
+                eng.renderPageForDisplay(0, targetWidthPx = 640, cropEnabled = false, lcdText = true, part = part)
+            }
+            bitmaps.forEach { bmp ->
+                assertEquals(640, bmp.width)
+                assertTrue(bmp.height > 400)
+            }
+            // All 4 quadrants should stay cached independently without evicting each other
+            assertTrue(eng.hasExactCachedBitmapForWidth(0, 640, cropEnabled = false, lcdText = true, part = 0))
+            assertTrue(eng.hasExactCachedBitmapForWidth(0, 640, cropEnabled = false, lcdText = true, part = 1))
+            assertTrue(eng.hasExactCachedBitmapForWidth(0, 640, cropEnabled = false, lcdText = true, part = 2))
+            assertTrue(eng.hasExactCachedBitmapForWidth(0, 640, cropEnabled = false, lcdText = true, part = 3))
+        }
+    }
+
+    @Test
+    fun desktopLocalImportExtractsZoteroStyleTitleWithFilenameFallback() = runBlocking {
+        val paths = DesktopPaths(
+            appDataDir = File(temp.root, "zotero_appdata"),
+            downloadsRootDir = File(temp.root, "zotero_docs/DandelionReader"),
+        ).apply { ensureDirectories() }
+        val db = DesktopDatabase(paths.databaseFile)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = DesktopLibraryRepository(
+            paths = paths,
+            db = db,
+            connections = DesktopConnectionStore(DesktopSecretVault(paths.secretsDir)),
+            preferences = DesktopPreferences(paths.preferencesFile),
+            scope = scope,
+        )
+        try {
+            // 1. Academic paper PDF with junk Info title ("Microsoft Word - draft.docx") -> extracts first-page title
+            val paperFile = File(temp.root, "2501.12345.pdf")
+            PDDocument().use { doc ->
+                doc.documentInformation.title = "Microsoft Word - draft.docx"
+                val page = PDPage(PDRectangle.LETTER)
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { cs ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD), 19f)
+                    cs.newLineAtOffset(72f, 700f)
+                    cs.showText("Efficient Four-Quadrant Paper Layouts")
+                    cs.endText()
+                    cs.beginText()
+                    cs.setFont(PDType1Font(Standard14Fonts.FontName.HELVETICA), 10f)
+                    cs.newLineAtOffset(72f, 650f)
+                    cs.showText("Abstract: Reading multi-column manuscripts on narrow displays.")
+                    cs.endText()
+                }
+                doc.save(paperFile)
+            }
+            val importedPaper = repo.importLocalPdf(paperFile).getOrThrow()
+            assertEquals("Efficient Four-Quadrant Paper Layouts", importedPaper.book.title)
+
+            // 2. PDF with no metadata and no text -> falls back cleanly to filename
+            val scannedFile = File(temp.root, "Scanned_Field_Notebook.pdf")
+            PDDocument().use { doc ->
+                doc.addPage(PDPage(PDRectangle.LETTER))
+                doc.save(scannedFile)
+            }
+            val importedScan = repo.importLocalPdf(scannedFile).getOrThrow()
+            assertEquals("Scanned Field Notebook", importedScan.book.title)
+        } finally {
+            db.close()
+        }
+    }
 }

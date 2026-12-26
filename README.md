@@ -10,13 +10,13 @@ Installable releases for **Windows (`.exe` installer)**, **Linux (`.AppImage` & 
 - **Books Library (Calibre-Web OPDS + Local PDFs)**
   - Multi-server support with backup routes (LAN, Tailscale, public HTTPS) and incremental OPDS sync with `ETag` / `Last-Modified` validators.
   - Flexible library views: **List / 2–4 column grid density**, **Series grouping**, **6 sort orders** (Alphabetical, Last read, Recently added, Author, Series, Unread first), combinable multi-filters (Status, Downloaded, Author, Series, Tag), offline search, and a draggable **fast-scroll thumb**.
-  - Import and read local device PDFs (`OpenDocument`, `ACTION_VIEW`, `ACTION_SEND`) without connecting a server.
+  - Import and read local device PDFs & EPUBs (`OpenDocument`, `ACTION_VIEW`, `ACTION_SEND`) without connecting a server—automatically extracting real document titles from XMP / PDF Info metadata or first-page typography (Zotero-style) with clean filename fallback.
 - **Shelfmark Browse Integration (Books mode)**
   - Search books across configured metadata providers, inspect native PDF/EPUB releases by source, format, and indexer, monitor live download activity, and retry failed downloads on alternate providers.
   - **"In library"** badges on matching titles, automatic incremental OPDS refresh when downloads complete, and one-tap **Open in Library**.
 - **Native Tiled PDF Reader**
-  - **Continuous**, **Paged (LTR)**, **Paged (RTL)**, and **Double Page** modes (plus auto double-page spreads in landscape), direct two-finger pinch zoom & pan, automatic white-margin cropping, brightness dimming, and **4 Page Themes** (*Original*, *Sepia*, *Dark*, *Night*).
-  - In-document text search, long-press text selection with theme-aware highlights, PDF internal/external links with return pill, Table of Contents & Bookmarks sheet (auto-scrolled to active section), live TOC context while scrubbing, RTL scrubber direction, inline mode switcher, and jump-to-page dialog.
+  - **Continuous**, **Paged**, **Paper** (4-part two-column reading mode: left column top/bottom then right column top/bottom for 4× crisp zoomed pages), and **Double Page** modes (plus auto double-page spreads in landscape), direct two-finger pinch zoom & pan, automatic white-margin cropping, brightness dimming, and **4 Page Themes** (*Original*, *Sepia*, *Dark*, *Night*).
+  - **Persistent local PDF highlighting** saved in SQLite/Room with **6 preset colors + live HSV color palette** inside Reader Settings, tap-to-recolor/copy/delete highlights, a dedicated Highlights list, in-document text search, long-press text selection, PDF internal/external links with return pill, Table of Contents & Bookmarks sheet (auto-scrolled to active section), live TOC context while scrubbing, inline mode switcher, and jump-to-page dialog.
 - **Suwayomi-Server Manga, Manhwa & Manhua Mode**
   - Synced Suwayomi shelves/categories (create/show/hide shelves, multi-server & backup routes, Basic/Bearer/None auth), Updates feed with optional **new-chapter notifications**, Sources & Global Search, Extensions manager, and Entry Migration.
   - Seamless multi-chapter **Webtoon** strip-tiled reader with animated tap-centered double-tap zoom, **Paged (RTL / LTR)**, and **Double Page** spreads, RTL scrubber, page-jump dialog, inline mode switcher, and **Match Theme / Dark Ink / OLED Black / Soft Gray** backgrounds.

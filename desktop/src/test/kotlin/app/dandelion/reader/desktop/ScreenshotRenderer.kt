@@ -10,7 +10,9 @@ import app.dandelion.reader.network.SuwayomiConnection
 import app.dandelion.reader.epub.EpubCustomFonts
 import app.dandelion.reader.reader.DesktopCustomFontLoader
 import app.dandelion.reader.reader.DesktopEpubReader
+import app.dandelion.reader.reader.DesktopPdfEngine
 import app.dandelion.reader.reader.DesktopPdfReader
+import app.dandelion.reader.reader.PdfWord
 import app.dandelion.reader.reader.ReaderLeftTab
 import app.dandelion.reader.reader.ReaderZoomPreset
 import app.dandelion.reader.ui.DesktopDestination
@@ -46,9 +48,11 @@ fun main(args: Array<String>) {
     try {
         val samplePdf = File(paths.booksDownloadDir, "Field Notes.pdf")
         generateShowcasePdf(samplePdf)
+        val samplePaperPdf = File(paths.booksDownloadDir, "Two Column Paper.pdf")
+        generateTwoColumnPaperPdf(samplePaperPdf)
         val sampleEpub = File(paths.booksDownloadDir, "Botanical Essays.epub")
         generateShowcaseEpub(sampleEpub)
-        seedShowcaseData(container, samplePdf, sampleEpub)
+        seedShowcaseData(container, samplePdf, samplePaperPdf, sampleEpub)
 
         // 1. Books Library with Expanded Configurable Left Column + Book Detail Inspector (dual PDF + EPUB selector!)
         renderPng(File(outDir, "01-books-library.png"), width = 1440, height = 900) {
@@ -243,7 +247,87 @@ fun main(args: Array<String>) {
             }
         }
 
-        println("Rendered 11 desktop screenshots into ${outDir.absolutePath}")
+        // 12. Desktop PDF Reader — Saved Multi-Color Highlights + Display Settings (6 Presets + HSV Color Palette)
+        val paperBook = requireNotNull(container.db.getLibraryBook("book:two-column-paper"))
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.BOOK,
+                pageTheme = PageTheme.ORIGINAL,
+                pdfHighlightColor = PdfHighlightColors.PRESETS[0].argb,
+                cropMargins = true,
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "12-pdf-reader-highlights-palette.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.DISPLAY,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+
+        // 13. Desktop PDF Reader — Paper Mode (Part 1/4: Left Column Top) + Highlights Panel
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.PAPER,
+                pageTheme = PageTheme.ORIGINAL,
+                cropMargins = true,
+                readerMiniHud = true,
+            )
+        }
+        renderPng(File(outDir, "13-pdf-reader-paper-mode-part1.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, offset = 0f, mode = ReadingMode.PAPER),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.HIGHLIGHTS,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+
+        // 14. Desktop PDF Reader — Paper Mode (Part 3/4: Right Column Top)
+        renderPng(File(outDir, "14-pdf-reader-paper-mode-part3.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, offset = 0.50f, mode = ReadingMode.PAPER),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.HIGHLIGHTS,
+                    initialLeftPanelOpen = false,
+                )
+            }
+        }
+
+        println("Rendered 14 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
@@ -276,7 +360,7 @@ private fun renderPng(
     }
 }
 
-private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sampleEpub: File) {
+private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, samplePaperPdf: File, sampleEpub: File) {
     val now = System.currentTimeMillis()
     val calConn = Connection("https://library.dandelion.home/opds", "reader", "demo", false, name = "Home Calibre")
     container.calibreStore.save(calConn, makeActive = true)
@@ -381,9 +465,86 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sa
             seenAt = now - 60_000L,
             formats = listOf("PDF"),
         ),
+        BookEntity(
+            id = "book:two-column-paper",
+            libraryKey = LOCAL_LIBRARY_KEY,
+            remoteId = "Two Column Paper.pdf",
+            title = "Adaptive Four-Quadrant Scientific Reading",
+            authors = listOf("Elena Vance", "Marcus Chen"),
+            tags = listOf("Paper", "HCI"),
+            pdfBytes = samplePaperPdf.length(),
+            seenAt = now - 5_000L,
+            formats = listOf("PDF"),
+        ),
     )
     container.db.upsertBooks(books)
     container.db.putDownload(DownloadEntity("book:field-notes", DownloadEntity.READY, samplePdf.length(), samplePdf.length(), samplePdf.absolutePath))
+    container.db.putDownload(DownloadEntity("book:two-column-paper", DownloadEntity.READY, samplePaperPdf.length(), samplePaperPdf.length(), samplePaperPdf.absolutePath))
+    val page0Words: List<PdfWord> = runBlocking {
+        DesktopPdfEngine.open("book:two-column-paper", samplePaperPdf).use { engine ->
+            engine.extractPageWords(0)
+        }
+    }
+    fun lineRectsForColumnLines(columnLeft: Float, columnRight: Float, startTokens: Set<String>): List<HighlightRect> {
+        val colWords = page0Words.filter { it.bounds.left >= columnLeft && it.bounds.right <= columnRight }
+        val lines = mutableListOf<MutableList<PdfWord>>()
+        for (w in colWords.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))) {
+            val line = lines.lastOrNull()
+            if (line != null && kotlin.math.abs(line.first().bounds.top - w.bounds.top) <= 0.012f) {
+                line.add(w)
+            } else {
+                lines.add(mutableListOf(w))
+            }
+        }
+        return lines
+            .filter { line -> line.firstOrNull()?.text in startTokens }
+            .map { line ->
+                val l = line.minOf { it.bounds.left }
+                val t = line.minOf { it.bounds.top }
+                val r = line.maxOf { it.bounds.right }
+                val b = line.maxOf { it.bounds.bottom }
+                HighlightRect(l, t, r, b)
+            }
+    }
+    container.db.putHighlight(
+        PdfHighlightEntity(
+            id = "hl-demo-1",
+            bookId = "book:two-column-paper",
+            page = 0,
+            colorArgb = PdfHighlightColors.PRESETS[0].argb,
+            text = "Dividing dense two-column manuscripts into four sequential column quadrants increases legibility.",
+            rectsJson = PdfHighlightCodec.encodeRects(
+                lineRectsForColumnLines(0f, 0.50f, setOf("Dividing", "four", "legibility")),
+            ),
+            createdAt = now - 30_000L,
+        ),
+    )
+    container.db.putHighlight(
+        PdfHighlightEntity(
+            id = "hl-demo-2",
+            bookId = "book:two-column-paper",
+            page = 0,
+            colorArgb = PdfHighlightColors.PRESETS[2].argb,
+            text = "A small overlap across the vertical midline prevents lines from being clipped across turns.",
+            rectsJson = PdfHighlightCodec.encodeRects(
+                lineRectsForColumnLines(0.50f, 1f, setOf("A", "prevents")),
+            ),
+            createdAt = now - 20_000L,
+        ),
+    )
+    container.db.putHighlight(
+        PdfHighlightEntity(
+            id = "hl-demo-3",
+            bookId = "book:two-column-paper",
+            page = 0,
+            colorArgb = PdfHighlightColors.PRESETS[3].argb,
+            text = "Persistent local highlights survive zooms, themes, and quadrant projection without blur.",
+            rectsJson = PdfHighlightCodec.encodeRects(
+                lineRectsForColumnLines(0f, 0.50f, setOf("Persistent", "themes,")),
+            ),
+            createdAt = now - 10_000L,
+        ),
+    )
     container.db.putDownload(DownloadEntity("book:botanical-essays", DownloadEntity.READY, sampleEpub.length(), sampleEpub.length(), sampleEpub.absolutePath))
     container.db.putDownload(DownloadEntity("book:wild-gardens", DownloadEntity.READY, 9_850_000L, 9_850_000L, File(container.paths.booksDownloadDir, "Wild Gardens.pdf").absolutePath))
     container.db.saveProgress(ReadingProgress("book:field-notes", page = 9, pageCount = 24, mode = ReadingMode.DOUBLE_PAGE, started = true, finished = false, lastRead = now - 120_000L))
@@ -557,6 +718,143 @@ private fun generateShowcasePdf(file: File) {
                 destination = PDPageFitDestination().apply { this.page = page }
             }
             outline.addLast(item)
+        }
+        doc.save(file)
+    }
+}
+
+private fun generateTwoColumnPaperPdf(file: File) {
+    file.parentFile?.mkdirs()
+    PDDocument().use { doc ->
+        val bold = PDType1Font(Standard14Fonts.FontName.TIMES_BOLD)
+        val serif = PDType1Font(Standard14Fonts.FontName.TIMES_ROMAN)
+        val italic = PDType1Font(Standard14Fonts.FontName.TIMES_ITALIC)
+        val sans = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+
+        val col1Lines = listOf(
+            "1. Introduction",
+            "Dividing dense two-column manuscripts into",
+            "four sequential column quadrants increases",
+            "legibility on both phones and wide monitors.",
+            "Readers follow the left column from top to",
+            "bottom before moving smoothly to column two.",
+            "",
+            "2. Highlighting Architecture",
+            "Persistent local highlights survive zooms,",
+            "themes, and quadrant projection without blur.",
+            "Normalized coordinates stay aligned even when",
+            "white margins are automatically trimmed.",
+            "",
+            "3. Column Flow & Overlap",
+            "Each page splits into parts 1 and 2 on the",
+            "left column, then parts 3 and 4 on the right.",
+            "Midline overlap ensures no single line of",
+            "body text is ever sliced horizontally in half.",
+            "Readers can focus on dense mathematical proofs",
+            "and footnotes without constant pinch-panning.",
+            "",
+            "4. Experimental Setup",
+            "We tested 120 IEEE and arXiv manuscripts with",
+            "varying margin sizes, equations, and figures.",
+            "All four parts rendered natively at crisp 1:1",
+            "display pixel resolution via PDFium hinting.",
+            "User study participants reported significantly",
+            "lower eye strain across 45-minute sessions.",
+        )
+
+        val col2Lines = listOf(
+            "5. Adaptive Midline Handling",
+            "A small overlap across the vertical midline",
+            "prevents lines from being clipped across",
+            "turns when reading long continuous columns.",
+            "Column gutters remain cleanly separated so",
+            "adjacent paragraphs never distract the eye.",
+            "",
+            "6. Zotero-Style Metadata Import",
+            "Local PDFs frequently ship with empty or",
+            "placeholder Info dictionaries such as Word",
+            "draft filenames or raw arXiv identifiers.",
+            "Inspecting XMP dc:title and first-page title",
+            "typography recovers clean bibliographic titles",
+            "while falling back to filenames when needed.",
+            "",
+            "7. Persistent Local Annotations",
+            "Users pick any highlighter hue from six",
+            "curated presets or a full HSV color palette",
+            "directly inside reader settings while reading.",
+            "Highlights blend via Multiply on light pages",
+            "so dark serif stems stay razor sharp, and",
+            "switch to gentle translucent ink in dark mode.",
+            "",
+            "8. Conclusion",
+            "Combining column-quadrant pagination, local",
+            "persistent highlights, and smart title import",
+            "turns Dandelion Reader into a calm workspace",
+            "for daily scientific literature review.",
+        )
+
+        repeat(2) { pageIdx ->
+            val page = PDPage(PDRectangle.LETTER) // 612 x 792
+            doc.addPage(page)
+            PDPageContentStream(doc, page).use { cs ->
+                // Header
+                cs.beginText()
+                cs.setFont(sans, 7.5f)
+                cs.newLineAtOffset(54f, 756f)
+                cs.showText("PROCEEDINGS OF QUIET INTERFACES · VOL. 12 · PAGE ${pageIdx + 1}")
+                cs.endText()
+
+                if (pageIdx == 0) {
+                    cs.beginText()
+                    cs.setFont(bold, 18f)
+                    cs.newLineAtOffset(54f, 718f)
+                    cs.showText("Adaptive Four-Quadrant Scientific Reading")
+                    cs.endText()
+
+                    cs.beginText()
+                    cs.setFont(italic, 10.5f)
+                    cs.newLineAtOffset(54f, 694f)
+                    cs.showText("Elena Vance, Marcus Chen — Laboratory for Digital Typography")
+                    cs.endText()
+                }
+
+                val startY = if (pageIdx == 0) 648f else 712f
+                val step = 20f
+                var y1 = startY
+                for (line in col1Lines) {
+                    if (y1 < 56f) break
+                    if (line.isNotEmpty()) {
+                        val isHeading = line[0].isDigit() && line.contains(". ")
+                        cs.beginText()
+                        cs.setFont(if (isHeading) bold else serif, if (isHeading) 11.5f else 10.5f)
+                        cs.newLineAtOffset(54f, y1)
+                        cs.showText(line)
+                        cs.endText()
+                    }
+                    y1 -= step
+                }
+
+                var y2 = startY
+                for (line in col2Lines) {
+                    if (y2 < 56f) break
+                    if (line.isNotEmpty()) {
+                        val isHeading = line[0].isDigit() && line.contains(". ")
+                        cs.beginText()
+                        cs.setFont(if (isHeading) bold else serif, if (isHeading) 11.5f else 10.5f)
+                        cs.newLineAtOffset(324f, y2)
+                        cs.showText(line)
+                        cs.endText()
+                    }
+                    y2 -= step
+                }
+
+                // Footer page number
+                cs.beginText()
+                cs.setFont(sans, 8.5f)
+                cs.newLineAtOffset(302f, 34f)
+                cs.showText("${pageIdx + 1}")
+                cs.endText()
+            }
         }
         doc.save(file)
     }

@@ -1264,8 +1264,12 @@ private fun StatCell(value: String, label: String, modifier: Modifier = Modifier
 }
 
 @Composable
-fun ModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
-    val rows = remember { ReadingMode.entries.chunked(2) }
+fun ModePicker(
+    selected: ReadingMode,
+    onSelect: (ReadingMode) -> Unit,
+    modes: List<ReadingMode> = ReadingMode.entries,
+) {
+    val rows = remember(modes) { modes.chunked(2) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -1280,7 +1284,7 @@ fun ModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> Unit) {
                     val icon = when (mode) {
                         ReadingMode.CONTINUOUS -> Symbols.Continuous
                         ReadingMode.BOOK -> Symbols.Book
-                        ReadingMode.BOOK_RTL -> Symbols.Book
+                        ReadingMode.PAPER -> Symbols.Paper
                         ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
                     }
                     Surface(

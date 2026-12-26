@@ -8,7 +8,12 @@ import android.os.SystemClock
 import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
+import app.dandelion.reader.data.HighlightRect
 import app.dandelion.reader.data.PageTheme
+import app.dandelion.reader.data.PaperReadingLayout
+import app.dandelion.reader.data.PdfHighlightCodec
+import app.dandelion.reader.data.PdfHighlightColors
+import app.dandelion.reader.data.PdfHighlightEntity
 import app.dandelion.reader.data.ReadingMode
 import kotlin.math.*
 
@@ -70,6 +75,8 @@ object PageThemeFilter {
 /** Native gesture surface: continuous document coordinates and fitted, snapping horizontal single/double pages (LTR & RTL). */
 class PdfReaderView(context: Context) : View(context) {
     private enum class Handle { NONE, START, END }
+    private data class VisiblePageEntry(val page: Int, val part: Int, val rect: PageRect)
+    private data class ParsedHighlight(val entity: PdfHighlightEntity, val rects: List<HighlightRect>)
 
     private var engine: PdfEngine? = null
     private var geometry: ReadingGeometry? = null
@@ -104,6 +111,8 @@ class PdfReaderView(context: Context) : View(context) {
     private var searchMatches: List<PdfSearchMatch> = emptyList()
     private var searchMatchesByPage: Map<Int, List<Pair<Int, PdfSearchMatch>>> = emptyMap()
     private var activeMatchIndex = -1
+    private var highlights: List<PdfHighlightEntity> = emptyList()
+    private var highlightsByPage: Map<Int, List<ParsedHighlight>> = emptyMap()
     private var selection: PdfSelection? = null
     private val scroller = OverScroller(context)
     private var zoomAnimator: ValueAnimator? = null
@@ -124,6 +133,10 @@ class PdfReaderView(context: Context) : View(context) {
     private val matchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val activeMatchPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val savedHighlightMultiplyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    }
+    private val savedHighlightOverlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density
@@ -131,9 +144,11 @@ class PdfReaderView(context: Context) : View(context) {
     private val destination = RectF()
     private val previewSrc = Rect()
     private val highlightRect = RectF()
+    private val sourceTempRect = RectF()
     private val drawRequests = ArrayList<RenderKey>(64)
     private val seenRequests = HashSet<RenderKey>(96)
     private val visiblePageBuffer = ArrayList<Int>(8)
+    private val visibleEntries = ArrayList<VisiblePageEntry>(8)
     private val tileOrderBuffer = ArrayList<Long>(32)
     private val rendered: () -> Unit = { postInvalidateOnAnimation() }
     private val geometryUpdated: () -> Unit = { post { applyGeometryUpdate() } }
@@ -146,6 +161,7 @@ class PdfReaderView(context: Context) : View(context) {
     var onSelectionCleared: (() -> Unit)? = null
     var onSelectionBoundsChanged: ((RectF?) -> Unit)? = null
     var onLinkTapped: ((PdfLink) -> Unit)? = null
+    var onHighlightTapped: ((PdfHighlightEntity, RectF) -> Unit)? = null
     private var selectionAnchorPt: PointF? = null
     private var lastReportedSelectionBounds: RectF? = null
 
@@ -184,7 +200,7 @@ class PdfReaderView(context: Context) : View(context) {
         readingMode: ReadingMode,
         crop: Boolean = false,
         theme: PageTheme = PageTheme.ORIGINAL,
-        isRtl: Boolean = readingMode == ReadingMode.BOOK_RTL,
+        isRtl: Boolean = false,
         tapZones: Boolean = true,
     ) {
         tapZonesEnabled = tapZones
@@ -218,7 +234,7 @@ class PdfReaderView(context: Context) : View(context) {
     internal fun bindGeometryForTest(
         pages: List<PageSize>,
         readingMode: ReadingMode = ReadingMode.BOOK,
-        isRtl: Boolean = readingMode == ReadingMode.BOOK_RTL,
+        isRtl: Boolean = false,
         tapZones: Boolean = true,
     ) {
         tapZonesEnabled = tapZones
@@ -267,14 +283,32 @@ class PdfReaderView(context: Context) : View(context) {
         rebuild(keepZoom = false)
     }
 
-    fun setReadingMode(value: ReadingMode, isRtl: Boolean = value == ReadingMode.BOOK_RTL) {
+    fun setReadingMode(value: ReadingMode, isRtl: Boolean = false) {
         if (mode == value && rtl == isRtl) return
         val current = position()
-        anchor = if (mode.isPaged && current.page == anchor.page) anchor else current
+        anchor = if (mode.isPaged && current.page == anchor.page && mode != ReadingMode.PAPER) anchor else current
         mode = value
         rtl = isRtl
         bookPage = anchor.page
         resetMotion(); rebuild(); report(true)
+    }
+
+    fun setHighlights(items: List<PdfHighlightEntity>) {
+        if (highlights == items) return
+        highlights = items
+        highlightsByPage = if (items.isEmpty()) {
+            emptyMap()
+        } else {
+            val grouped = HashMap<Int, ArrayList<ParsedHighlight>>()
+            for (item in items) {
+                val decoded = PdfHighlightCodec.decodeRects(item.rectsJson)
+                if (decoded.isNotEmpty()) {
+                    grouped.getOrPut(item.page) { ArrayList() }.add(ParsedHighlight(item, decoded))
+                }
+            }
+            grouped
+        }
+        invalidate()
     }
 
     fun setSearchResults(matches: List<PdfSearchMatch>, activeIndex: Int) {
@@ -305,12 +339,27 @@ class PdfReaderView(context: Context) : View(context) {
         invalidate()
     }
 
+    private fun activePageLayout(page: Int): Pair<PageRect, Int>? {
+        val g = geometry ?: return null
+        if (page !in g.rects.indices) return null
+        return if (mode == ReadingMode.PAPER) {
+            val slot = bookSlot.coerceIn(g.spreads.indices)
+            val spread = g.spreads[slot]
+            if (spread.primaryPage == page) {
+                g.spreadBounds(slot) to spread.part
+            } else {
+                val targetSlot = g.slotForPage(page, 0)
+                g.spreadBounds(targetSlot) to 0
+            }
+        } else {
+            g.rects[page] to -1
+        }
+    }
+
     fun selectionBoundsInView(sel: PdfSelection? = selection): RectF? {
         val active = sel ?: return null
-        val document = engine ?: return null
-        val g = geometry ?: return null
-        if (active.page !in g.rects.indices || active.bounds.isEmpty()) return null
-        val rect = g.rects[active.page]
+        if (engine == null || active.bounds.isEmpty()) return null
+        val (rect, part) = activePageLayout(active.page) ?: return null
         val pageLeft = (rect.left * zoom - x).toFloat()
         val pageTop = (rect.top * zoom - y).toFloat()
         val pageW = rect.width * zoom
@@ -319,7 +368,7 @@ class PdfReaderView(context: Context) : View(context) {
         val temp = RectF()
         var initialized = false
         for (b in active.bounds) {
-            pageRectToView(active.page, b, pageLeft, pageTop, pageW, pageH, temp)
+            pageRectToView(active.page, part, b, pageLeft, pageTop, pageW, pageH, temp)
             if (!initialized) {
                 out.set(temp)
                 initialized = true
@@ -388,8 +437,9 @@ class PdfReaderView(context: Context) : View(context) {
                 resetMotion()
                 zoom = 1f
                 bookSlot = nextSlot
-                bookPage = g.spreads[bookSlot].primaryPage
-                anchor = ReadingAnchor(bookPage)
+                val spread = g.spreads[bookSlot]
+                bookPage = spread.primaryPage
+                anchor = ReadingAnchor(bookPage, if (mode == ReadingMode.PAPER) PaperReadingLayout.fractionForPart(spread.part.coerceAtLeast(0)) else 0f)
                 x = g.visualSlotFor(bookSlot) * width.toDouble()
                 y = 0.0
                 report(true)
@@ -406,11 +456,12 @@ class PdfReaderView(context: Context) : View(context) {
         if (g.rects.isEmpty()) return
         val clamped = page.coerceIn(g.rects.indices)
         anchor = ReadingAnchor(clamped, fraction.coerceIn(0f, 1f))
+        val targetSlot = g.slotForAnchor(anchor)
         if (animate && mode.isPaged && zoom <= 1.001f) {
-            animateToSlot(g.slotForPage(clamped))
+            animateToSlot(targetSlot)
         } else {
             resetMotion()
-            bookSlot = g.slotForPage(clamped)
+            bookSlot = targetSlot
             bookPage = if (mode.isPaged) g.spreads[bookSlot].primaryPage else clamped
             zoom = 1f
             restoreAnchor()
@@ -423,18 +474,17 @@ class PdfReaderView(context: Context) : View(context) {
     }
 
     /**
-     * Live-scrubs the PDF surface to [page] while dragging the bottom page slider.
-     * Updates the rendered viewport immediately using fast previews without spamming
-     * progress persistence or prematurely marking intermediate pages as visited/finished.
+     * Live-scrubs the PDF surface to [page] (or quadrant [part] in Paper mode) while dragging the bottom slider.
      */
-    fun scrubTo(page: Int) {
+    fun scrubTo(page: Int, part: Int = 0) {
         val g = geometry ?: return
         if (g.rects.isEmpty()) return
         val clamped = page.coerceIn(g.rects.indices)
+        val safePart = part.coerceIn(0, PaperReadingLayout.PARTS_PER_PAGE - 1)
         scrubbing = true
         resetMotion()
-        anchor = ReadingAnchor(clamped)
-        bookSlot = g.slotForPage(clamped)
+        anchor = ReadingAnchor(clamped, if (mode == ReadingMode.PAPER) PaperReadingLayout.fractionForPart(safePart) else 0f)
+        bookSlot = g.slotForAnchor(anchor)
         bookPage = if (mode.isPaged) g.spreads[bookSlot].primaryPage else clamped
         zoom = 1f
         restoreAnchor()
@@ -443,8 +493,9 @@ class PdfReaderView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun finishScrub(page: Int) {
-        jumpTo(page, animate = false)
+    fun finishScrub(page: Int, part: Int = 0) {
+        val frac = if (mode == ReadingMode.PAPER) PaperReadingLayout.fractionForPart(part) else 0f
+        jumpTo(page, fraction = frac, animate = false)
     }
 
     fun jumpToMatch(match: PdfSearchMatch) {
@@ -452,18 +503,30 @@ class PdfReaderView(context: Context) : View(context) {
         val g = geometry ?: return
         if (g.rects.isEmpty()) return
         val page = match.page.coerceIn(g.rects.indices)
-        val fraction = if (mode == ReadingMode.CONTINUOUS && match.bounds.isNotEmpty()) {
-            val crop = document.cropFor(page)
-            val source = document.pages[page]
-            val targetY = match.bounds.first().centerY()
-            val normalizedInCrop = ((targetY - source.height * crop.top) / (source.height * crop.heightFraction)).coerceIn(0f, 1f)
-            val rect = g.rects[page]
-            val lead = if (rect.height > 0f) (height * 0.25f) / rect.height else 0f
-            (normalizedInCrop - lead).coerceIn(0f, 1f)
-        } else 0f
+        val fraction = when {
+            mode == ReadingMode.PAPER && match.bounds.isNotEmpty() -> {
+                val baseCrop = document.cropFor(page)
+                val source = document.pages[page]
+                val first = match.bounds.first()
+                val nx = (first.centerX() / source.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val ny = (first.centerY() / source.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val part = PaperReadingLayout.bestPartForNormalizedPoint(nx, ny, baseCrop.left, baseCrop.top, baseCrop.right, baseCrop.bottom)
+                PaperReadingLayout.fractionForPart(part)
+            }
+            mode == ReadingMode.CONTINUOUS && match.bounds.isNotEmpty() -> {
+                val crop = document.cropFor(page)
+                val source = document.pages[page]
+                val targetY = match.bounds.first().centerY()
+                val normalizedInCrop = ((targetY - source.height * crop.top) / (source.height * crop.heightFraction)).coerceIn(0f, 1f)
+                val rect = g.rects[page]
+                val lead = if (rect.height > 0f) (height * 0.25f) / rect.height else 0f
+                (normalizedInCrop - lead).coerceIn(0f, 1f)
+            }
+            else -> 0f
+        }
         anchor = ReadingAnchor(page, fraction)
         resetMotion()
-        bookSlot = g.slotForPage(page)
+        bookSlot = g.slotForAnchor(anchor)
         bookPage = if (mode.isPaged) g.spreads[bookSlot].primaryPage else page
         zoom = 1f
         restoreAnchor()
@@ -471,7 +534,34 @@ class PdfReaderView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun position(): ReadingAnchor = geometry?.anchor(x, y, zoom, bookPage) ?: anchor
+    fun jumpToHighlight(highlight: PdfHighlightEntity) {
+        val document = engine ?: return
+        val g = geometry ?: return
+        if (g.rects.isEmpty()) return
+        val page = highlight.page.coerceIn(g.rects.indices)
+        val firstRect = PdfHighlightCodec.decodeRects(highlight.rectsJson).firstOrNull()
+        val fraction = when {
+            mode == ReadingMode.PAPER && firstRect != null -> {
+                val baseCrop = document.cropFor(page)
+                val nx = ((firstRect.left + firstRect.right) * 0.5f).coerceIn(0f, 1f)
+                val ny = ((firstRect.top + firstRect.bottom) * 0.5f).coerceIn(0f, 1f)
+                val part = PaperReadingLayout.bestPartForNormalizedPoint(nx, ny, baseCrop.left, baseCrop.top, baseCrop.right, baseCrop.bottom)
+                PaperReadingLayout.fractionForPart(part)
+            }
+            mode == ReadingMode.CONTINUOUS && firstRect != null -> {
+                val crop = document.cropFor(page)
+                val ny = ((firstRect.top + firstRect.bottom) * 0.5f).coerceIn(0f, 1f)
+                val normalizedInCrop = ((ny - crop.top) / crop.heightFraction).coerceIn(0f, 1f)
+                val rect = g.rects[page]
+                val lead = if (rect.height > 0f) (height * 0.25f) / rect.height else 0f
+                (normalizedInCrop - lead).coerceIn(0f, 1f)
+            }
+            else -> 0f
+        }
+        jumpTo(page, fraction = fraction, animate = false)
+    }
+
+    fun position(): ReadingAnchor = geometry?.anchor(x, y, zoom, bookPage, bookSlot) ?: anchor
     fun savePosition() { report(true) }
 
     private fun resetMotion() {
@@ -494,7 +584,7 @@ class PdfReaderView(context: Context) : View(context) {
         }
         pendingGeometryRebuild = false
         val current = position()
-        anchor = if (mode.isPaged) ReadingAnchor(bookPage) else current
+        anchor = if (mode.isPaged && mode != ReadingMode.PAPER) ReadingAnchor(bookPage) else current
         rebuild(keepZoom = false)
     }
 
@@ -523,7 +613,7 @@ class PdfReaderView(context: Context) : View(context) {
             x = 0.0
             y = g.scrollFor(anchor)
         } else {
-            bookSlot = g.slotForPage(anchor.page)
+            bookSlot = g.slotForAnchor(anchor)
             bookPage = g.spreads[bookSlot].primaryPage
             x = g.visualSlotFor(bookSlot) * width.toDouble()
             y = 0.0
@@ -555,10 +645,10 @@ class PdfReaderView(context: Context) : View(context) {
         if (seenRequests.add(key)) drawRequests += key
     }
 
-    private fun pageRectToView(page: Int, sourceRect: RectF, pageLeft: Float, pageTop: Float, pageW: Float, pageH: Float, out: RectF) {
+    private fun pageRectToView(page: Int, part: Int, sourceRect: RectF, pageLeft: Float, pageTop: Float, pageW: Float, pageH: Float, out: RectF) {
         val document = engine ?: return
         val source = document.pages[page]
-        val crop = document.cropFor(page)
+        val crop = document.cropFor(page, part)
         val cropOriginX = source.width * crop.left
         val cropOriginY = source.height * crop.top
         val cropW = (source.width * crop.widthFraction).coerceAtLeast(1f)
@@ -573,15 +663,13 @@ class PdfReaderView(context: Context) : View(context) {
 
     private fun pagePointToView(page: Int, pt: PointF): PointF? {
         val document = engine ?: return null
-        val g = geometry ?: return null
-        if (page !in g.rects.indices) return null
-        val rect = g.rects[page]
+        val (rect, part) = activePageLayout(page) ?: return null
         val left = (rect.left * zoom - x).toFloat()
         val top = (rect.top * zoom - y).toFloat()
         val w = rect.width * zoom
         val h = rect.height * zoom
         val source = document.pages[page]
-        val crop = document.cropFor(page)
+        val crop = document.cropFor(page, part)
         val vx = left + ((pt.x - source.width * crop.left) / (source.width * crop.widthFraction)) * w
         val vy = top + ((pt.y - source.height * crop.top) / (source.height * crop.heightFraction)) * h
         return PointF(vx, vy)
@@ -591,23 +679,27 @@ class PdfReaderView(context: Context) : View(context) {
         val document = engine ?: return null
         val g = geometry ?: return null
         if (g.rects.isEmpty()) return null
-        val candidates: List<Int> = if (mode == ReadingMode.CONTINUOUS) {
-            (g.pageAt(y / zoom)..g.pageAt((y + height) / zoom)).toList()
+        val candidates: List<VisiblePageEntry> = if (mode == ReadingMode.CONTINUOUS) {
+            (g.pageAt(y / zoom)..g.pageAt((y + height) / zoom)).map { p -> VisiblePageEntry(p, -1, g.rects[p]) }
+        } else if (mode == ReadingMode.PAPER) {
+            val slot = bookSlot.coerceIn(g.spreads.indices)
+            val spread = g.spreads[slot]
+            listOf(VisiblePageEntry(spread.primaryPage, spread.part, g.spreadBounds(slot)))
         } else {
-            g.spreads[bookSlot.coerceIn(g.spreads.indices)].pageIndices
+            g.spreads[bookSlot.coerceIn(g.spreads.indices)].pageIndices.map { p -> VisiblePageEntry(p, -1, g.rects[p]) }
         }
-        for (page in candidates) {
-            val rect = g.rects[page]
+        for (entry in candidates) {
+            val rect = entry.rect
             val left = (rect.left * zoom - x).toFloat()
             val top = (rect.top * zoom - y).toFloat()
             val w = rect.width * zoom
             val h = rect.height * zoom
             if (vx >= left && vx <= left + w && vy >= top && vy <= top + h) {
-                val source = document.pages[page]
-                val crop = document.cropFor(page)
+                val source = document.pages[entry.page]
+                val crop = document.cropFor(entry.page, entry.part)
                 val px = (source.width * (crop.left + ((vx - left) / w) * crop.widthFraction)).coerceIn(0f, source.width)
                 val py = (source.height * (crop.top + ((vy - top) / h) * crop.heightFraction)).coerceIn(0f, source.height)
-                return page to PointF(px, py)
+                return entry.page to PointF(px, py)
             }
         }
         return null
@@ -615,27 +707,24 @@ class PdfReaderView(context: Context) : View(context) {
 
     private fun viewToSpecificPage(page: Int, vx: Float, vy: Float): PointF? {
         val document = engine ?: return null
-        val g = geometry ?: return null
-        if (page !in g.rects.indices) return null
-        val rect = g.rects[page]
+        val (rect, part) = activePageLayout(page) ?: return null
         val left = (rect.left * zoom - x).toFloat()
         val top = (rect.top * zoom - y).toFloat()
         val w = rect.width * zoom
         val h = rect.height * zoom
         val source = document.pages[page]
-        val crop = document.cropFor(page)
+        val crop = document.cropFor(page, part)
         val px = (source.width * (crop.left + ((vx - left) / w) * crop.widthFraction)).coerceIn(0f, source.width)
         val py = (source.height * (crop.top + ((vy - top) / h) * crop.heightFraction)).coerceIn(0f, source.height)
         return PointF(px, py)
     }
 
-    private fun enqueueSharpNeighbor(document: PdfEngine, g: ReadingGeometry, page: Int, quality: Float) {
-        if (page !in g.rects.indices) return
+    private fun enqueueSharpNeighbor(document: PdfEngine, rect: PageRect, page: Int, part: Int = -1) {
+        if (page !in document.pages.indices) return
         if (cropMargins && !document.hasCrop(page)) {
             enqueueRender(RenderKey(page))
         }
-        val rect = g.rects[page]
-        val crop = document.cropFor(page)
+        val crop = document.cropFor(page, part)
         val source = document.pages[page]
         val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
         val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
@@ -643,9 +732,9 @@ class PdfReaderView(context: Context) : View(context) {
         val exactH = (croppedH * (exactW / croppedW)).roundToInt().coerceAtLeast(1)
         val level = PdfEngine.levelForScale(exactW / croppedW)
         if (document.canUseFullPage(exactW, exactH)) {
-            val cached = document.bestFullPageEntry(page)
+            val cached = document.bestFullPageEntry(page, part)
             if (cached != null && cached.first.exactWidth > 0 && abs(cached.first.exactWidth - exactW) <= 2) return
-            enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, exactWidth = exactW))
+            enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, exactWidth = exactW, part = part))
         } else {
             enqueueRender(RenderKey(page))
         }
@@ -653,6 +742,7 @@ class PdfReaderView(context: Context) : View(context) {
 
     private fun enqueueCenterOutTiles(
         page: Int,
+        part: Int,
         level: Int,
         startX: Int,
         endX: Int,
@@ -679,7 +769,7 @@ class PdfReaderView(context: Context) : View(context) {
             val packed = tileOrderBuffer[i]
             val tx = (packed and 0xFFFFL).toInt()
             val ty = ((packed ushr 16) and 0xFFFFL).toInt()
-            enqueueRender(RenderKey(page, level, tx, ty))
+            enqueueRender(RenderKey(page, level, tx, ty, part = part))
         }
         if (maxPanAheadTiles > 0) {
             val ringStartX = (startX - 1).coerceAtLeast(0)
@@ -702,24 +792,26 @@ class PdfReaderView(context: Context) : View(context) {
                 val packed = tileOrderBuffer[i]
                 val tx = (packed and 0xFFFFL).toInt()
                 val ty = ((packed ushr 16) and 0xFFFFL).toInt()
-                enqueueRender(RenderKey(page, level, tx, ty))
+                enqueueRender(RenderKey(page, level, tx, ty, part = part))
             }
         }
     }
 
-    private fun enqueuePredictiveZoomTarget(document: PdfEngine, g: ReadingGeometry, quality: Float) {
+    private fun enqueuePredictiveZoomTarget(document: PdfEngine, quality: Float) {
         val targetZoom = zoomTargetZoom ?: return
         val targetX = zoomTargetX
         val targetY = zoomTargetY
-        for (idx in visiblePageBuffer.indices) {
-            val page = visiblePageBuffer[idx]
-            val rect = g.rects[page]
+        for (idx in visibleEntries.indices) {
+            val entry = visibleEntries[idx]
+            val page = entry.page
+            val part = entry.part
+            val rect = entry.rect
             val left = (rect.left * targetZoom - targetX).toFloat()
             val top = (rect.top * targetZoom - targetY).toFloat()
             val w = rect.width * targetZoom
             val h = rect.height * targetZoom
             if (left >= width || left + w <= 0 || top >= height || top + h <= 0) continue
-            val crop = document.cropFor(page)
+            val crop = document.cropFor(page, part)
             val source = document.pages[page]
             val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
             val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
@@ -729,9 +821,9 @@ class PdfReaderView(context: Context) : View(context) {
             val fullW = ceil(croppedW * renderScale).toInt().coerceAtLeast(1)
             val fullH = ceil(croppedH * renderScale).toInt().coerceAtLeast(1)
             if (targetZoom <= 1.15f && document.canUseFullPage(fullW, fullH)) {
-                val cached = document.bestFullPageEntry(page)
+                val cached = document.bestFullPageEntry(page, part)
                 if (cached == null || !PdfEngine.isAcceptableFullPageLevel(cached.first.level, level)) {
-                    enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE))
+                    enqueueRender(RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, part = part))
                 }
             } else {
                 val tileDisplaySize = PdfEngine.TILE * actualScale / renderScale
@@ -745,6 +837,7 @@ class PdfReaderView(context: Context) : View(context) {
                 val centerTileY = ((height * 0.5f) - top) / tileDisplaySize
                 enqueueCenterOutTiles(
                     page = page,
+                    part = part,
                     level = level,
                     startX = startX,
                     endX = endX,
@@ -766,25 +859,53 @@ class PdfReaderView(context: Context) : View(context) {
         val g = geometry ?: return
         if (g.rects.isEmpty()) return
         visiblePageBuffer.clear()
+        visibleEntries.clear()
         if (mode == ReadingMode.CONTINUOUS) {
             val first = g.pageAt(y / zoom)
             val last = g.pageAt((y + height) / zoom)
-            for (p in first..last) visiblePageBuffer += p
+            for (p in first..last) {
+                visiblePageBuffer += p
+                visibleEntries += VisiblePageEntry(p, -1, g.rects[p])
+            }
         } else if (zoom > 1.001f) {
-            visiblePageBuffer.addAll(g.spreads[bookSlot.coerceIn(g.spreads.indices)].pageIndices)
+            val slot = bookSlot.coerceIn(g.spreads.indices)
+            val spread = g.spreads[slot]
+            if (mode == ReadingMode.PAPER) {
+                visiblePageBuffer += spread.primaryPage
+                visibleEntries += VisiblePageEntry(spread.primaryPage, spread.part, g.spreadBounds(slot))
+            } else {
+                for (p in spread.pageIndices) {
+                    visiblePageBuffer += p
+                    visibleEntries += VisiblePageEntry(p, -1, g.rects[p])
+                }
+            }
         } else if (width > 0) {
             val firstVisual = floor(x / width).toInt().coerceIn(g.spreads.indices)
             val lastVisual = ceil((x + width) / width - 1e-4).toInt().coerceIn(firstVisual, g.spreads.lastIndex)
             for (vis in firstVisual..lastVisual) {
-                visiblePageBuffer.addAll(g.spreads[g.slotForVisual(vis)].pageIndices)
+                val slot = g.slotForVisual(vis)
+                val spread = g.spreads[slot]
+                if (mode == ReadingMode.PAPER) {
+                    visiblePageBuffer += spread.primaryPage
+                    visibleEntries += VisiblePageEntry(spread.primaryPage, spread.part, g.spreadBounds(slot))
+                } else {
+                    for (p in spread.pageIndices) {
+                        visiblePageBuffer += p
+                        visibleEntries += VisiblePageEntry(p, -1, g.rects[p])
+                    }
+                }
             }
         }
-        if (visiblePageBuffer.isNotEmpty()) {
-            val currentLead = visiblePageBuffer.first()
-            if (lastObservedPage >= 0 && currentLead != lastObservedPage) {
-                readingDirection = if (currentLead > lastObservedPage) 1 else -1
+        if (visibleEntries.isNotEmpty()) {
+            val leadKey = if (mode == ReadingMode.PAPER) {
+                visibleEntries.first().page * 4 + visibleEntries.first().part.coerceAtLeast(0)
+            } else {
+                visibleEntries.first().page
             }
-            lastObservedPage = currentLead
+            if (lastObservedPage >= 0 && leadKey != lastObservedPage) {
+                readingDirection = if (leadKey > lastObservedPage) 1 else -1
+            }
+            lastObservedPage = leadKey
         }
         drawRequests.clear()
         seenRequests.clear()
@@ -801,18 +922,22 @@ class PdfReaderView(context: Context) : View(context) {
 
         // During scrubbing/fast-flinging or undetected margin crops, prioritize fast previews first
         // (skipping pages that already have a cached sharp full-page bitmap during fast motion).
-        for (i in visiblePageBuffer.indices) {
-            val p = visiblePageBuffer[i]
+        for (i in visibleEntries.indices) {
+            val entry = visibleEntries[i]
+            val p = entry.page
             val needsCropPreview = cropMargins && !document.hasCrop(p)
-            if (needsCropPreview || (fastMotion && document.bestFullPageBitmap(p) == null)) {
+            if (needsCropPreview || (fastMotion && document.bestFullPageBitmap(p, entry.part) == null)) {
                 enqueueRender(RenderKey(p))
             }
         }
 
         val cornerRadius = 2f * resources.displayMetrics.density
-        for (idx in visiblePageBuffer.indices) {
-            val page = visiblePageBuffer[idx]
-            val rect = g.rects[page]
+        val useMultiplyHighlights = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
+        for (idx in visibleEntries.indices) {
+            val entry = visibleEntries[idx]
+            val page = entry.page
+            val part = entry.part
+            val rect = entry.rect
             val left = (rect.left * zoom - x).toFloat()
             val top = (rect.top * zoom - y).toFloat()
             val w = rect.width * zoom
@@ -820,7 +945,7 @@ class PdfReaderView(context: Context) : View(context) {
             if (left >= width || left + w <= 0 || top >= height || top + h <= 0) continue
             destination.set(left, top, left + w, top + h)
             canvas.drawRect(destination, pagePaint)
-            val crop = document.cropFor(page)
+            val crop = document.cropFor(page, part)
             val source = document.pages[page]
             val croppedSourceW = (source.width * crop.widthFraction).coerceAtLeast(1f)
             val croppedSourceH = (source.height * crop.heightFraction).coerceAtLeast(1f)
@@ -834,7 +959,7 @@ class PdfReaderView(context: Context) : View(context) {
             // Keep exact 1:1 physical-pixel full-page renders for unzoomed/lightly zoomed reading so
             // PDFium's FreeType-hinted glyphs map directly onto device pixels with zero bilinear blur.
             val useFullPage = zoom <= 1.15f && document.canUseFullPage(exactW, exactH)
-            val fullPageKey = if (useFullPage) RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, exactWidth = exactW) else null
+            val fullPageKey = if (useFullPage) RenderKey(page, level, PdfEngine.FULL_PAGE_TILE, PdfEngine.FULL_PAGE_TILE, exactWidth = exactW, part = part) else null
             val exactFullPage = fullPageKey?.let { document.bitmap(it) }
 
             fun drawFullPageCrisp(bmp: Bitmap) {
@@ -853,7 +978,7 @@ class PdfReaderView(context: Context) : View(context) {
                 drawFullPageCrisp(exactFullPage)
             } else {
                 // Draw best cached sharp full-page bitmap (or preview) so zooming and page turns stay crisp.
-                val cachedEntry = document.bestFullPageEntry(page)
+                val cachedEntry = document.bestFullPageEntry(page, part)
                 if (cachedEntry != null) {
                     drawFullPageCrisp(cachedEntry.second)
                 } else {
@@ -890,7 +1015,7 @@ class PdfReaderView(context: Context) : View(context) {
                     var allExactTilesReady = true
                     for (ty in startY..endY) {
                         for (tx in startX..endX) {
-                            if (document.bitmap(RenderKey(page, level, tx, ty)) == null) {
+                            if (document.bitmap(RenderKey(page, level, tx, ty, part = part)) == null) {
                                 allExactTilesReady = false
                                 break
                             }
@@ -901,7 +1026,7 @@ class PdfReaderView(context: Context) : View(context) {
                     // Keep previous zoom levels' cached tiles visible until every visible tile at the
                     // target level finishes, eliminating blurry flashes when tile 1 of a new level lands.
                     if (!allExactTilesReady) {
-                        val recentLevels = document.recentTileLevelsFor(page)
+                        val recentLevels = document.recentTileLevelsFor(page, part)
                         for (li in recentLevels.indices) {
                             val prevLevel = recentLevels[li]
                             if (prevLevel == level) continue
@@ -916,7 +1041,7 @@ class PdfReaderView(context: Context) : View(context) {
                             val pStartY = floor(max(0f, -top) / prevTileDisplay).toInt().coerceIn(0, pMaxTy)
                             val pEndY = floor((min(h, height - top) - .01f) / prevTileDisplay).toInt().coerceIn(pStartY, pMaxTy)
                             for (ty in pStartY..pEndY) for (tx in pStartX..pEndX) {
-                                document.bitmap(RenderKey(page, prevLevel, tx, ty))?.let { bitmap ->
+                                document.bitmap(RenderKey(page, prevLevel, tx, ty, part = part))?.let { bitmap ->
                                     val tileLeft = left + tx * prevTileDisplay
                                     val tileTop = top + ty * prevTileDisplay
                                     destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / prevScale, tileTop + bitmap.height * actualScale / prevScale)
@@ -931,13 +1056,14 @@ class PdfReaderView(context: Context) : View(context) {
                         val maxTilesInBudget = document.tileBudget / (PdfEngine.TILE * PdfEngine.TILE * 4)
                         // Strictly cap pan-ahead tiles below remaining tileBudget so prefetched edge
                         // tiles can never evict currently visible tiles and cause res oscillation.
-                        val allowedPanAhead = if (isSettled && zoom > 1.001f && visiblePageBuffer.size == 1) {
+                        val allowedPanAhead = if (isSettled && zoom > 1.001f && visibleEntries.size == 1) {
                             (maxTilesInBudget - 2 - visibleTileCount).coerceIn(0, 4)
                         } else 0
                         val centerTileX = ((width * 0.5f) - left) / tileDisplaySize
                         val centerTileY = ((height * 0.5f) - top) / tileDisplaySize
                         enqueueCenterOutTiles(
                             page = page,
+                            part = part,
                             level = level,
                             startX = startX,
                             endX = endX,
@@ -951,7 +1077,7 @@ class PdfReaderView(context: Context) : View(context) {
                         )
                     }
                     for (ty in startY..endY) for (tx in startX..endX) {
-                        document.bitmap(RenderKey(page, level, tx, ty))?.let { bitmap ->
+                        document.bitmap(RenderKey(page, level, tx, ty, part = part))?.let { bitmap ->
                             val tileLeft = left + tx * tileDisplaySize
                             val tileTop = top + ty * tileDisplaySize
                             destination.set(tileLeft, tileTop, tileLeft + bitmap.width * actualScale / renderScale, tileTop + bitmap.height * actualScale / renderScale)
@@ -966,6 +1092,39 @@ class PdfReaderView(context: Context) : View(context) {
                 top + min(h / 2, height / 2f),
                 errorPaint,
             )
+
+            val savedClip = canvas.save()
+            canvas.clipRect(left, top, left + w, top + h)
+
+            // Draw saved persistent user highlights for this page.
+            val pageHighlights = highlightsByPage[page]
+            if (pageHighlights != null) {
+                for (hi in pageHighlights.indices) {
+                    val parsed = pageHighlights[hi]
+                    val hlPaint = if (useMultiplyHighlights) {
+                        savedHighlightMultiplyPaint.color = PdfHighlightColors.multiplyTintArgb(parsed.entity.colorArgb, 0.44f)
+                        savedHighlightMultiplyPaint
+                    } else {
+                        savedHighlightOverlayPaint.color = PdfHighlightColors.translucentArgb(parsed.entity.colorArgb, 0.36f)
+                        savedHighlightOverlayPaint
+                    }
+                    for (nr in parsed.rects) {
+                        sourceTempRect.set(
+                            nr.left * source.width,
+                            nr.top * source.height,
+                            nr.right * source.width,
+                            nr.bottom * source.height,
+                        )
+                        pageRectToView(page, part, sourceTempRect, left, top, w, h, highlightRect)
+                        if (highlightRect.right > left && highlightRect.left < left + w &&
+                            highlightRect.bottom > top && highlightRect.top < top + h
+                        ) {
+                            canvas.drawRoundRect(highlightRect, cornerRadius, cornerRadius, hlPaint)
+                        }
+                    }
+                }
+            }
+
             // Draw search highlights for this page via O(1) per-page lookup.
             val pageMatches = searchMatchesByPage[page]
             if (pageMatches != null) {
@@ -973,7 +1132,7 @@ class PdfReaderView(context: Context) : View(context) {
                     val (matchIdx, match) = pageMatches[i]
                     val p = if (matchIdx == activeMatchIndex) activeMatchPaint else matchPaint
                     for (bound in match.bounds) {
-                        pageRectToView(page, bound, left, top, w, h, highlightRect)
+                        pageRectToView(page, part, bound, left, top, w, h, highlightRect)
                         if (highlightRect.right > left && highlightRect.left < left + w &&
                             highlightRect.bottom > top && highlightRect.top < top + h
                         ) {
@@ -986,9 +1145,17 @@ class PdfReaderView(context: Context) : View(context) {
             val activeSelection = selection
             if (activeSelection != null && activeSelection.page == page) {
                 for (bound in activeSelection.bounds) {
-                    pageRectToView(page, bound, left, top, w, h, highlightRect)
-                    canvas.drawRoundRect(highlightRect, cornerRadius, cornerRadius, selectionPaint)
+                    pageRectToView(page, part, bound, left, top, w, h, highlightRect)
+                    if (highlightRect.right > left && highlightRect.left < left + w &&
+                        highlightRect.bottom > top && highlightRect.top < top + h
+                    ) {
+                        canvas.drawRoundRect(highlightRect, cornerRadius, cornerRadius, selectionPaint)
+                    }
                 }
+            }
+            canvas.restoreToCount(savedClip)
+
+            if (activeSelection != null && activeSelection.page == page) {
                 val handleRadius = 8f * resources.displayMetrics.density
                 pagePointToView(page, activeSelection.start)?.let { pt ->
                     canvas.drawCircle(pt.x, pt.y + handleRadius * 0.8f, handleRadius, handlePaint)
@@ -1004,7 +1171,7 @@ class PdfReaderView(context: Context) : View(context) {
         // During a double-tap zoom animation, pre-render the FINAL target zoom level so razor-sharp
         // math/code/graph tiles are already finished when the 210ms animation completes.
         if (isAnimatingZoom && !fastMotion) {
-            enqueuePredictiveZoomTarget(document, g, quality)
+            enqueuePredictiveZoomTarget(document, quality)
         }
 
         // Direction-aware deep sharp full-page prefetch bounded strictly by fullPageBudget so
@@ -1012,7 +1179,7 @@ class PdfReaderView(context: Context) : View(context) {
         if (!fastMotion && !suppressTransientZoomRenders && zoom <= 1.001f) {
             val approxViewportBytes = (width.toLong().coerceAtLeast(1L) * height.toLong().coerceAtLeast(1L) * 4L).coerceAtLeast(1L)
             val maxSharpPagesInBudget = (document.fullPageBudget.toLong() / approxViewportBytes).toInt()
-            val allowedSharpNeighbors = (maxSharpPagesInBudget - 1 - visiblePageBuffer.size).coerceIn(1, 7)
+            val allowedSharpNeighbors = (maxSharpPagesInBudget - 1 - visibleEntries.size).coerceIn(1, 7)
             if (mode == ReadingMode.CONTINUOUS && visiblePageBuffer.isNotEmpty()) {
                 val first = visiblePageBuffer.first()
                 val last = visiblePageBuffer.last()
@@ -1026,7 +1193,7 @@ class PdfReaderView(context: Context) : View(context) {
                     if (enqueuedNeighbors >= allowedSharpNeighbors) break
                     val target = if (delta > 0) last + delta else first + delta
                     if (target in g.rects.indices) {
-                        enqueueSharpNeighbor(document, g, target, quality)
+                        enqueueSharpNeighbor(document, g.rects[target], target, -1)
                         enqueuedNeighbors++
                     }
                 }
@@ -1045,10 +1212,16 @@ class PdfReaderView(context: Context) : View(context) {
                     if (enqueuedNeighbors >= allowedSharpNeighbors) break
                     val slot = bookSlot + delta
                     if (slot in g.spreads.indices) {
-                        val pagesInSpread = g.spreads[slot].pageIndices
+                        val spread = g.spreads[slot]
+                        val pagesInSpread = spread.pageIndices
                         if (enqueuedNeighbors + pagesInSpread.size > allowedSharpNeighbors && enqueuedNeighbors > 0) break
-                        pagesInSpread.forEach { enqueueSharpNeighbor(document, g, it, quality) }
-                        enqueuedNeighbors += pagesInSpread.size
+                        if (mode == ReadingMode.PAPER) {
+                            enqueueSharpNeighbor(document, g.spreadBounds(slot), spread.primaryPage, spread.part)
+                            enqueuedNeighbors += 1
+                        } else {
+                            pagesInSpread.forEach { enqueueSharpNeighbor(document, g.rects[it], it, -1) }
+                            enqueuedNeighbors += pagesInSpread.size
+                        }
                     }
                 }
             }
@@ -1061,15 +1234,14 @@ class PdfReaderView(context: Context) : View(context) {
 
     private fun hitLink(vx: Float, vy: Float): PdfLink? {
         val document = engine ?: return null
-        val g = geometry ?: return null
         val hit = viewToPage(vx, vy) ?: return null
         val (page, pt) = hit
         val links = document.cachedLinks(page) ?: return null
         if (links.isEmpty()) return null
-        val rect = g.rects[page]
+        val (rect, part) = activePageLayout(page) ?: return null
         val w = (rect.width * zoom).coerceAtLeast(1f)
         val source = document.pages[page]
-        val crop = document.cropFor(page)
+        val crop = document.cropFor(page, part)
         val slopPx = 6f * resources.displayMetrics.density
         val slopPage = slopPx * (source.width * crop.widthFraction) / w
         return links.firstOrNull { link ->
@@ -1078,6 +1250,49 @@ class PdfReaderView(context: Context) : View(context) {
                 pt.y >= link.bounds.top - slopPage &&
                 pt.y <= link.bounds.bottom + slopPage
         }
+    }
+
+    private fun hitHighlight(vx: Float, vy: Float): Pair<PdfHighlightEntity, RectF>? {
+        val document = engine ?: return null
+        val hit = viewToPage(vx, vy) ?: return null
+        val (page, pt) = hit
+        val pageHighlights = highlightsByPage[page] ?: return null
+        if (pageHighlights.isEmpty()) return null
+        val (rect, part) = activePageLayout(page) ?: return null
+        val source = document.pages[page]
+        val crop = document.cropFor(page, part)
+        val w = (rect.width * zoom).coerceAtLeast(1f)
+        val h = (rect.height * zoom).coerceAtLeast(1f)
+        val left = (rect.left * zoom - x).toFloat()
+        val top = (rect.top * zoom - y).toFloat()
+        val slopPx = 6f * resources.displayMetrics.density
+        val slopX = (slopPx * crop.widthFraction) / w
+        val slopY = (slopPx * crop.heightFraction) / h
+        val nx = (pt.x / source.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val ny = (pt.y / source.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        for (idx in pageHighlights.lastIndex downTo 0) {
+            val parsed = pageHighlights[idx]
+            val matches = parsed.rects.any { r ->
+                nx >= r.left - slopX && nx <= r.right + slopX && ny >= r.top - slopY && ny <= r.bottom + slopY
+            }
+            if (matches) {
+                val union = RectF()
+                val tmp = RectF()
+                var init = false
+                for (nr in parsed.rects) {
+                    val srcRect = RectF(nr.left * source.width, nr.top * source.height, nr.right * source.width, nr.bottom * source.height)
+                    pageRectToView(page, part, srcRect, left, top, w, h, tmp)
+                    if (!init) {
+                        union.set(tmp)
+                        init = true
+                    } else {
+                        union.union(tmp)
+                    }
+                }
+                return parsed.entity to union
+            }
+        }
+        return null
     }
 
     private fun hitHandle(vx: Float, vy: Float): Handle {
@@ -1172,6 +1387,12 @@ class PdfReaderView(context: Context) : View(context) {
         if (tappedLink != null) {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onLinkTapped?.invoke(tappedLink)
+            return
+        }
+        val tappedHighlight = hitHighlight(tapX, tapY)
+        if (tappedHighlight != null) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onHighlightTapped?.invoke(tappedHighlight.first, tappedHighlight.second)
             return
         }
         if (tapZonesEnabled && mode.isPaged && zoom <= ReaderGestureConfig.ZOOM_ACTIVE_THRESHOLD && width > 0) {
@@ -1460,7 +1681,7 @@ class PdfReaderView(context: Context) : View(context) {
                 }
                 TapAction.PENDING_SINGLE_TAP -> {
                     cancelPendingSingleTap()
-                    if (selection != null || isInTurnTapZone(event.x) || hitLink(event.x, event.y) != null) {
+                    if (selection != null || isInTurnTapZone(event.x) || hitLink(event.x, event.y) != null || hitHighlight(event.x, event.y) != null) {
                         // Immediate response for dismissing selection, tapping a link, or rapid tap-zone page turns
                         // (without waiting 260ms or accidentally zooming on rapid taps). When tap zones are OFF,
                         // isInTurnTapZone() is false so double-tap zoom works everywhere on the page.
@@ -1495,8 +1716,12 @@ class PdfReaderView(context: Context) : View(context) {
         val g = geometry ?: return
         if (g.spreads.isEmpty()) return
         bookSlot = requested.coerceIn(g.spreads.indices)
-        bookPage = g.spreads[bookSlot].primaryPage
-        if (anchor.page != bookPage) anchor = ReadingAnchor(bookPage)
+        val spread = g.spreads[bookSlot]
+        bookPage = spread.primaryPage
+        val nextFraction = if (mode == ReadingMode.PAPER) PaperReadingLayout.fractionForPart(spread.part.coerceAtLeast(0)) else 0f
+        if (anchor.page != bookPage || (mode == ReadingMode.PAPER && anchor.fraction != nextFraction)) {
+            anchor = ReadingAnchor(bookPage, nextFraction)
+        }
         val target = g.visualSlotFor(bookSlot) * width
         if (ValueAnimator.areAnimatorsEnabled()) {
             scroller.startScroll(x.toInt(), 0, target - x.toInt(), 0, 210)

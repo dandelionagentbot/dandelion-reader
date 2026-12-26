@@ -162,12 +162,13 @@ fun AndroidEpubReaderScreen(
     var customFonts by remember(fontsDir) { mutableStateOf(EpubCustomFonts.listCustomFonts(fontsDir)) }
 
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val autoDoublePage = isLandscape && preferences.pdfDoublePageLandscape && (mode == ReadingMode.BOOK || mode == ReadingMode.BOOK_RTL)
-    val effectiveMode = if (autoDoublePage) ReadingMode.DOUBLE_PAGE else mode
+    val epubModes = remember { listOf(ReadingMode.CONTINUOUS, ReadingMode.BOOK, ReadingMode.DOUBLE_PAGE) }
+    val normalizedMode = if (mode == ReadingMode.PAPER) ReadingMode.BOOK else mode
+    val autoDoublePage = isLandscape && preferences.pdfDoublePageLandscape && normalizedMode == ReadingMode.BOOK
+    val effectiveMode = if (autoDoublePage) ReadingMode.DOUBLE_PAGE else normalizedMode
     val paired = effectiveMode == ReadingMode.DOUBLE_PAGE
-    val isRtl = mode == ReadingMode.BOOK_RTL ||
-        (effectiveMode == ReadingMode.DOUBLE_PAGE && preferences.pdfDoublePageRtl) ||
-        (doc.epub.rtl && mode != ReadingMode.BOOK)
+    val isRtl = (effectiveMode == ReadingMode.DOUBLE_PAGE && preferences.pdfDoublePageRtl) ||
+        (doc.epub.rtl && normalizedMode != ReadingMode.BOOK)
 
     val resolvedCustomFile = remember(preferences.epubFontFamily, customFonts, fontsDir) {
         EpubCustomFonts.resolveStoredFontFile(preferences.epubFontFamily, fontsDir)
@@ -856,7 +857,7 @@ fun AndroidEpubReaderScreen(
                                     onDismissRequest = { showModeMenu = false },
                                     containerColor = Ink.Raised,
                                 ) {
-                                    ReadingMode.entries.forEach { choice ->
+                                    epubModes.forEach { choice ->
                                         val isSelected = choice == effectiveMode
                                         val autoTag = autoDoublePage && choice == ReadingMode.DOUBLE_PAGE
                                         DropdownMenuItem(
@@ -1154,13 +1155,13 @@ fun AndroidEpubReaderScreen(
             ) {
                 Text(t("Reading mode (saved for this book)", "Modo de lectura (guardado para este libro)"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
-                ModePicker(effectiveMode) { choice ->
+                ModePicker(effectiveMode, onSelect = { choice ->
                     nativeView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     if (autoDoublePage && choice != ReadingMode.DOUBLE_PAGE) {
                         vm.setDoublePageLandscape(false)
                     }
                     vm.changeMode(choice, ReadingAnchor(sectionIndex, currentSectionFraction))
-                }
+                }, modes = epubModes)
 
                 Spacer(Modifier.height(18.dp))
                 Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)

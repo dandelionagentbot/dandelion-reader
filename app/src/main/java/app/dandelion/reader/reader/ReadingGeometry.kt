@@ -1,5 +1,6 @@
 package app.dandelion.reader.reader
 
+import app.dandelion.reader.data.PaperReadingLayout
 import app.dandelion.reader.data.ReadingMode
 import kotlin.math.*
 
@@ -17,7 +18,7 @@ class ReadingGeometry(
     val height: Float,
     val mode: ReadingMode,
     gap: Float = 4f,
-    val rtl: Boolean = mode == ReadingMode.BOOK_RTL,
+    val rtl: Boolean = false,
 ) {
     val spreads: List<DoublePageSpread>
     val rects: List<PageRect>
@@ -44,6 +45,35 @@ class ReadingGeometry(
             }
             slotBounds = rects
             documentHeight = (top - gap).coerceAtLeast(0.0)
+        } else if (mode == ReadingMode.PAPER) {
+            val builtSpreads = ArrayList<DoublePageSpread>(pages.size * PaperReadingLayout.PARTS_PER_PAGE)
+            val builtBounds = ArrayList<PageRect>(pages.size * PaperReadingLayout.PARTS_PER_PAGE)
+            val builtRects = arrayOfNulls<PageRect>(pages.size)
+            val pToSlot = IntArray(pages.size)
+            val quadWFrac = PaperReadingLayout.LEFT_COL_END
+            val quadHFrac = PaperReadingLayout.TOP_HALF_END
+            for (pIdx in pages.indices) {
+                val page = pages[pIdx]
+                val qW = (page.width * quadWFrac).coerceAtLeast(1f)
+                val qH = (page.height * quadHFrac).coerceAtLeast(1f)
+                val scale = min(width / qW, height / qH)
+                val w = qW * scale
+                val h = qH * scale
+                pToSlot[pIdx] = pIdx * PaperReadingLayout.PARTS_PER_PAGE
+                for (part in 0 until PaperReadingLayout.PARTS_PER_PAGE) {
+                    val slotIdx = pIdx * PaperReadingLayout.PARTS_PER_PAGE + part
+                    val slotLeft = slotIdx * width.toDouble()
+                    val r = PageRect(slotLeft + (width - w) / 2.0, (height - h) / 2.0, w, h)
+                    builtSpreads += DoublePageSpread(listOf(pIdx), part = part)
+                    builtBounds += r
+                    if (part == 0) builtRects[pIdx] = r
+                }
+            }
+            spreads = builtSpreads
+            rects = builtRects.map { it!! }
+            slotBounds = builtBounds
+            pageToSlot = pToSlot
+            documentHeight = height.toDouble()
         } else {
             spreads = if (mode == ReadingMode.DOUBLE_PAGE) {
                 MangaImageTiling.pairDoublePages(pages.map { it.width.roundToInt() to it.height.roundToInt() })
@@ -112,9 +142,23 @@ class ReadingGeometry(
         return if (rtl && mode.isPaged) spreads.lastIndex - clamped else clamped
     }
 
-    fun slotForPage(page: Int): Int {
+    fun slotForPage(page: Int, part: Int = 0): Int {
         if (pageToSlot.isEmpty()) return 0
-        return pageToSlot[page.coerceIn(pageToSlot.indices)]
+        val clampedPage = page.coerceIn(pageToSlot.indices)
+        return if (mode == ReadingMode.PAPER) {
+            PaperReadingLayout.virtualSlot(clampedPage, part).coerceIn(spreads.indices)
+        } else {
+            pageToSlot[clampedPage]
+        }
+    }
+
+    fun slotForAnchor(anchor: ReadingAnchor): Int {
+        if (spreads.isEmpty()) return 0
+        return if (mode == ReadingMode.PAPER) {
+            slotForPage(anchor.page, PaperReadingLayout.partFromFraction(anchor.fraction))
+        } else {
+            slotForPage(anchor.page)
+        }
     }
 
     fun spreadBounds(slot: Int): PageRect {
@@ -133,8 +177,16 @@ class ReadingGeometry(
         return low
     }
 
-    fun anchor(scrollX: Double, scrollY: Double, zoom: Float, bookPage: Int): ReadingAnchor {
+    fun anchor(scrollX: Double, scrollY: Double, zoom: Float, bookPage: Int, bookSlot: Int = -1): ReadingAnchor {
         if (rects.isEmpty()) return ReadingAnchor(0)
+        if (mode == ReadingMode.PAPER) {
+            val slot = (if (bookSlot >= 0) bookSlot else slotForPage(bookPage)).coerceIn(spreads.indices)
+            val spread = spreads[slot]
+            return ReadingAnchor(
+                page = spread.primaryPage.coerceIn(rects.indices),
+                fraction = PaperReadingLayout.fractionForPart(spread.part.coerceAtLeast(0)),
+            )
+        }
         if (mode.isPaged) return ReadingAnchor(bookPage.coerceIn(rects.indices))
         val y = scrollY / zoom
         val maximumScroll = (documentHeight * zoom - height).coerceAtLeast(0.0)
@@ -147,7 +199,7 @@ class ReadingGeometry(
     fun scrollFor(anchor: ReadingAnchor): Double {
         if (rects.isEmpty()) return 0.0
         val page = anchor.page.coerceIn(rects.indices)
-        return if (mode.isPaged) visualSlotFor(slotForPage(page)) * width.toDouble()
+        return if (mode.isPaged) visualSlotFor(slotForAnchor(anchor)) * width.toDouble()
         else (rects[page].top + rects[page].height * anchor.fraction.coerceIn(0f, 1f))
             .coerceIn(0.0, (documentHeight - height).coerceAtLeast(0.0))
     }

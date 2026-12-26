@@ -511,39 +511,47 @@ class LibraryRepository(
                 dao.putDownload(DownloadEntity(bookId, DownloadEntity.READY, destination.length(), destination.length(), destination.path))
             }
             val epub = if (isZip) EpubBook.open(destination) else null
-            val info = if (isZip) null else PdfDocumentTools.readInfo(destination, context)
-            val title = epub?.title?.takeIf { it.isNotBlank() } ?: info?.title ?: displayName
-            val authors = epub?.authors ?: info?.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
-            val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: if (epub != null) {
-                epub.cover?.let { path -> runCatching {
-                    File(coverDirectory, "local-${stableHash(bookId).take(16)}.img").apply { writeBytes(epub.image(path)) }.path
-                }.getOrNull() }
-            } else renderLocalCover(bookId, destination)?.path
-            val searchText = normalizeSearch("$title ${authors.joinToString(" ")} local")
-            val now = System.currentTimeMillis()
-            val entity = BookEntity(
-                id = bookId,
-                libraryKey = LOCAL_LIBRARY_KEY,
-                remoteId = bookId,
-                title = title,
-                authors = authors,
-                description = existing?.description.orEmpty(),
-                tags = existing?.tags.orEmpty(),
-                series = existing?.series.orEmpty(),
-                coverUrl = null,
-                coverPath = coverPath,
-                pdfUrl = null,
-                pdfBytes = if (isZip) 0 else destination.length(),
-                epubBytes = if (isZip) destination.length() else 0,
-                revision = contentHash.take(12),
-                searchText = searchText,
-                seenAt = now,
-                available = true,
-                publishedAt = existing?.publishedAt?.takeIf { it > 0L } ?: now,
-                formats = listOf(format.name),
-            )
-            dao.upsertBooks(listOf(entity))
-            entity
+            try {
+                val info = if (isZip) null else PdfDocumentTools.readInfo(destination, context)
+                val title = if (epub != null) {
+                    LocalTitleExtractor.resolveEpubTitle(epub.title, displayName)
+                } else {
+                    info?.title ?: displayName
+                }
+                val authors = epub?.authors ?: info?.author?.let { listOf(it) } ?: existing?.authors.orEmpty()
+                val coverPath = existing?.coverPath?.takeIf { File(it).isFile } ?: if (epub != null) {
+                    epub.cover?.let { path -> runCatching {
+                        File(coverDirectory, "local-${stableHash(bookId).take(16)}.img").apply { writeBytes(epub.image(path)) }.path
+                    }.getOrNull() }
+                } else renderLocalCover(bookId, destination)?.path
+                val searchText = normalizeSearch("$title ${authors.joinToString(" ")} local")
+                val now = System.currentTimeMillis()
+                val entity = BookEntity(
+                    id = bookId,
+                    libraryKey = LOCAL_LIBRARY_KEY,
+                    remoteId = bookId,
+                    title = title,
+                    authors = authors,
+                    description = existing?.description.orEmpty(),
+                    tags = existing?.tags.orEmpty(),
+                    series = existing?.series.orEmpty(),
+                    coverUrl = null,
+                    coverPath = coverPath,
+                    pdfUrl = null,
+                    pdfBytes = if (isZip) 0 else destination.length(),
+                    epubBytes = if (isZip) destination.length() else 0,
+                    revision = contentHash.take(12),
+                    searchText = searchText,
+                    seenAt = now,
+                    available = true,
+                    publishedAt = existing?.publishedAt?.takeIf { it > 0L } ?: now,
+                    formats = listOf(format.name),
+                )
+                dao.upsertBooks(listOf(entity))
+                entity
+            } finally {
+                epub?.close()
+            }
         } catch (e: CancellationException) {
             temp.delete()
             throw e
@@ -587,6 +595,7 @@ class LibraryRepository(
         book.coverPath?.let { File(it).delete() }
         markUnread(id)
         dao.deleteBookmarksForBook(id)
+        dao.deleteHighlightsForBook(id)
         dao.deleteBook(id)
     }
 

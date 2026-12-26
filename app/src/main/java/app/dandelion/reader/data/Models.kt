@@ -19,13 +19,21 @@ import org.json.JSONArray
 
 enum class ReadingMode(val label: String) {
     CONTINUOUS("Continuous"),
-    BOOK("Paged (LTR)"),
-    BOOK_RTL("Paged (RTL)"),
+    BOOK("Paged"),
+    PAPER("Paper"),
     DOUBLE_PAGE("Double Page");
 
     val isPaged: Boolean get() = this != CONTINUOUS
-    val isRtl: Boolean get() = this == BOOK_RTL
+    val isPaper: Boolean get() = this == PAPER
     val isDoublePage: Boolean get() = this == DOUBLE_PAGE
+
+    companion object {
+        fun fromStored(raw: String?, fallback: ReadingMode = CONTINUOUS): ReadingMode {
+            if (raw.isNullOrBlank()) return fallback
+            if (raw == "BOOK_RTL") return BOOK
+            return runCatching { valueOf(raw) }.getOrDefault(fallback)
+        }
+    }
 }
 
 enum class AppTheme(val label: String, val isLight: Boolean = false) {
@@ -221,6 +229,20 @@ data class PdfBookmarkEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+@Entity(
+    tableName = "pdf_highlights",
+    indices = [Index("bookId"), Index("bookId", "page")],
+)
+data class PdfHighlightEntity(
+    @PrimaryKey val id: String,
+    val bookId: String,
+    val page: Int,
+    val colorArgb: Int,
+    val text: String = "",
+    val rectsJson: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 data class DailyReadingStat(
     val dayKey: String,
     val label: String,
@@ -315,6 +337,5 @@ class Converters {
         List(a.length()) { a.getString(it) }
     }
     @TypeConverter fun encodeMode(value: ReadingMode): String = value.name
-    @TypeConverter fun decodeMode(value: String): ReadingMode = runCatching { ReadingMode.valueOf(value) }
-        .getOrDefault(ReadingMode.CONTINUOUS)
+    @TypeConverter fun decodeMode(value: String): ReadingMode = ReadingMode.fromStored(value, ReadingMode.CONTINUOUS)
 }

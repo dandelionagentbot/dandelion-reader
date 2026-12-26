@@ -379,7 +379,7 @@ class PdfReaderViewGestureTest {
 
     @Test
     fun `live slider scrub updates viewport immediately without prematurely persisting or marking finished`() {
-        for (mode in listOf(ReadingMode.CONTINUOUS, ReadingMode.BOOK, ReadingMode.BOOK_RTL)) {
+        for (mode in listOf(ReadingMode.CONTINUOUS, ReadingMode.BOOK, ReadingMode.PAPER)) {
             val view = createBoundView(mode)
             val persistedPages = mutableListOf<Triple<Int, Int, Boolean>>()
             val visibleHistory = mutableListOf<List<Int>>()
