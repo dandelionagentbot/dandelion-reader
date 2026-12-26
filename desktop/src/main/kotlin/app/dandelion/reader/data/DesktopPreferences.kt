@@ -98,6 +98,7 @@ data class DesktopAppPreferences(
     val keepAwake: Boolean = true,
     val cropMargins: Boolean = true,
     val pdfDimming: Float = 0f,
+    val pdfHighlightColor: Int = PdfHighlightColors.DEFAULT_COLOR,
     val pdfTapZones: Boolean = true,
     val pdfDoublePageAutoWide: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
@@ -252,11 +253,12 @@ class DesktopPreferences(private val file: File) {
                 bookSortAscending = j.optBoolean("bookSortAscending", true),
                 bookGroupBySeries = j.optBoolean("bookGroupBySeries", false),
                 bookHideNonPdf = j.optBoolean("bookHideNonPdf", false),
-                mode = runCatching { ReadingMode.valueOf(j.optString("mode")) }.getOrDefault(ReadingMode.DOUBLE_PAGE),
+                mode = ReadingMode.fromStored(j.optString("mode"), ReadingMode.DOUBLE_PAGE),
                 pageTheme = runCatching { PageTheme.valueOf(j.optString("pageTheme")) }.getOrDefault(PageTheme.ORIGINAL),
                 keepAwake = j.optBoolean("keepAwake", true),
                 cropMargins = j.optBoolean("cropMargins", true),
                 pdfDimming = j.optDouble("pdfDimming", 0.0).toFloat().coerceIn(0f, 0.7f),
+                pdfHighlightColor = PdfHighlightColors.sanitizeColor(j.optInt("pdfHighlightColor", PdfHighlightColors.DEFAULT_COLOR)),
                 pdfTapZones = j.optBoolean("pdfTapZones", true),
                 pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", false),
                 pdfDoublePageRtl = j.optBoolean("pdfDoublePageRtl", false),
@@ -337,6 +339,7 @@ class DesktopPreferences(private val file: File) {
             .put("keepAwake", p.keepAwake)
             .put("cropMargins", p.cropMargins)
             .put("pdfDimming", p.pdfDimming.toDouble())
+            .put("pdfHighlightColor", p.pdfHighlightColor)
             .put("pdfDoublePageAutoWide", p.pdfDoublePageAutoWide)
             .put("pdfTapZones", p.pdfTapZones)
             .put("pdfDoublePageRtl", p.pdfDoublePageRtl)

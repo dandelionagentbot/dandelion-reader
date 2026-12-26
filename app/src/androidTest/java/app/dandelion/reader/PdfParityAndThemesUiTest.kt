@@ -300,14 +300,14 @@ class PdfParityAndThemesUiTest {
             // 3c. Open Reader Settings sheet, verify all controls & capture
             device.wait(Until.findObject(By.desc("Reader settings")), 5000)!!.click()
             assertNotNull("PDF Reader settings sheet did not open", device.wait(Until.findObject(By.text("Reader settings")), 5000))
-            assertTrue("Paged (RTL) option missing", device.hasObject(By.text("Paged (RTL)")))
+            assertTrue("Paper option missing", device.hasObject(By.text("Paper")))
             assertTrue("Double Page option missing", device.hasObject(By.text("Double Page")))
-            assertTrue("Brightness dimming missing", device.hasObject(By.text("Brightness dimming")))
+            assertTrue("Highlighter color missing", device.hasObject(By.text("Highlighter color")))
             capture("11_pdf_reader_settings")
 
-            // Switch to Paged (RTL)
-            device.findObject(By.text("Paged (RTL)")).click()
-            waitFor("Did not switch to BOOK_RTL") { view.readingMode == ReadingMode.BOOK_RTL && view.isRtl }
+            // Switch to Paper mode
+            device.findObject(By.text("Paper")).click()
+            waitFor("Did not switch to PAPER") { view.readingMode == ReadingMode.PAPER }
             // Also test brightness dimming at 40%
             main { vm.setDimming(0.4f) }
             SystemClock.sleep(400)
@@ -316,25 +316,25 @@ class PdfParityAndThemesUiTest {
             // Hide HUD via center tap
             device.click(loc[0] + view.width / 2, loc[1] + view.height / 2)
             waitFor("HUD did not hide") { !device.hasObject(By.desc("Back to library")) }
-            capture("12_pdf_rtl_dimmed")
+            capture("12_pdf_paper_dimmed")
 
             // Turn dimming back off
             main { vm.setDimming(0f) }
             SystemClock.sleep(300)
 
-            // 3d. Verify Volume keys & Tap zones in RTL!
+            // 3d. Verify Volume keys & Tap zones in Paper mode (4 parts per page)!
             assertEquals(3, view.position().page)
             main { reader.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN, null) }
-            waitFor("Volume Down did not advance in RTL") { view.position().page == 4 }
+            waitFor("Volume Down did not advance to part 2") { view.position().page == 3 && view.position().fraction > 0.2f }
             main { reader.onKeyDown(KeyEvent.KEYCODE_VOLUME_UP, null) }
-            waitFor("Volume Up did not go back in RTL") { view.position().page == 3 }
+            waitFor("Volume Up did not go back to part 1") { view.position().page == 3 && view.position().fraction < 0.1f }
 
-            // Tap LEFT edge (12%) in RTL -> advances forward to page 4!
-            device.click(loc[0] + (view.width * 0.12f).toInt(), loc[1] + view.height / 2)
-            waitFor("Left tap zone did not advance in RTL") { view.position().page == 4 }
-            // Tap RIGHT edge (88%) in RTL -> goes backward to page 3!
+            // Tap RIGHT edge (88%) -> advances to part 2
             device.click(loc[0] + (view.width * 0.88f).toInt(), loc[1] + view.height / 2)
-            waitFor("Right tap zone did not go back in RTL") { view.position().page == 3 }
+            waitFor("Right tap zone did not advance in Paper mode") { view.position().page == 3 && view.position().fraction > 0.2f }
+            // Tap LEFT edge (12%) -> goes back to part 1
+            device.click(loc[0] + (view.width * 0.12f).toInt(), loc[1] + view.height / 2)
+            waitFor("Left tap zone did not go back in Paper mode") { view.position().page == 3 && view.position().fraction < 0.1f }
 
             // 3e. Double Page spread mode in landscape!
             main {

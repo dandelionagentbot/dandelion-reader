@@ -359,8 +359,9 @@ fun ReaderModeSegmentedGrid(
     selected: ReadingMode,
     onSelect: (ReadingMode) -> Unit,
     modifier: Modifier = Modifier,
+    modes: List<ReadingMode> = ReadingMode.entries,
 ) {
-    val rows = remember { ReadingMode.entries.chunked(2) }
+    val rows = remember(modes) { modes.chunked(2) }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -375,7 +376,7 @@ fun ReaderModeSegmentedGrid(
                     val icon = when (mode) {
                         ReadingMode.CONTINUOUS -> Symbols.Continuous
                         ReadingMode.BOOK -> Symbols.Book
-                        ReadingMode.BOOK_RTL -> Symbols.Book
+                        ReadingMode.PAPER -> Symbols.Paper
                         ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
                     }
                     Row(

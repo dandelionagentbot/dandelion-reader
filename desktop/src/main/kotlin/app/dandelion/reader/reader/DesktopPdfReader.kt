@@ -18,17 +18,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -44,6 +49,7 @@ import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.DesktopActionRow
+import app.dandelion.reader.ui.HighlighterColorPicker
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.ResizablePanelDivider
 import app.dandelion.reader.ui.Symbols
@@ -64,6 +70,7 @@ import kotlin.math.roundToInt
 enum class ReaderLeftTab(val label: String) {
     TOC("Contents"),
     BOOKMARKS("Bookmarks"),
+    HIGHLIGHTS("Highlights"),
     SEARCH("Search"),
     DISPLAY("Display"),
 }
@@ -72,6 +79,7 @@ enum class ReaderLeftTab(val label: String) {
 internal fun ReaderLeftTab.localizedLabel(): String = when (this) {
     ReaderLeftTab.TOC -> t("Contents", "Índice")
     ReaderLeftTab.BOOKMARKS -> t("Bookmarks", "Marcadores")
+    ReaderLeftTab.HIGHLIGHTS -> t("Highlights", "Resaltados")
     ReaderLeftTab.SEARCH -> t("Search", "Buscar")
     ReaderLeftTab.DISPLAY -> t("Display", "Visualización")
 }
@@ -103,16 +111,20 @@ fun DesktopPdfReader(
     var loadError by remember(pdfFile) { mutableStateOf<String?>(null) }
     var toc by remember(pdfFile) { mutableStateOf<List<TocEntry>>(emptyList()) }
     var bookmarks by remember(book.id) { mutableStateOf(db?.queryBookmarks(book.id).orEmpty()) }
+    var highlights by remember(book.id) { mutableStateOf(db?.queryHighlights(book.id).orEmpty()) }
 
     var mode by remember { mutableStateOf(initialProgress?.mode ?: preferences.mode) }
     var pageTheme by remember { mutableStateOf(preferences.pageTheme) }
     var cropMargins by remember { mutableStateOf(preferences.cropMargins) }
     var dimming by remember { mutableStateOf(preferences.pdfDimming) }
+    var highlightColor by remember { mutableStateOf(preferences.pdfHighlightColor) }
+    var highlighterToolActive by remember { mutableStateOf(false) }
     var doublePageRtl by remember { mutableStateOf(preferences.pdfDoublePageRtl) }
     var miniHud by remember { mutableStateOf(preferences.readerMiniHud) }
     var progressBarPosition by remember { mutableStateOf(preferences.readerProgressBarPosition) }
 
     var currentPage by remember { mutableStateOf((initialProgress?.page ?: 0).coerceAtLeast(0)) }
+    var paperPart by remember { mutableStateOf(PaperReadingLayout.partFromFraction(initialProgress?.offset ?: 0f)) }
     var zoomPreset by remember { mutableStateOf(initialZoomPreset) }
     var customZoom by remember { mutableStateOf(1f) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -129,6 +141,7 @@ fun DesktopPdfReader(
 
     var selectedText by remember { mutableStateOf<String?>(null) }
     var selectedBounds by remember { mutableStateOf<Pair<Int, List<NormalizedRect>>?>(null) }
+    var activeHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     val sessionStartMs = remember(book.id) { System.currentTimeMillis() }
@@ -136,7 +149,8 @@ fun DesktopPdfReader(
     val visitedPages = remember(book.id) { mutableSetOf(currentPage) }
     var wide by remember { mutableStateOf(false) }
     var lastPageWidthPx by remember { mutableStateOf(0) }
-    val paired = mode.isDoublePage || (mode.isPaged && preferences.pdfDoublePageAutoWide && wide)
+    val isPaperMode = mode == ReadingMode.PAPER
+    val paired = mode.isDoublePage || (mode == ReadingMode.BOOK && preferences.pdfDoublePageAutoWide && wide)
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -155,21 +169,38 @@ fun DesktopPdfReader(
     }
 
     val useLcdText = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
-    LaunchedEffect(engine, currentPage, cropMargins, paired, lastPageWidthPx, useLcdText) {
+    LaunchedEffect(engine, currentPage, paperPart, mode, cropMargins, paired, lastPageWidthPx, useLcdText) {
         val eng = engine ?: return@LaunchedEffect
         // Brief yield so the currently visible page(s) claim renderLock first, then
-        // pre-render adjacent pages at exact display pixel width so page turns are instant and crisp.
+        // pre-render adjacent pages/quadrants at exact display pixel width so page turns are instant.
         delay(40L)
         val prefetchWidth = if (lastPageWidthPx > 0) lastPageWidthPx else 720
-        val neighbors = if (paired) {
-            listOf(currentPage + 2, currentPage + 3, currentPage - 1, currentPage - 2)
+        if (mode == ReadingMode.PAPER) {
+            val totalSlots = PaperReadingLayout.virtualPageCount(eng.pageCount)
+            val curSlot = PaperReadingLayout.virtualSlot(currentPage, paperPart)
+            val neighborSlots = listOf(curSlot + 1, curSlot + 2, curSlot - 1)
+                .distinct()
+                .filter { it in 0 until totalSlots }
+            for (slot in neighborSlots) {
+                val p = PaperReadingLayout.pdfPageForSlot(slot)
+                val part = PaperReadingLayout.partForSlot(slot)
+                if (!eng.hasExactCachedBitmapForWidth(p, prefetchWidth, cropMargins, lcdText = useLcdText, part = part)) {
+                    runCatching {
+                        eng.renderPageForDisplay(p, targetWidthPx = prefetchWidth, cropEnabled = cropMargins, lcdText = useLcdText, part = part)
+                    }
+                }
+            }
         } else {
-            listOf(currentPage + 1, currentPage - 1, currentPage + 2)
-        }.distinct().filter { it in 0 until eng.pageCount }
-        for (p in neighbors) {
-            if (!eng.hasExactCachedBitmapForWidth(p, prefetchWidth, cropMargins, lcdText = useLcdText)) {
-                runCatching {
-                    eng.renderPageForDisplay(p, targetWidthPx = prefetchWidth, cropEnabled = cropMargins, lcdText = useLcdText)
+            val neighbors = if (paired) {
+                listOf(currentPage + 2, currentPage + 3, currentPage - 1, currentPage - 2)
+            } else {
+                listOf(currentPage + 1, currentPage - 1, currentPage + 2)
+            }.distinct().filter { it in 0 until eng.pageCount }
+            for (p in neighbors) {
+                if (!eng.hasExactCachedBitmapForWidth(p, prefetchWidth, cropMargins, lcdText = useLcdText)) {
+                    runCatching {
+                        eng.renderPageForDisplay(p, targetWidthPx = prefetchWidth, cropEnabled = cropMargins, lcdText = useLcdText)
+                    }
                 }
             }
         }
@@ -185,14 +216,21 @@ fun DesktopPdfReader(
             val eng = engine
             if (eng != null) {
                 val now = System.currentTimeMillis()
+                val paperOffset = if (mode == ReadingMode.PAPER) PaperReadingLayout.fractionForPart(paperPart) else 0f
+                val paperDone = if (mode == ReadingMode.PAPER) {
+                    PaperReadingLayout.virtualSlot(currentPage, paperPart) >= PaperReadingLayout.virtualPageCount(eng.pageCount) - 1
+                } else {
+                    currentPage >= eng.pageCount - 1
+                }
                 onSaveProgress(
                     ReadingProgress(
                         bookId = book.id,
                         page = currentPage.coerceIn(0, (eng.pageCount - 1).coerceAtLeast(0)),
                         pageCount = eng.pageCount,
+                        offset = paperOffset,
                         mode = mode,
                         started = true,
-                        finished = currentPage >= eng.pageCount - 1,
+                        finished = paperDone,
                         lastRead = now,
                     ),
                 )
@@ -217,17 +255,24 @@ fun DesktopPdfReader(
         }
     }
 
-    LaunchedEffect(currentPage, mode, engine) {
+    LaunchedEffect(currentPage, paperPart, mode, engine) {
         val eng = engine ?: return@LaunchedEffect
         visitedPages += currentPage
+        val paperOffset = if (mode == ReadingMode.PAPER) PaperReadingLayout.fractionForPart(paperPart) else 0f
+        val paperDone = if (mode == ReadingMode.PAPER) {
+            PaperReadingLayout.virtualSlot(currentPage, paperPart) >= PaperReadingLayout.virtualPageCount(eng.pageCount) - 1
+        } else {
+            currentPage >= eng.pageCount - 1
+        }
         onSaveProgress(
             ReadingProgress(
                 bookId = book.id,
                 page = currentPage.coerceIn(0, (eng.pageCount - 1).coerceAtLeast(0)),
                 pageCount = eng.pageCount,
+                offset = paperOffset,
                 mode = mode,
                 started = true,
-                finished = currentPage >= eng.pageCount - 1,
+                finished = paperDone,
                 lastRead = System.currentTimeMillis(),
             ),
         )
@@ -242,6 +287,8 @@ fun DesktopPdfReader(
 
     val eng = engine
     val pageCount = eng?.pageCount ?: 0
+    val totalPaperSlots = PaperReadingLayout.virtualPageCount(pageCount)
+    val currentPaperSlot = PaperReadingLayout.virtualSlot(currentPage, paperPart).coerceIn(0, (totalPaperSlots - 1).coerceAtLeast(0))
     val spreads = remember(eng, paired) {
         if (eng == null) emptyList()
         else if (paired) {
@@ -254,18 +301,56 @@ fun DesktopPdfReader(
         spreads.indexOfFirst { currentPage in it.pageIndices }.coerceAtLeast(0)
     }
 
-    fun jumpToPage(target: Int, recordReturn: Boolean = false) {
+    fun jumpToPage(target: Int, part: Int = 0, recordReturn: Boolean = false) {
         if (pageCount <= 0) return
         val clamped = target.coerceIn(0, pageCount - 1)
         if (recordReturn && clamped != currentPage) returnPage = currentPage
         currentPage = clamped
+        paperPart = part.coerceIn(0, PaperReadingLayout.PARTS_PER_PAGE - 1)
         selectedText = null
         selectedBounds = null
+        activeHighlight = null
+    }
+
+    fun jumpToHighlight(hl: PdfHighlightEntity, recordReturn: Boolean = true) {
+        val firstRect = PdfHighlightCodec.decodeRects(hl.rectsJson).firstOrNull()
+        val part = if (isPaperMode && firstRect != null && eng != null) {
+            val base = if (cropMargins) eng.cropFor(hl.page) else PageCrop()
+            PaperReadingLayout.bestPartForNormalizedPoint(
+                (firstRect.left + firstRect.right) * 0.5f,
+                (firstRect.top + firstRect.bottom) * 0.5f,
+                base.left,
+                base.top,
+                base.right,
+                base.bottom,
+            )
+        } else 0
+        jumpToPage(hl.page, part = part, recordReturn = recordReturn)
+    }
+
+    fun jumpToSearchMatch(match: PdfSearchMatch, recordReturn: Boolean = true) {
+        val firstRect = match.bounds.firstOrNull()
+        val part = if (isPaperMode && firstRect != null && eng != null) {
+            val base = if (cropMargins) eng.cropFor(match.page) else PageCrop()
+            PaperReadingLayout.bestPartForNormalizedPoint(
+                (firstRect.left + firstRect.right) * 0.5f,
+                (firstRect.top + firstRect.bottom) * 0.5f,
+                base.left,
+                base.top,
+                base.right,
+                base.bottom,
+            )
+        } else 0
+        jumpToPage(match.page, part = part, recordReturn = recordReturn)
     }
 
     fun stepPage(delta: Int) {
         if (pageCount <= 0) return
-        if (paired && spreads.isNotEmpty()) {
+        if (isPaperMode && totalPaperSlots > 0) {
+            val nextSlot = (currentPaperSlot + delta).coerceIn(0, totalPaperSlots - 1)
+            currentPage = PaperReadingLayout.pdfPageForSlot(nextSlot)
+            paperPart = PaperReadingLayout.partForSlot(nextSlot)
+        } else if (paired && spreads.isNotEmpty()) {
             val nextSlot = (currentSlot + delta).coerceIn(0, spreads.lastIndex)
             currentPage = spreads[nextSlot].primaryPage
         } else {
@@ -273,6 +358,51 @@ fun DesktopPdfReader(
         }
         selectedText = null
         selectedBounds = null
+        activeHighlight = null
+    }
+
+    fun saveHighlight(page: Int, text: String, rects: List<NormalizedRect>, colorArgb: Int = highlightColor) {
+        val merged = mergeHighlightLineRects(rects)
+        if (merged.isEmpty()) return
+        val entity = PdfHighlightEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = book.id,
+            page = page,
+            colorArgb = PdfHighlightColors.sanitizeColor(colorArgb),
+            text = text.replace(Regex("\\s+"), " ").trim().take(1200),
+            rectsJson = PdfHighlightCodec.encodeRects(merged),
+            createdAt = System.currentTimeMillis(),
+        )
+        if (db != null) {
+            db.putHighlight(entity)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = (highlights + entity).sortedWith(compareBy<PdfHighlightEntity> { it.page }.thenBy { it.createdAt })
+        }
+        selectedText = null
+        selectedBounds = null
+        activeHighlight = null
+    }
+
+    fun recolorHighlight(hl: PdfHighlightEntity, newColorArgb: Int) {
+        val clean = PdfHighlightColors.sanitizeColor(newColorArgb)
+        if (db != null) {
+            db.updateHighlightColor(hl.id, clean)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = highlights.map { if (it.id == hl.id) it.copy(colorArgb = clean) else it }
+        }
+        activeHighlight = activeHighlight?.takeIf { it.id == hl.id }?.copy(colorArgb = clean)
+    }
+
+    fun removeHighlight(hlId: String) {
+        if (db != null) {
+            db.deleteHighlight(hlId)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = highlights.filterNot { it.id == hlId }
+        }
+        if (activeHighlight?.id == hlId) activeHighlight = null
     }
 
     fun toggleBookmark() {
@@ -292,7 +422,7 @@ fun DesktopPdfReader(
     val isBookmarked = bookmarks.any { it.page == currentPage }
     val activeTocTitle = remember(toc, currentPage) { toc.lastOrNull { it.page <= currentPage }?.title }
     val backdrop = DesktopPageThemeFilter.backdropColor(pageTheme)
-    val isRtlMode = mode == ReadingMode.BOOK_RTL || (paired && doublePageRtl)
+    val isRtlMode = paired && doublePageRtl
 
     val canvasWDp = with(density) { canvasSize.width.toDp().value }.coerceAtLeast(160f)
     val canvasHDp = with(density) { canvasSize.height.toDp().value }.coerceAtLeast(160f)
@@ -311,6 +441,14 @@ fun DesktopPdfReader(
             val baseW = 820f
             val baseH = baseW / aspect.coerceAtLeast(0.1f)
             computeFitZoom(preset, canvasWDp, canvasHDp, baseW, baseH)
+        } else if (isPaperMode) {
+            val comfortW = (canvasWDp - pagedStartPadDp - pagedEndPadDp).coerceAtLeast(160f)
+            val comfortH = (canvasHDp - pagedTopPadDp - pagedBotPadDp).coerceAtLeast(240f)
+            val sz = eng.effectivePageSize(currentPage, cropMargins, paperPart)
+            val aspect = sz.width / sz.height.coerceAtLeast(1f)
+            val bH = min(comfortH, comfortW / aspect)
+            val bW = bH * aspect
+            computeFitZoom(preset, canvasWDp, canvasHDp, bW, bH)
         } else {
             val spread = spreads.getOrNull(currentSlot) ?: DoublePageSpread(listOf(currentPage))
             val comfortW = (canvasWDp - pagedStartPadDp - pagedEndPadDp).coerceAtLeast(160f)
@@ -375,6 +513,11 @@ fun DesktopPdfReader(
                         leftTab = ReaderLeftTab.SEARCH
                         true
                     }
+                    ev.isCtrlPressed && ev.key == Key.H && !selectedText.isNullOrBlank() && selectedBounds != null -> {
+                        val (pg, rects) = selectedBounds!!
+                        saveHighlight(pg, selectedText!!, rects)
+                        true
+                    }
                     ev.isCtrlPressed && ev.key == Key.C && !selectedText.isNullOrBlank() -> {
                         clipboard.setText(AnnotatedString(selectedText!!))
                         toastMessage = tr("Copied selection", "Selección copiada")
@@ -395,8 +538,8 @@ fun DesktopPdfReader(
                         onToggleFullscreen(); true
                     }
                     ev.key == Key.Escape -> {
-                        if (selectedText != null) {
-                            selectedText = null; selectedBounds = null
+                        if (selectedText != null || activeHighlight != null) {
+                            selectedText = null; selectedBounds = null; activeHighlight = null
                         } else {
                             onClose()
                         }
@@ -445,6 +588,12 @@ fun DesktopPdfReader(
                     onClick = { toggleLeftTab(ReaderLeftTab.BOOKMARKS) },
                 )
                 ReaderRailIconButton(
+                    icon = Symbols.Highlighter,
+                    tooltip = t("Highlights", "Resaltados"),
+                    active = leftPanelOpen && leftTab == ReaderLeftTab.HIGHLIGHTS,
+                    onClick = { toggleLeftTab(ReaderLeftTab.HIGHLIGHTS) },
+                )
+                ReaderRailIconButton(
                     icon = Symbols.Search,
                     tooltip = t("Search in book (Ctrl+F)", "Buscar en el libro (Ctrl+F)"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.SEARCH,
@@ -459,9 +608,49 @@ fun DesktopPdfReader(
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
 
+                // Quick highlighter pen toggle with live active color indicator
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (highlighterToolActive) Color(highlightColor).copy(alpha = 0.22f) else Color.Transparent)
+                        .border(
+                            width = if (highlighterToolActive) 1.dp else 0.dp,
+                            color = if (highlighterToolActive) Color(highlightColor).copy(alpha = 0.75f) else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable {
+                            highlighterToolActive = !highlighterToolActive
+                            toastMessage = if (highlighterToolActive) {
+                                tr("Highlighter pen: On (drag text to highlight)", "Resaltador: Activado (arrastra texto para resaltar)")
+                            } else {
+                                tr("Highlighter pen: Off", "Resaltador: Desactivado")
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.Highlighter,
+                        contentDescription = t("Toggle highlighter pen", "Activar resaltador"),
+                        tint = if (highlighterToolActive) Color(highlightColor) else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
+                            .border(0.6.dp, Ink.Surface, CircleShape),
+                    )
+                }
+
                 // Quick mode cycle
                 val modeIcon = when (mode) {
                     ReadingMode.CONTINUOUS -> Symbols.Continuous
+                    ReadingMode.PAPER -> Symbols.Paper
                     ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
                     else -> Symbols.Book
                 }
@@ -528,7 +717,13 @@ fun DesktopPdfReader(
             }
             DesktopReaderLeftPanelShell(
                 title = book.title,
-                subtitle = leftTab.localizedLabel() + if (pageCount > 0) " · ${t("Page ${currentPage + 1} / $pageCount", "Página ${currentPage + 1} / $pageCount")}" else "",
+                subtitle = leftTab.localizedLabel() + if (pageCount > 0) {
+                    if (isPaperMode) {
+                        " · ${t("Part ${currentPaperSlot + 1} / $totalPaperSlots", "Parte ${currentPaperSlot + 1} / $totalPaperSlots")}"
+                    } else {
+                        " · ${t("Page ${currentPage + 1} / $pageCount", "Página ${currentPage + 1} / $pageCount")}"
+                    }
+                } else "",
                 widthDp = leftPanelWidthDp,
                 onClose = {
                     leftPanelOpen = false
@@ -625,6 +820,91 @@ fun DesktopPdfReader(
                             }
                         }
 
+                        ReaderLeftTab.HIGHLIGHTS -> {
+                            Button(
+                                onClick = { highlighterToolActive = !highlighterToolActive },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (highlighterToolActive) Color(highlightColor).copy(alpha = 0.24f) else Ink.Raised,
+                                    contentColor = if (highlighterToolActive) Ink.Text else Ink.Accent,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
+                                        .border(0.75.dp, Ink.Text.copy(alpha = 0.45f), CircleShape),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (highlighterToolActive) {
+                                        t("Highlighter pen: On", "Resaltador: Activado")
+                                    } else {
+                                        t("Highlighter pen: Off", "Resaltador: Desactivado")
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            if (highlights.isEmpty()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        t(
+                                            "No highlights yet. Drag across text and click Highlight, or turn on Highlighter pen.",
+                                            "Todavía no hay resaltados. Arrastra sobre el texto y pulsa Resaltar, o activa el resaltador.",
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Ink.Muted,
+                                    )
+                                }
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(highlights, key = { it.id }) { hl ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Ink.Surface)
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .clickable { jumpToHighlight(hl, recordReturn = true) }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(4.dp)
+                                                    .height(34.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(Color(PdfHighlightColors.sanitizeColor(hl.colorArgb))),
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    hl.text.ifBlank { t("Highlighted passage", "Pasaje resaltado") },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = Ink.Text,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    t("Page ${hl.page + 1}", "Página ${hl.page + 1}"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Ink.Muted,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { removeHighlight(hl.id) },
+                                                modifier = Modifier.size(26.dp),
+                                            ) {
+                                                Icon(Symbols.Delete, t("Remove", "Eliminar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         ReaderLeftTab.SEARCH -> {
                             app.dandelion.reader.ui.DesktopSearchBar(
                                 value = searchQuery,
@@ -673,7 +953,7 @@ fun DesktopPdfReader(
                                             .background(if (selected) Ink.Raised else Ink.Surface)
                                             .clickable {
                                                 activeSearchIdx = idx
-                                                jumpToPage(match.page, recordReturn = true)
+                                                jumpToSearchMatch(match, recordReturn = true)
                                             }
                                             .padding(10.dp),
                                     ) {
@@ -708,6 +988,19 @@ fun DesktopPdfReader(
                                         pageTheme = pt
                                         onUpdatePreferences { it.copy(pageTheme = pt) }
                                     },
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                Text(t("Highlighter color", "Color del resaltador"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                HighlighterColorPicker(
+                                    selectedArgb = highlightColor,
+                                    onColorSelected = { argb ->
+                                        highlightColor = argb
+                                        onUpdatePreferences { it.copy(pdfHighlightColor = argb) }
+                                    },
+                                    paletteHeight = 96.dp,
+                                    compact = true,
                                 )
 
                                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
@@ -787,10 +1080,11 @@ fun DesktopPdfReader(
         // =====================================================================
         // Main Reading Canvas
         // =====================================================================
-        val hasSelection = !selectedText.isNullOrBlank() || selectedBounds != null
+        val hasSelection = !selectedText.isNullOrBlank() || selectedBounds != null || activeHighlight != null
         val clearSelection: () -> Unit = {
             selectedText = null
             selectedBounds = null
+            activeHighlight = null
         }
         Box(
             modifier = Modifier
@@ -803,9 +1097,10 @@ fun DesktopPdfReader(
                 .background(backdrop)
                 .pointerInput(Unit) {
                     detectTapGestures {
-                        if (selectedText != null || selectedBounds != null) {
+                        if (selectedText != null || selectedBounds != null || activeHighlight != null) {
                             selectedText = null
                             selectedBounds = null
+                            activeHighlight = null
                         }
                     }
                 },
@@ -945,16 +1240,27 @@ fun DesktopPdfReader(
                                     PdfPageSurface(
                                         engine = eng,
                                         pageIndex = p,
+                                        paperPart = -1,
                                         pageTheme = pageTheme,
                                         cropMargins = cropMargins,
                                         maxWidthDp = pageWidthDp,
                                         onWidthMeasured = { w -> if (w > 0) lastPageWidthPx = w },
                                         hasSelection = hasSelection,
                                         onClearSelection = clearSelection,
+                                        highlights = highlights.filter { it.page == p },
+                                        highlighterToolActive = highlighterToolActive,
+                                        activeHighlightColorArgb = highlightColor,
+                                        onHighlightDragFinished = { text, rects -> saveHighlight(p, text, rects) },
+                                        onHighlightClicked = { hl ->
+                                            selectedText = null
+                                            selectedBounds = null
+                                            activeHighlight = hl
+                                        },
                                         searchMatches = searchResults.filter { it.page == p },
                                         activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
                                         selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
                                         onTextSelected = { text, rects ->
+                                            activeHighlight = null
                                             selectedText = text
                                             selectedBounds = if (text.isBlank()) null else p to rects
                                         },
@@ -973,18 +1279,21 @@ fun DesktopPdfReader(
                 }
                 else -> {
                     val spread = spreads.getOrNull(currentSlot) ?: DoublePageSpread(listOf(currentPage))
-                    val orderedPages = if (spread.pageIndices.size == 2 && isRtlMode) {
+                    val orderedPages = if (isPaperMode) {
+                        listOf(currentPage)
+                    } else if (spread.pageIndices.size == 2 && isRtlMode) {
                         spread.pageIndices.asReversed()
                     } else {
                         spread.pageIndices
                     }
+                    val activePaperPart = if (isPaperMode) paperPart else -1
                     val pagedHScroll = rememberScrollState()
                     val pagedVScroll = rememberScrollState()
                     var pagedViewportSize by remember { mutableStateOf(IntSize.Zero) }
                     var pagedContentSize by remember { mutableStateOf(IntSize.Zero) }
                     var pendingZoomScroll by remember { mutableStateOf<Triple<Int, Int, IntSize>?>(null) }
 
-                    LaunchedEffect(currentSlot, zoomPreset) {
+                    LaunchedEffect(currentSlot, paperPart, mode, zoomPreset) {
                         if (zoomPreset != ReaderZoomPreset.CUSTOM) {
                             pagedHScroll.scrollTo(0)
                             pagedVScroll.scrollTo(0)
@@ -1065,7 +1374,7 @@ fun DesktopPdfReader(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     for (p in orderedPages) {
-                                        val size = eng.effectivePageSize(p, cropMargins)
+                                        val size = eng.effectivePageSize(p, cropMargins, activePaperPart)
                                         val aspect = size.width / size.height.coerceAtLeast(1f)
                                         val perPageMaxW = if (orderedPages.size == 2) (comfortW - 10.dp) / 2f else comfortW
                                         val fitH = min(comfortH.value, perPageMaxW.value / aspect) * effectiveZoom
@@ -1073,6 +1382,7 @@ fun DesktopPdfReader(
                                         PdfPageSurface(
                                             engine = eng,
                                             pageIndex = p,
+                                            paperPart = activePaperPart,
                                             pageTheme = pageTheme,
                                             cropMargins = cropMargins,
                                             maxWidthDp = fitW.dp,
@@ -1080,10 +1390,20 @@ fun DesktopPdfReader(
                                             onEdgeClick = if (preferences.pdfTapZones) { right -> stepPage(if (right != isRtlMode) 1 else -1) } else null,
                                             hasSelection = hasSelection,
                                             onClearSelection = clearSelection,
+                                            highlights = highlights.filter { it.page == p },
+                                            highlighterToolActive = highlighterToolActive,
+                                            activeHighlightColorArgb = highlightColor,
+                                            onHighlightDragFinished = { text, rects -> saveHighlight(p, text, rects) },
+                                            onHighlightClicked = { hl ->
+                                                selectedText = null
+                                                selectedBounds = null
+                                                activeHighlight = hl
+                                            },
                                             searchMatches = searchResults.filter { it.page == p },
                                             activeMatch = searchResults.getOrNull(activeSearchIdx)?.takeIf { it.page == p },
                                             selectedRects = selectedBounds?.takeIf { it.first == p }?.second.orEmpty(),
                                             onTextSelected = { text, rects ->
+                                                activeHighlight = null
                                                 selectedText = text
                                                 selectedBounds = if (text.isBlank()) null else p to rects
                                             },
@@ -1125,8 +1445,9 @@ fun DesktopPdfReader(
                 )
             }
 
-            // Selected text copy pill
-            if (!selectedText.isNullOrBlank()) {
+            // Selected text action pill (Highlight + Copy)
+            if (!selectedText.isNullOrBlank() && selectedBounds != null) {
+                val (selPage, selRects) = selectedBounds!!
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Ink.Surface,
@@ -1134,15 +1455,28 @@ fun DesktopPdfReader(
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            selectedText!!.take(48) + if (selectedText!!.length > 48) "…" else "",
+                            selectedText!!.take(44) + if (selectedText!!.length > 44) "…" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = Ink.Text,
                         )
+                        TextButton(
+                            onClick = { saveHighlight(selPage, selectedText!!, selRects) },
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
+                                    .border(0.75.dp, Ink.Text.copy(alpha = 0.45f), CircleShape),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(t("Highlight", "Resaltar"))
+                        }
                         TextButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(selectedText!!))
@@ -1155,27 +1489,114 @@ fun DesktopPdfReader(
                             Spacer(Modifier.width(4.dp))
                             Text(t("Copy", "Copiar"))
                         }
+                        IconButton(
+                            onClick = { selectedText = null; selectedBounds = null },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Symbols.Close, t("Clear selection", "Quitar selección"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+
+            // Existing highlight action pill (recolor, copy, or remove)
+            activeHighlight?.let { hl ->
+                val cleanHlColor = PdfHighlightColors.sanitizeColor(hl.colorArgb)
+                val cleanPaletteColor = PdfHighlightColors.sanitizeColor(highlightColor)
+                val swatchColors = remember(cleanPaletteColor) {
+                    val base = PdfHighlightColors.PRESETS.map { it.argb }
+                    if (cleanPaletteColor in base) base else listOf(cleanPaletteColor) + base.take(5)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Ink.Surface,
+                    border = BorderStroke(1.dp, Ink.Line),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        swatchColors.forEach { argb ->
+                            val active = argb == cleanHlColor
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (active) 2.dp else 0.8.dp, if (active) Ink.Text else Color.Black.copy(alpha = 0.25f), CircleShape)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { recolorHighlight(hl, argb) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (active) {
+                                    Icon(Symbols.Check, null, tint = Color(0xFF121416), modifier = Modifier.size(11.dp))
+                                }
+                            }
+                        }
+                        if (hl.text.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(hl.text))
+                                    toastMessage = tr("Copied to clipboard", "Copiado al portapapeles")
+                                    activeHighlight = null
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Symbols.Copy, t("Copy", "Copiar"), tint = Ink.Accent, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        IconButton(
+                            onClick = { removeHighlight(hl.id) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Symbols.Delete, t("Remove highlight", "Eliminar resaltado"), tint = Ink.Error, modifier = Modifier.size(15.dp))
+                        }
+                        IconButton(
+                            onClick = { activeHighlight = null },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                        }
                     }
                 }
             }
 
             // Sleek, fixed-width customizable reading progress bar (no next/prev arrows; title never resizes track)
+            val barTitle = if (isPaperMode && pageCount > 0) {
+                val base = activeTocTitle ?: book.title
+                val partTag = t("p. ${currentPage + 1} · Part ${paperPart + 1}/4", "pág. ${currentPage + 1} · Parte ${paperPart + 1}/4")
+                if (base.isNotBlank()) "$partTag  ·  $base" else partTag
+            } else {
+                activeTocTitle ?: book.title
+            }
             DesktopReaderProgressBar(
                 position = progressBarPosition,
-                currentPage = currentPage,
-                pageCount = pageCount,
-                title = activeTocTitle ?: book.title,
+                currentPage = if (isPaperMode) currentPaperSlot else currentPage,
+                pageCount = if (isPaperMode) totalPaperSlots else pageCount,
+                title = barTitle,
                 rtl = isRtlMode,
-                onScrubToPage = { target -> jumpToPage(target) },
+                onScrubToPage = { target ->
+                    if (isPaperMode) {
+                        jumpToPage(PaperReadingLayout.pdfPageForSlot(target), PaperReadingLayout.partForSlot(target))
+                    } else {
+                        jumpToPage(target)
+                    }
+                },
                 onPageCounterClick = { showJumpDialog = true },
             )
 
             // Optional Always-On Mini-HUD (top-left of canvas)
             if (miniHud && pageCount > 0) {
-                val timeStr = remember(currentPage) { LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")) }
+                val timeStr = remember(currentPage, paperPart) { LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")) }
                 val battery = remember { WindowsPlatform.getBatteryPercent() }
                 val label = buildString {
-                    append("${currentPage + 1}/$pageCount")
+                    if (isPaperMode) {
+                        append("${currentPaperSlot + 1}/$totalPaperSlots")
+                    } else {
+                        append("${currentPage + 1}/$pageCount")
+                    }
                     append("  ·  ")
                     append(timeStr)
                     if (battery != null) append("  ·  $battery%")
@@ -1221,6 +1642,7 @@ fun DesktopPdfReader(
 private fun PdfPageSurface(
     engine: DesktopPdfEngine,
     pageIndex: Int,
+    paperPart: Int = -1,
     pageTheme: PageTheme,
     cropMargins: Boolean,
     maxWidthDp: androidx.compose.ui.unit.Dp,
@@ -1228,6 +1650,11 @@ private fun PdfPageSurface(
     onEdgeClick: ((Boolean) -> Unit)? = null,
     hasSelection: Boolean = false,
     onClearSelection: () -> Unit = {},
+    highlights: List<PdfHighlightEntity> = emptyList(),
+    highlighterToolActive: Boolean = false,
+    activeHighlightColorArgb: Int = PdfHighlightColors.DEFAULT_COLOR,
+    onHighlightDragFinished: (String, List<NormalizedRect>) -> Unit = { _, _ -> },
+    onHighlightClicked: (PdfHighlightEntity) -> Unit = {},
     searchMatches: List<PdfSearchMatch>,
     activeMatch: PdfSearchMatch?,
     selectedRects: List<NormalizedRect>,
@@ -1237,31 +1664,41 @@ private fun PdfPageSurface(
     // Consecutive pages can reuse a layout node without another size change.
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val targetWidthPx = boxSize.width
-    val pageSize = engine.effectivePageSize(pageIndex, cropMargins)
+    val pageSize = engine.effectivePageSize(pageIndex, cropMargins, paperPart)
     val aspect = pageSize.width / pageSize.height.coerceAtLeast(1f)
-    val crop = if (cropMargins) engine.cropFor(pageIndex) else PageCrop()
+    val crop = engine.effectiveCrop(pageIndex, cropMargins, paperPart)
     val edgeClick by rememberUpdatedState(onEdgeClick)
     val latestHasSelection by rememberUpdatedState(hasSelection)
     val latestClearSelection by rememberUpdatedState(onClearSelection)
+    val latestHighlighterTool by rememberUpdatedState(highlighterToolActive)
+    val latestOnHighlightDragFinished by rememberUpdatedState(onHighlightDragFinished)
+    val latestOnHighlightClicked by rememberUpdatedState(onHighlightClicked)
+    val parsedHighlights = remember(highlights) {
+        highlights.mapNotNull { hl ->
+            val rects = PdfHighlightCodec.decodeRects(hl.rectsJson)
+            if (rects.isEmpty()) null else hl to rects
+        }
+    }
     val useLcdText = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
-    var bitmap by remember(engine, pageIndex, cropMargins) {
+    var bitmap by remember(engine, pageIndex, paperPart, cropMargins) {
         mutableStateOf(
-            if (targetWidthPx > 0) engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText) else null,
+            if (targetWidthPx > 0) engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText, part = paperPart) else null,
         )
     }
-    var isPreviewBitmap by remember(engine, pageIndex, cropMargins) { mutableStateOf(false) }
-    var renderError by remember(engine, pageIndex, targetWidthPx, cropMargins) { mutableStateOf<String?>(null) }
-    var retryTick by remember(engine, pageIndex) { mutableStateOf(0) }
+    var isPreviewBitmap by remember(engine, pageIndex, paperPart, cropMargins) { mutableStateOf(false) }
+    var renderError by remember(engine, pageIndex, paperPart, targetWidthPx, cropMargins) { mutableStateOf<String?>(null) }
+    var retryTick by remember(engine, pageIndex, paperPart) { mutableStateOf(0) }
     var links by remember(engine, pageIndex) { mutableStateOf<List<PdfLink>>(emptyList()) }
     var words by remember(engine, pageIndex) { mutableStateOf<List<PdfWord>>(emptyList()) }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
+    var lastDragPicked by remember(pageIndex, paperPart) { mutableStateOf<Pair<String, List<NormalizedRect>>?>(null) }
 
-    LaunchedEffect(engine, pageIndex, targetWidthPx, cropMargins, useLcdText, retryTick) {
+    LaunchedEffect(engine, pageIndex, paperPart, targetWidthPx, cropMargins, useLcdText, retryTick) {
         if (targetWidthPx <= 0) return@LaunchedEffect
         renderError = null
-        val exactCached = engine.hasExactCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText)
+        val exactCached = engine.hasExactCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText, part = paperPart)
         if (exactCached) {
-            bitmap = engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText)
+            bitmap = engine.getCachedBitmapForWidth(pageIndex, targetWidthPx, cropMargins, lcdText = useLcdText, part = paperPart)
             isPreviewBitmap = false
         } else {
             // Only debounce when scaling an already-sharp bitmap (e.g. live Ctrl+Scroll zooming).
@@ -1271,7 +1708,7 @@ private fun PdfPageSurface(
             } else if (bitmap == null && !engine.usingNativePdfium) {
                 val previewDpi = engine.previewDpi(pageIndex, cropMargins)
                 runCatching {
-                    engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins)
+                    engine.renderPage(pageIndex, targetDpi = previewDpi, cropEnabled = cropMargins, part = paperPart)
                 }.onSuccess { preview ->
                     bitmap = preview
                     isPreviewBitmap = true
@@ -1283,6 +1720,7 @@ private fun PdfPageSurface(
                     targetWidthPx = targetWidthPx,
                     cropEnabled = cropMargins,
                     lcdText = useLcdText,
+                    part = paperPart,
                 )
             }.onSuccess { rendered ->
                 bitmap = rendered
@@ -1315,7 +1753,7 @@ private fun PdfPageSurface(
                 boxSize = it
                 if (it.width > 0) onWidthMeasured?.invoke(it.width)
             }
-            .pointerInput(links, boxSize, crop) {
+            .pointerInput(links, parsedHighlights, boxSize, crop) {
                 detectTapGestures { offset ->
                     if (boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
                     val x = offset.x / boxSize.width
@@ -1324,21 +1762,27 @@ private fun PdfPageSurface(
                     val hit = links.firstOrNull {
                         nx in it.bounds.left..it.bounds.right && ny in it.bounds.top..it.bounds.bottom
                     }
+                    if (hit != null) {
+                        latestClearSelection()
+                        onLinkClicked(hit)
+                        return@detectTapGestures
+                    }
+                    val hitHl = parsedHighlights.lastOrNull { (_, rects) ->
+                        rects.any { r -> nx in (r.left - 0.004f)..(r.right + 0.004f) && ny in (r.top - 0.004f)..(r.bottom + 0.004f) }
+                    }?.first
                     when {
-                        hit != null -> {
-                            latestClearSelection()
-                            onLinkClicked(hit)
-                        }
+                        hitHl != null -> latestOnHighlightClicked(hitHl)
                         latestHasSelection -> latestClearSelection()
                         x < 0.2f || x > 0.8f -> edgeClick?.invoke(x > 0.8f)
                     }
                 }
             }
-            .pointerInput(engine, pageIndex, boxSize, crop) {
+            .pointerInput(engine, pageIndex, paperPart, boxSize, crop) {
                 detectDragGestures(
                     onDragStart = { start ->
                         if (latestHasSelection) latestClearSelection()
                         dragStart = start
+                        lastDragPicked = null
                         if (words.isEmpty()) {
                             scope.launch { words = engine.extractPageWords(pageIndex) }
                         }
@@ -1354,10 +1798,24 @@ private fun PdfPageSurface(
                             w.bounds.right >= l && w.bounds.left <= r && w.bounds.bottom >= t && w.bounds.top <= b
                         }
                         if (picked.isNotEmpty()) {
-                            onTextSelected(picked.joinToString(" ") { it.text }, picked.map { it.bounds })
+                            val text = picked.joinToString(" ") { it.text }
+                            val rects = picked.map { it.bounds }
+                            lastDragPicked = text to rects
+                            onTextSelected(text, rects)
                         }
                     },
-                    onDragEnd = { dragStart = null },
+                    onDragEnd = {
+                        dragStart = null
+                        val picked = lastDragPicked
+                        lastDragPicked = null
+                        if (latestHighlighterTool && picked != null && picked.second.isNotEmpty()) {
+                            latestOnHighlightDragFinished(picked.first, picked.second)
+                        }
+                    },
+                    onDragCancel = {
+                        dragStart = null
+                        lastDragPicked = null
+                    },
                 )
             },
     ) {
@@ -1402,38 +1860,105 @@ private fun PdfPageSurface(
             }
         }
 
-        // Highlights overlay (search matches & selection)
-        if (searchMatches.isNotEmpty() || selectedRects.isNotEmpty()) {
+        // Highlights overlay (saved user highlights, search matches & active selection)
+        val useMultiplyHighlights = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
+        if (parsedHighlights.isNotEmpty() || searchMatches.isNotEmpty() || selectedRects.isNotEmpty()) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                for (m in searchMatches) {
-                    val isActive = m == activeMatch
-                    val fill = if (isActive) warm.copy(alpha = 0.42f) else accent.copy(alpha = 0.28f)
-                    for (bounds in m.bounds) {
-                        val r = crop.project(bounds)
-                        drawRect(
-                            color = fill,
-                            topLeft = Offset(r.left * size.width, r.top * size.height),
-                            size = Size(r.width * size.width, r.height * size.height),
-                        )
-                        if (isActive) {
-                            drawRect(
-                                color = warm,
+                clipRect {
+                    val corner = CornerRadius(2.5f, 2.5f)
+                    for ((hl, rects) in parsedHighlights) {
+                        val fillColor = if (useMultiplyHighlights) {
+                            Color(PdfHighlightColors.multiplyTintArgb(hl.colorArgb, 0.44f))
+                        } else {
+                            Color(PdfHighlightColors.translucentArgb(hl.colorArgb, 0.36f))
+                        }
+                        val blend = if (useMultiplyHighlights) BlendMode.Multiply else BlendMode.SrcOver
+                        for (hr in rects) {
+                            val r = crop.project(NormalizedRect(hr.left, hr.top, hr.right, hr.bottom))
+                            if (r.right <= 0f || r.left >= 1f || r.bottom <= 0f || r.top >= 1f) continue
+                            drawRoundRect(
+                                color = fillColor,
                                 topLeft = Offset(r.left * size.width, r.top * size.height),
                                 size = Size(r.width * size.width, r.height * size.height),
-                                style = Stroke(width = 1.5f),
+                                cornerRadius = corner,
+                                blendMode = blend,
                             )
                         }
                     }
-                }
-                for (bounds in selectedRects) {
-                    val r = crop.project(bounds)
-                    drawRect(
-                        color = accent.copy(alpha = 0.35f),
-                        topLeft = Offset(r.left * size.width, r.top * size.height),
-                        size = Size(r.width * size.width, r.height * size.height),
-                    )
+                    for (m in searchMatches) {
+                        val isActive = m == activeMatch
+                        val fill = if (isActive) warm.copy(alpha = 0.42f) else accent.copy(alpha = 0.28f)
+                        for (bounds in m.bounds) {
+                            val r = crop.project(bounds)
+                            if (r.right <= 0f || r.left >= 1f || r.bottom <= 0f || r.top >= 1f) continue
+                            drawRect(
+                                color = fill,
+                                topLeft = Offset(r.left * size.width, r.top * size.height),
+                                size = Size(r.width * size.width, r.height * size.height),
+                            )
+                            if (isActive) {
+                                drawRect(
+                                    color = warm,
+                                    topLeft = Offset(r.left * size.width, r.top * size.height),
+                                    size = Size(r.width * size.width, r.height * size.height),
+                                    style = Stroke(width = 1.5f),
+                                )
+                            }
+                        }
+                    }
+                    val selColor = if (highlighterToolActive) {
+                        Color(PdfHighlightColors.translucentArgb(activeHighlightColorArgb, 0.40f))
+                    } else {
+                        accent.copy(alpha = 0.35f)
+                    }
+                    for (bounds in selectedRects) {
+                        val r = crop.project(bounds)
+                        if (r.right <= 0f || r.left >= 1f || r.bottom <= 0f || r.top >= 1f) continue
+                        drawRect(
+                            color = selColor,
+                            topLeft = Offset(r.left * size.width, r.top * size.height),
+                            size = Size(r.width * size.width, r.height * size.height),
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+internal fun mergeHighlightLineRects(rects: List<NormalizedRect>): List<HighlightRect> {
+    if (rects.isEmpty()) return emptyList()
+    val valid = rects
+        .filter { it.width > 0.0001f && it.height > 0.0001f }
+        .sortedWith(compareBy<NormalizedRect> { it.top }.thenBy { it.left })
+    if (valid.isEmpty()) return emptyList()
+    val merged = ArrayList<HighlightRect>()
+    var curL = valid[0].left
+    var curT = valid[0].top
+    var curR = valid[0].right
+    var curB = valid[0].bottom
+    for (i in 1 until valid.size) {
+        val r = valid[i]
+        val curH = (curB - curT).coerceAtLeast(0.002f)
+        val rH = (r.bottom - r.top).coerceAtLeast(0.002f)
+        val curCenterY = (curT + curB) * 0.5f
+        val rCenterY = (r.top + r.bottom) * 0.5f
+        val sameLine = abs(curCenterY - rCenterY) <= max(curH, rH) * 0.65f &&
+            r.left <= curR + max(curH, rH) * 2.5f &&
+            r.left >= curL - max(curH, rH) * 1.5f
+        if (sameLine) {
+            curL = min(curL, r.left)
+            curT = min(curT, r.top)
+            curR = max(curR, r.right)
+            curB = max(curB, r.bottom)
+        } else {
+            merged += HighlightRect(curL.coerceIn(0f, 1f), curT.coerceIn(0f, 1f), curR.coerceIn(0f, 1f), curB.coerceIn(0f, 1f))
+            curL = r.left
+            curT = r.top
+            curR = r.right
+            curB = r.bottom
+        }
+    }
+    merged += HighlightRect(curL.coerceIn(0f, 1f), curT.coerceIn(0f, 1f), curR.coerceIn(0f, 1f), curB.coerceIn(0f, 1f))
+    return merged
 }

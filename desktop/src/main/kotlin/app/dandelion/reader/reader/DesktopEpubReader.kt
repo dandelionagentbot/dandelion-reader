@@ -104,7 +104,10 @@ fun DesktopEpubReader(
     var currentSection by remember(epubFile) { mutableStateOf<EpubSection?>(null) }
     var bookmarks by remember(book.id) { mutableStateOf(db?.queryBookmarks(book.id).orEmpty()) }
 
-    var mode by remember { mutableStateOf(initialProgress?.mode ?: preferences.mode) }
+    val epubModes = remember { listOf(ReadingMode.CONTINUOUS, ReadingMode.BOOK, ReadingMode.DOUBLE_PAGE) }
+    var mode by remember {
+        mutableStateOf((initialProgress?.mode ?: preferences.mode).let { if (it == ReadingMode.PAPER) ReadingMode.BOOK else it })
+    }
     var pageTheme by remember { mutableStateOf(preferences.pageTheme) }
     var dimming by remember { mutableStateOf(preferences.pdfDimming) }
     var doublePageRtl by remember { mutableStateOf(preferences.pdfDoublePageRtl) }
@@ -169,8 +172,8 @@ fun DesktopEpubReader(
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val wide = with(density) { viewportSize.width.toDp() >= 920.dp }
-    val paired = mode.isDoublePage || (mode.isPaged && preferences.pdfDoublePageAutoWide && wide)
-    val isRtl = mode == ReadingMode.BOOK_RTL || (paired && doublePageRtl) || (epubBook?.rtl == true && mode != ReadingMode.BOOK)
+    val paired = mode.isDoublePage || (mode == ReadingMode.BOOK && preferences.pdfDoublePageAutoWide && wide)
+    val isRtl = (paired && doublePageRtl) || (epubBook?.rtl == true && mode != ReadingMode.BOOK)
     val palette = remember(pageTheme) { EpubThemeColors.palette(pageTheme) }
 
     val imageCache = remember(epubFile) { HashMap<String, ImageBitmap>() }
@@ -654,8 +657,8 @@ fun DesktopEpubReader(
                     icon = modeIcon,
                     tooltip = t("Mode: ${mode.localizedLabel()}", "Modo: ${mode.localizedLabel()}"),
                     onClick = {
-                        val values = ReadingMode.entries
-                        mode = values[(values.indexOf(mode) + 1) % values.size]
+                        val idx = epubModes.indexOf(mode).coerceAtLeast(0)
+                        mode = epubModes[(idx + 1) % epubModes.size]
                         onUpdatePreferences { it.copy(mode = mode) }
                         val modeLabel = SharedLabels.readingMode(mode.name)
                         toastMessage = tr("Mode: $modeLabel", "Modo: $modeLabel")
@@ -798,7 +801,7 @@ fun DesktopEpubReader(
                         }
                     }
 
-                    ReaderLeftTab.BOOKMARKS -> {
+                    ReaderLeftTab.BOOKMARKS, ReaderLeftTab.HIGHLIGHTS -> {
                         Button(
                             onClick = { toggleBookmark() },
                             modifier = Modifier.fillMaxWidth(),
@@ -947,6 +950,7 @@ fun DesktopEpubReader(
                                     mode = next
                                     onUpdatePreferences { it.copy(mode = next) }
                                 },
+                                modes = epubModes,
                             )
 
                             HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)

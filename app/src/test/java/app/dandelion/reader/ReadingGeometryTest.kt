@@ -80,19 +80,21 @@ class ReadingGeometryTest {
         }
     }
 
-    @Test fun `rtl paged geometry places first page on the right and advances leftward`() {
-        val g = ReadingGeometry(pages, 400f, 800f, ReadingMode.BOOK_RTL, rtl = true)
-        assertEquals(4, g.spreads.size)
-        assertEquals(3, g.visualSlotFor(0))
-        assertEquals(0, g.visualSlotFor(3))
-        assertEquals(0, g.slotForVisual(3))
-        assertEquals(3, g.slotForVisual(0))
-        assertEquals(1200.0, g.scrollFor(ReadingAnchor(0)), 0.01)
-        assertEquals(0.0, g.scrollFor(ReadingAnchor(3)), 0.01)
-        // Page 0 should be in the rightmost viewport slot; page 3 in the leftmost.
-        assertTrue(g.rects[0].left > g.rects[1].left)
-        assertTrue(g.rects[1].left > g.rects[2].left)
-        assertTrue(g.rects[2].left > g.rects[3].left)
+    @Test fun `paper reading geometry splits every page into 4 sequential column parts`() {
+        val g = ReadingGeometry(pages, 400f, 800f, ReadingMode.PAPER)
+        assertEquals(pages.size * 4, g.spreads.size)
+        assertEquals(pages.size * 4, g.slotBounds.size)
+        for (p in pages.indices) {
+            for (part in 0..3) {
+                val slot = p * 4 + part
+                assertEquals(listOf(p), g.spreads[slot].pageIndices)
+                assertEquals(part, g.spreads[slot].part)
+                assertEquals(slot * 400.0, g.scrollFor(ReadingAnchor(p, part / 4f)), 0.01)
+                val restored = g.anchor(slot * 400.0, 0.0, 1f, p, slot)
+                assertEquals(p, restored.page)
+                assertEquals(part / 4f, restored.fraction, 0.001f)
+            }
+        }
     }
 
     @Test fun `double page geometry pairs portrait pages and keeps wide pages solo`() {

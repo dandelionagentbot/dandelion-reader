@@ -173,18 +173,27 @@ class DesktopLibraryRepository(
             }?.let { return@runCatching it }
 
             val coverFile = File(paths.coversDir, "book_${stableHash(id).take(16)}.png")
-            val epub = if (format == BookFormat.EPUB) EpubBook.open(sourceFile) else null
-            val (pdfTitle, pdfAuthor) = if (epub != null) {
-                epub.cover?.let { runCatching { coverFile.writeBytes(epub.image(it)) }.onFailure { coverFile.delete() } }
-                epub.title.ifBlank { sourceFile.nameWithoutExtension } to ""
+            val (pdfTitle, pdfAuthor, epubAuthors) = if (format == BookFormat.EPUB) {
+                EpubBook.open(sourceFile).use { epub ->
+                    epub.cover?.let { runCatching { coverFile.writeBytes(epub.image(it)) }.onFailure { coverFile.delete() } }
+                    val resolved = LocalTitleExtractor.resolveEpubTitle(epub.title, sourceFile.name)
+                    Triple(resolved, "", epub.authors)
+                }
             } else Loader.loadPDF(sourceFile, app.dandelion.reader.reader.DesktopPdfEngine.pdfStreamCache()).use { doc ->
                 val info = doc.documentInformation
-                val rawTitle = app.dandelion.reader.reader.DesktopPdfEngine.repairPdfMojibake(info?.title?.trim().orEmpty())
-                val looksLikeFilePath = rawTitle.matches(Regex("^[A-Za-z]:[/\\\\].*")) || rawTitle.startsWith("/")
-                val t = if (rawTitle.isBlank() || looksLikeFilePath) sourceFile.nameWithoutExtension else rawTitle
-                val a = app.dandelion.reader.reader.DesktopPdfEngine.repairPdfMojibake(info?.author?.trim().orEmpty())
+                val rawInfoTitle = info?.title?.let(LocalTitleExtractor::repairPdfMojibake)
+                val xmpXml = runCatching {
+                    doc.documentCatalog?.metadata?.exportXMPMetadata()?.use { it.readBytes().toString(Charsets.UTF_8) }
+                }.getOrNull()
+                val rawXmpTitle = LocalTitleExtractor.extractXmpTitle(xmpXml)
+                val metaTitle = LocalTitleExtractor.cleanMetadataTitle(rawXmpTitle)
+                    ?: LocalTitleExtractor.cleanMetadataTitle(rawInfoTitle)
+                val resolvedTitle = metaTitle
+                    ?: app.dandelion.reader.reader.DesktopPdfEngine.extractFirstPageTitle(doc)
+                    ?: LocalTitleExtractor.cleanFileNameFallback(sourceFile.name)
+                val a = info?.author?.let(LocalTitleExtractor::repairPdfMojibake)?.trim().orEmpty()
                 runCatching { renderFirstPageCover(doc, coverFile) }.onFailure { coverFile.delete() }
-                t to a
+                Triple(resolvedTitle, a, null)
             }
 
             val dest = if (canonicalSource.parentFile == paths.booksDownloadDir.canonicalFile) {
@@ -195,7 +204,7 @@ class DesktopLibraryRepository(
                 target
             }
 
-            val authors = epub?.authors ?: if (pdfAuthor.isBlank()) emptyList() else listOf(pdfAuthor)
+            val authors = epubAuthors ?: if (pdfAuthor.isBlank()) emptyList() else listOf(pdfAuthor)
             val book = BookEntity(
                 id = id,
                 libraryKey = LOCAL_LIBRARY_KEY,
@@ -203,8 +212,8 @@ class DesktopLibraryRepository(
                 title = pdfTitle,
                 authors = authors,
                 coverPath = coverFile.takeIf { it.isFile }?.absolutePath,
-                pdfBytes = if (epub == null) dest.length() else 0,
-                epubBytes = if (epub != null) dest.length() else 0,
+                pdfBytes = if (format != BookFormat.EPUB) dest.length() else 0,
+                epubBytes = if (format == BookFormat.EPUB) dest.length() else 0,
                 searchText = normalizeSearch((listOf(pdfTitle) + authors).joinToString(" ")),
                 seenAt = System.currentTimeMillis(),
                 available = true,

@@ -89,6 +89,18 @@ interface LibraryDao {
     suspend fun deleteBookmark(bookId: String, page: Int)
     @Query("DELETE FROM pdf_bookmarks WHERE bookId = :bookId")
     suspend fun deleteBookmarksForBook(bookId: String)
+
+    @Query("SELECT * FROM pdf_highlights WHERE bookId = :bookId ORDER BY page ASC, createdAt ASC")
+    fun observeHighlights(bookId: String): Flow<List<PdfHighlightEntity>>
+    @Query("SELECT * FROM pdf_highlights WHERE bookId = :bookId ORDER BY page ASC, createdAt ASC")
+    suspend fun highlights(bookId: String): List<PdfHighlightEntity>
+    @Upsert suspend fun putHighlight(highlight: PdfHighlightEntity)
+    @Query("UPDATE pdf_highlights SET colorArgb = :colorArgb WHERE id = :id")
+    suspend fun updateHighlightColor(id: String, colorArgb: Int)
+    @Query("DELETE FROM pdf_highlights WHERE id = :id")
+    suspend fun deleteHighlight(id: String)
+    @Query("DELETE FROM pdf_highlights WHERE bookId = :bookId")
+    suspend fun deleteHighlightsForBook(bookId: String)
 }
 
 @Dao
@@ -351,13 +363,14 @@ interface MangaDao {
         PdfPageCacheEntity::class,
         PdfCropCacheEntity::class,
         PdfBookmarkEntity::class,
+        PdfHighlightEntity::class,
         MangaCategoryEntity::class,
         MangaSeriesEntity::class,
         MangaCategoryCrossRef::class,
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -547,6 +560,27 @@ abstract class LibraryDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE books ADD COLUMN epubUrl TEXT")
                 db.execSQL("ALTER TABLE books ADD COLUMN epubBytes INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pdf_highlights` (
+                        `id` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `page` INTEGER NOT NULL,
+                        `colorArgb` INTEGER NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `rectsJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_highlights_bookId` ON `pdf_highlights` (`bookId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_highlights_bookId_page` ON `pdf_highlights` (`bookId`, `page`)")
             }
         }
 

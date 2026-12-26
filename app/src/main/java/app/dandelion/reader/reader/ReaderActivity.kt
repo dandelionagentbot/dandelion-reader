@@ -82,9 +82,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.AppPreferences
 import app.dandelion.reader.data.PageTheme
+import app.dandelion.reader.data.PaperReadingLayout
 import app.dandelion.reader.data.PdfBookmarkEntity
+import app.dandelion.reader.data.PdfHighlightColors
+import app.dandelion.reader.data.PdfHighlightEntity
 import app.dandelion.reader.data.ReadingMode
 import app.dandelion.reader.data.localizedLabel
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.ui.*
@@ -157,6 +162,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val pageError by vm.pageError.collectAsStateWithLifecycle()
     val toc by vm.toc.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
+    val highlights by vm.highlights.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
     val searchMatches by vm.searchMatches.collectAsStateWithLifecycle()
     val activeMatchIndex by vm.activeMatchIndex.collectAsStateWithLifecycle()
@@ -181,37 +187,55 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var lastScrubbedPage by remember { mutableStateOf<Int?>(null) }
     var visiblePages by remember { mutableStateOf<List<Int>>(emptyList()) }
     var selectionBounds by remember { mutableStateOf<RectF?>(null) }
+    var activeHighlight by remember { mutableStateOf<Pair<PdfHighlightEntity, RectF>?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var dimmingPreview by remember { mutableStateOf<Float?>(null) }
+    var highlightColorPreview by remember { mutableStateOf<Int?>(null) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
     var hasInitializedMode by remember { mutableStateOf(false) }
 
-    val autoDoublePageActive = isLandscape && preferences.pdfDoublePageLandscape &&
-        (mode == ReadingMode.BOOK || mode == ReadingMode.BOOK_RTL)
+    val autoDoublePageActive = isLandscape && preferences.pdfDoublePageLandscape && mode == ReadingMode.BOOK
     val effectiveMode = if (autoDoublePageActive) ReadingMode.DOUBLE_PAGE else mode
-    val effectiveRtl = when {
-        mode == ReadingMode.BOOK_RTL -> true
-        effectiveMode == ReadingMode.DOUBLE_PAGE -> preferences.pdfDoublePageRtl
-        else -> false
+    val effectiveRtl = effectiveMode == ReadingMode.DOUBLE_PAGE && preferences.pdfDoublePageRtl
+    val isPaperMode = effectiveMode == ReadingMode.PAPER
+    val totalScrubSteps = if (isPaperMode) PaperReadingLayout.virtualPageCount(progress.pageCount) else progress.pageCount
+    val currentScrubStep = if (isPaperMode) {
+        PaperReadingLayout.virtualSlot(progress.page, PaperReadingLayout.partFromFraction(progress.offset))
+            .coerceIn(0, (totalScrubSteps - 1).coerceAtLeast(0))
+    } else {
+        progress.page.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
     }
 
     val bookmarkedPages = remember(bookmarks) { bookmarks.mapTo(HashSet()) { it.page } }
     val activePages = visiblePages.ifEmpty { listOf(progress.page) }
     val isCurrentBookmarked = activePages.any { it in bookmarkedPages }
 
-    BackHandler(enabled = selection != null || searchOpen) {
+    BackHandler(enabled = selection != null || activeHighlight != null || searchOpen) {
         if (selection != null) vm.clearSelection()
+        else if (activeHighlight != null) activeHighlight = null
         else if (searchOpen) { searchOpen = false; vm.clearSearch() }
     }
 
     LaunchedEffect(controls) {
         if (!controls) {
-            val pending = (slider?.roundToInt() ?: lastScrubbedPage)?.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+            val maxStep = (totalScrubSteps - 1).coerceAtLeast(0)
+            val pending = (slider?.roundToInt() ?: lastScrubbedPage)?.coerceIn(0, maxStep)
             slider = null
             lastScrubbedPage = null
-            if (pending != null) reference.view?.finishScrub(pending)
+            if (pending != null) {
+                if (isPaperMode) {
+                    reference.view?.finishScrub(PaperReadingLayout.pdfPageForSlot(pending), PaperReadingLayout.partForSlot(pending))
+                } else {
+                    reference.view?.finishScrub(pending)
+                }
+            }
         }
+    }
+    LaunchedEffect(highlights) {
+        val current = activeHighlight ?: return@LaunchedEffect
+        val updated = highlights.firstOrNull { it.id == current.first.id }
+        activeHighlight = if (updated != null) updated to current.second else null
     }
     LaunchedEffect(jumpMatch) {
         jumpMatch?.let { match ->
@@ -321,15 +345,24 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 AndroidView(
                     factory = { ctx -> PdfReaderView(ctx).also { view ->
                         reference.view = view
-                        view.onTap = { controls = !controls }
+                        view.onTap = {
+                            if (activeHighlight != null) activeHighlight = null
+                            else controls = !controls
+                        }
                         view.onPosition = { anchor, count, finished -> vm.position(anchor, count, finished, persistNow = false) }
                         view.onPositionSettled = { anchor, count, finished -> vm.position(anchor, count, finished, persistNow = true) }
                         view.onVisiblePagesChanged = { pages -> visiblePages = pages }
-                        view.onLongPressPage = { page, pt -> controls = false; vm.selectWord(page, pt) }
+                        view.onLongPressPage = { page, pt -> controls = false; activeHighlight = null; vm.selectWord(page, pt) }
                         view.onDragSelection = vm::updateSelection
                         view.onSelectionCleared = { selectionBounds = null; vm.clearSelection() }
                         view.onSelectionBoundsChanged = { bounds -> selectionBounds = bounds }
+                        view.onHighlightTapped = { entity, bounds ->
+                            controls = false
+                            vm.clearSelection()
+                            activeHighlight = entity to bounds
+                        }
                         view.onLinkTapped = { link ->
+                            activeHighlight = null
                             when (val target = link.target) {
                                 is PdfLinkTarget.InternalPage -> {
                                     vm.recordReturnPoint(view.position(), destinationPage = target.page)
@@ -354,6 +387,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             warmColor = palette.warm.toArgb(),
                             onAccentColor = palette.onAccent.toArgb(),
                         )
+                        view.setHighlights(highlights)
                     } },
                     update = { view ->
                         view.keepScreenOn = preferences.keepAwake
@@ -372,13 +406,14 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             tapZones = preferences.pdfTapZones,
                         )
                         view.setSearchResults(searchMatches, activeMatchIndex)
+                        view.setHighlights(highlights)
                         view.setSelection(selection)
                     },
                     onRelease = { view ->
                         view.savePosition()
                         view.onPosition = null; view.onPositionSettled = null; view.onTap = null; view.onVisiblePagesChanged = null
                         view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null
-                        view.onSelectionBoundsChanged = null; view.onLinkTapped = null
+                        view.onSelectionBoundsChanged = null; view.onLinkTapped = null; view.onHighlightTapped = null
                         if (reference.view === view) reference.view = null
                     },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
@@ -394,10 +429,11 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
 
         // Subtle always-on mini-HUD (kept mounted while enabled so BroadcastReceiver isn't re-registered per tap)
         if (preferences.readerMiniHud && document != null && progress.pageCount > 0) {
-            val miniProgress = if (effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2) {
-                "${activePages.first() + 1}–${activePages.last() + 1}/${progress.pageCount}"
-            } else {
-                "${progress.page + 1}/${progress.pageCount}"
+            val miniProgress = when {
+                isPaperMode -> "${currentScrubStep + 1}/$totalScrubSteps"
+                effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2 ->
+                    "${activePages.first() + 1}–${activePages.last() + 1}/${progress.pageCount}"
+                else -> "${progress.page + 1}/${progress.pageCount}"
             }
             ReaderMiniHud(
                 progressText = miniProgress,
@@ -457,18 +493,25 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
-        // Draggable text-anchored selection action pill (ephemeral actions only: Copy, Share, Search)
+        // Draggable text-anchored selection action pill (Highlight, Copy, Share, Find)
         if (selection != null) {
+            val activeHighlightColor = highlightColorPreview ?: preferences.pdfHighlightColor
             DraggableSelectionActionPill(
                 selection = selection!!,
                 bounds = selectionBounds,
                 rootSize = rootSize,
+                highlightColorArgb = activeHighlightColor,
                 topClearancePx = with(LocalDensity.current) {
                     val statusTop = WindowInsets.statusBars.getTop(this)
                     statusTop + if (searchOpen || controls) 68.dp.roundToPx() else 16.dp.roundToPx()
                 },
                 bottomClearancePx = with(LocalDensity.current) {
                     WindowInsets.navigationBars.getBottom(this) + 18.dp.roundToPx()
+                },
+                onHighlight = { sel ->
+                    reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    vm.addHighlight(sel, activeHighlightColor)
+                    vm.clearSelection()
                 },
                 onCopy = { selectedText ->
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -495,6 +538,38 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     }
                 },
                 onDismiss = vm::clearSelection,
+            )
+        }
+
+        // Contextual pill for tapping an existing saved highlight (recolor, copy, or remove)
+        activeHighlight?.let { (hl, hlBounds) ->
+            HighlightEditActionPill(
+                highlight = hl,
+                bounds = hlBounds,
+                rootSize = rootSize,
+                activePaletteColor = highlightColorPreview ?: preferences.pdfHighlightColor,
+                topClearancePx = with(LocalDensity.current) {
+                    WindowInsets.statusBars.getTop(this) + 16.dp.roundToPx()
+                },
+                bottomClearancePx = with(LocalDensity.current) {
+                    WindowInsets.navigationBars.getBottom(this) + 18.dp.roundToPx()
+                },
+                onRecolor = { newColor ->
+                    reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    vm.updateHighlightColor(hl.id, newColor)
+                },
+                onCopy = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(tr("Highlighted PDF text", "Texto resaltado del PDF"), hl.text))
+                    activeHighlight = null
+                    coroutineScope.launch { snackbar.showSnackbar(tr("Copied to clipboard", "Copiado al portapapeles")) }
+                },
+                onDelete = {
+                    reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    vm.removeHighlight(hl.id)
+                    activeHighlight = null
+                },
+                onDismiss = { activeHighlight = null },
             )
         }
 
@@ -532,21 +607,25 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
 
         // Bottom translucent HUD (matching Manga reader layout)
         AnimatedVisibility(visible = controls && !searchOpen && document != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(130)), modifier = Modifier.align(Alignment.BottomCenter)) {
-            val scrubbedPage = slider?.roundToInt()?.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
-            val activeTocSection = remember(toc, scrubbedPage) {
-                if (scrubbedPage == null || toc.isEmpty()) null
-                else toc.lastOrNull { it.page <= scrubbedPage }?.title?.takeIf { it.isNotBlank() }
+            val maxScrubIdx = (totalScrubSteps - 1).coerceAtLeast(0)
+            val scrubbedStep = slider?.roundToInt()?.coerceIn(0, maxScrubIdx)
+            val scrubbedPdfPage = scrubbedStep?.let { if (isPaperMode) PaperReadingLayout.pdfPageForSlot(it) else it }
+            val scrubbedPaperPart = scrubbedStep?.let { if (isPaperMode) PaperReadingLayout.partForSlot(it) else 0 } ?: 0
+            val activeTocSection = remember(toc, scrubbedPdfPage) {
+                if (scrubbedPdfPage == null || toc.isEmpty()) null
+                else toc.lastOrNull { it.page <= scrubbedPdfPage }?.title?.takeIf { it.isNotBlank() }
             }
-            val pageLabel = remember(slider, progress.page, progress.pageCount, activePages, effectiveMode) {
-                if (effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2) {
-                    "${activePages.first() + 1}–${activePages.last() + 1} / ${progress.pageCount}"
-                } else {
-                    "${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}"
+            val pageLabel = remember(slider, progress.page, progress.pageCount, currentScrubStep, totalScrubSteps, activePages, effectiveMode) {
+                when {
+                    isPaperMode -> "${(slider?.roundToInt() ?: currentScrubStep) + 1} / $totalScrubSteps"
+                    effectiveMode == ReadingMode.DOUBLE_PAGE && activePages.size >= 2 ->
+                        "${activePages.first() + 1}–${activePages.last() + 1} / ${progress.pageCount}"
+                    else -> "${(slider?.roundToInt() ?: progress.page) + 1} / ${progress.pageCount}"
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (scrubbedPage != null && progress.pageCount > 1) {
-                    val pct = (((scrubbedPage + 1).toFloat() / progress.pageCount.toFloat()) * 100f).roundToInt()
+                if (scrubbedStep != null && totalScrubSteps > 1) {
+                    val pct = (((scrubbedStep + 1).toFloat() / totalScrubSteps.toFloat()) * 100f).roundToInt()
                     Surface(
                         color = Ink.Surface.copy(alpha = .96f),
                         shape = RoundedCornerShape(14.dp),
@@ -558,7 +637,17 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
-                                t("Page ${scrubbedPage + 1} of ${progress.pageCount} · $pct%", "Página ${scrubbedPage + 1} de ${progress.pageCount} · $pct%"),
+                                if (isPaperMode) {
+                                    t(
+                                        "Page ${(scrubbedPdfPage ?: 0) + 1} · Part ${scrubbedPaperPart + 1}/4 · $pct%",
+                                        "Página ${(scrubbedPdfPage ?: 0) + 1} · Parte ${scrubbedPaperPart + 1}/4 · $pct%",
+                                    )
+                                } else {
+                                    t(
+                                        "Page ${scrubbedStep + 1} of ${progress.pageCount} · $pct%",
+                                        "Página ${scrubbedStep + 1} de ${progress.pageCount} · $pct%",
+                                    )
+                                },
                                 color = Ink.Accent,
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -586,6 +675,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                     Icon(
                                         when (effectiveMode) {
                                             ReadingMode.CONTINUOUS -> Symbols.Continuous
+                                            ReadingMode.PAPER -> Symbols.Paper
                                             ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
                                             else -> Symbols.Book
                                         },
@@ -641,30 +731,39 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         }
                         val sliderDirection = if (effectiveRtl) LayoutDirection.Rtl else LocalLayoutDirection.current
                         val pageDesc = t("Page", "Página")
+                        val sliderMax = (totalScrubSteps - 1).coerceAtLeast(1).toFloat()
                         CompositionLocalProvider(LocalLayoutDirection provides sliderDirection) {
                             Slider(
-                                value = slider ?: progress.page.toFloat(),
+                                value = (slider ?: currentScrubStep.toFloat()).coerceIn(0f, sliderMax),
                                 onValueChange = { raw ->
                                     slider = raw
-                                    val target = raw.roundToInt().coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+                                    val target = raw.roundToInt().coerceIn(0, maxScrubIdx)
                                     if (lastScrubbedPage != target) {
                                         lastScrubbedPage = target
-                                        reference.view?.scrubTo(target)
+                                        if (isPaperMode) {
+                                            reference.view?.scrubTo(PaperReadingLayout.pdfPageForSlot(target), PaperReadingLayout.partForSlot(target))
+                                        } else {
+                                            reference.view?.scrubTo(target)
+                                        }
                                     }
                                 },
                                 onValueChangeFinished = {
-                                    val finalPage = (slider?.roundToInt() ?: lastScrubbedPage)?.coerceIn(0, (progress.pageCount - 1).coerceAtLeast(0))
+                                    val finalStep = (slider?.roundToInt() ?: lastScrubbedPage)?.coerceIn(0, maxScrubIdx)
                                     slider = null
                                     lastScrubbedPage = null
-                                    if (finalPage != null) {
-                                        reference.view?.finishScrub(finalPage)
+                                    if (finalStep != null) {
+                                        if (isPaperMode) {
+                                            reference.view?.finishScrub(PaperReadingLayout.pdfPageForSlot(finalStep), PaperReadingLayout.partForSlot(finalStep))
+                                        } else {
+                                            reference.view?.finishScrub(finalStep)
+                                        }
                                     }
                                 },
-                                valueRange = 0f..(progress.pageCount - 1).coerceAtLeast(1).toFloat(),
-                                enabled = progress.pageCount > 1,
-                                thumb = { Box(Modifier.size(12.dp).background(if (progress.pageCount > 1) Ink.Accent else Ink.Muted, CircleShape)) },
+                                valueRange = 0f..sliderMax,
+                                enabled = totalScrubSteps > 1,
+                                thumb = { Box(Modifier.size(12.dp).background(if (totalScrubSteps > 1) Ink.Accent else Ink.Muted, CircleShape)) },
                                 track = {
-                                    val fraction = ((slider ?: progress.page.toFloat()) / (progress.pageCount - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    val fraction = ((slider ?: currentScrubStep.toFloat()) / sliderMax).coerceIn(0f, 1f)
                                     Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.Line, CircleShape), contentAlignment = Alignment.CenterStart) {
                                         Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Ink.Accent, CircleShape))
                                     }
@@ -685,6 +784,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         PdfContentsSheet(
             entries = toc,
             bookmarks = bookmarks,
+            highlights = highlights,
             bookmarkedPages = bookmarkedPages,
             currentPage = progress.page,
             onSelectPage = { page ->
@@ -692,7 +792,13 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 reference.view?.position()?.let { if (it.page != page) vm.recordReturnPoint(it, destinationPage = page) }
                 reference.view?.jumpTo(page)
             },
+            onSelectHighlight = { hl ->
+                showContents = false
+                reference.view?.position()?.let { if (it.page != hl.page) vm.recordReturnPoint(it, destinationPage = hl.page) }
+                reference.view?.jumpToHighlight(hl)
+            },
             onRemoveBookmark = vm::removeBookmark,
+            onRemoveHighlight = vm::removeHighlight,
             onDismiss = { showContents = false },
         )
     }
@@ -702,6 +808,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             mode = effectiveMode,
             prefs = preferences,
             dimming = (dimmingPreview ?: preferences.pdfDimming).coerceIn(0f, 0.75f),
+            highlightColor = highlightColorPreview ?: preferences.pdfHighlightColor,
             onMode = { choice ->
                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 if (autoDoublePageActive && choice != ReadingMode.DOUBLE_PAGE) {
@@ -712,6 +819,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             onPageTheme = { choice ->
                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 vm.changePageTheme(choice)
+            },
+            onHighlightColor = { argb ->
+                highlightColorPreview = argb
+                vm.setHighlightColor(argb)
             },
             onDimmingChange = { dimmingPreview = it },
             onDimmingFinished = {
@@ -727,6 +838,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             dismiss = {
                 dimmingPreview?.let(vm::setDimming)
                 dimmingPreview = null
+                highlightColorPreview?.let(vm::setHighlightColor)
+                highlightColorPreview = null
                 showSettings = false
             },
         )
@@ -907,8 +1020,10 @@ private fun DraggableSelectionActionPill(
     selection: PdfSelection,
     bounds: RectF?,
     rootSize: IntSize,
+    highlightColorArgb: Int,
     topClearancePx: Int,
     bottomClearancePx: Int,
+    onHighlight: (PdfSelection) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
     onSearch: (String) -> Unit,
@@ -924,7 +1039,7 @@ private fun DraggableSelectionActionPill(
     val anchorOffset = remember(bounds, rootSize, pillSize, topClearancePx, bottomClearancePx) {
         val w = rootSize.width.coerceAtLeast(1)
         val h = rootSize.height.coerceAtLeast(1)
-        val pw = pillSize.width.coerceAtLeast(with(density) { 220.dp.roundToPx() })
+        val pw = pillSize.width.coerceAtLeast(with(density) { 260.dp.roundToPx() })
         val ph = pillSize.height.coerceAtLeast(with(density) { 46.dp.roundToPx() })
         val maxX = (w - pw - marginPx).coerceAtLeast(marginPx)
         val maxY = (h - ph - bottomClearancePx).coerceAtLeast(topClearancePx)
@@ -975,41 +1090,133 @@ private fun DraggableSelectionActionPill(
             .semantics { contentDescription = pillDesc },
     ) {
         Row(
-            Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            Modifier.padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Symbols.Drag,
                 contentDescription = t("Drag action bar", "Arrastrar barra de acciones"),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
                 tint = Ink.Muted.copy(alpha = .7f),
             )
             TextButton(
+                onClick = { onHighlight(currentSelection) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(Color(PdfHighlightColors.sanitizeColor(highlightColorArgb)))
+                        .border(0.8.dp, Ink.Text.copy(alpha = 0.5f), CircleShape),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(t("Highlight", "Resaltar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+            TextButton(
                 onClick = { onCopy(currentSelection.text) },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                Icon(Symbols.Copy, null, Modifier.size(16.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(5.dp))
-                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+                Icon(Symbols.Copy, null, Modifier.size(15.dp), tint = Ink.Accent)
+                Spacer(Modifier.width(4.dp))
+                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
             }
-            TextButton(
-                onClick = { onShare(currentSelection.text) },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Icon(Symbols.Share, null, Modifier.size(16.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(5.dp))
-                Text(t("Share", "Compartir"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+            IconButton(onClick = { onShare(currentSelection.text) }, modifier = Modifier.size(36.dp)) {
+                Icon(Symbols.Share, t("Share", "Compartir"), Modifier.size(16.dp), tint = Ink.Accent)
             }
-            TextButton(
-                onClick = { onSearch(currentSelection.text) },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Icon(Symbols.Search, null, Modifier.size(16.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(5.dp))
-                Text(t("Find", "Buscar"), color = Ink.Text, style = MaterialTheme.typography.labelLarge)
+            IconButton(onClick = { onSearch(currentSelection.text) }, modifier = Modifier.size(36.dp)) {
+                Icon(Symbols.Search, t("Find", "Buscar"), Modifier.size(16.dp), tint = Ink.Accent)
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                 Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(16.dp), tint = Ink.Muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightEditActionPill(
+    highlight: PdfHighlightEntity,
+    bounds: RectF,
+    rootSize: IntSize,
+    activePaletteColor: Int,
+    topClearancePx: Int,
+    bottomClearancePx: Int,
+    onRecolor: (Int) -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapPx = with(density) { 12.dp.roundToPx() }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    val cleanHighlightColor = PdfHighlightColors.sanitizeColor(highlight.colorArgb)
+    val cleanPaletteColor = PdfHighlightColors.sanitizeColor(activePaletteColor)
+    val swatchColors = remember(cleanPaletteColor) {
+        val base = PdfHighlightColors.PRESETS.map { it.argb }
+        if (cleanPaletteColor in base) base else listOf(cleanPaletteColor) + base.take(5)
+    }
+
+    val offset = remember(bounds, rootSize, pillSize, topClearancePx, bottomClearancePx) {
+        val w = rootSize.width.coerceAtLeast(1)
+        val h = rootSize.height.coerceAtLeast(1)
+        val pw = pillSize.width.coerceAtLeast(with(density) { 260.dp.roundToPx() })
+        val ph = pillSize.height.coerceAtLeast(with(density) { 48.dp.roundToPx() })
+        val maxX = (w - pw - marginPx).coerceAtLeast(marginPx)
+        val maxY = (h - ph - bottomClearancePx).coerceAtLeast(topClearancePx)
+        val preferredX = (bounds.centerX() - pw / 2f).roundToInt().coerceIn(marginPx, maxX)
+        val aboveY = (bounds.top - ph - gapPx).roundToInt()
+        val belowY = (bounds.bottom + gapPx).roundToInt()
+        val preferredY = when {
+            aboveY >= topClearancePx -> aboveY
+            belowY <= maxY -> belowY
+            else -> aboveY.coerceIn(topClearancePx, maxY)
+        }
+        IntOffset(preferredX, preferredY)
+    }
+
+    Surface(
+        color = Ink.Surface.copy(alpha = .97f),
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(.75.dp, Ink.Line),
+        shadowElevation = 6.dp,
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .offset { offset }
+            .onSizeChanged { pillSize = it },
+    ) {
+        Row(
+            Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            swatchColors.forEach { argb ->
+                val active = argb == cleanHighlightColor
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(if (active) 2.dp else 0.8.dp, if (active) Ink.Text else Color.Black.copy(alpha = 0.25f), CircleShape)
+                        .clickable { onRecolor(argb) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (active) {
+                        Icon(Symbols.Check, null, Modifier.size(12.dp), tint = Color(0xFF121416))
+                    }
+                }
+            }
+            if (highlight.text.isNotBlank()) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(34.dp)) {
+                    Icon(Symbols.Copy, t("Copy", "Copiar"), Modifier.size(16.dp), tint = Ink.Accent)
+                }
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                Icon(Symbols.Delete, t("Remove highlight", "Eliminar resaltado"), Modifier.size(16.dp), tint = Ink.Error)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Close, t("Close", "Cerrar"), Modifier.size(15.dp), tint = Ink.Muted)
             }
         }
     }
@@ -1020,8 +1227,10 @@ private fun PdfReaderSettingsSheet(
     mode: ReadingMode,
     prefs: AppPreferences,
     dimming: Float,
+    highlightColor: Int,
     onMode: (ReadingMode) -> Unit,
     onPageTheme: (PageTheme) -> Unit,
+    onHighlightColor: (Int) -> Unit,
     onDimmingChange: (Float) -> Unit,
     onDimmingFinished: () -> Unit,
     onTapZones: (Boolean) -> Unit,
@@ -1042,6 +1251,14 @@ private fun PdfReaderSettingsSheet(
             Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             PageThemePicker(prefs.pageTheme, onPageTheme)
+
+            Spacer(Modifier.height(18.dp))
+            Text(t("Highlighter color", "Color del resaltador"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            HighlighterColorPicker(
+                selectedArgb = highlightColor,
+                onColorSelected = onHighlightColor,
+            )
 
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1135,36 +1352,46 @@ private fun ReaderSearchBar(
 private fun PdfContentsSheet(
     entries: List<TocEntry>,
     bookmarks: List<PdfBookmarkEntity>,
+    highlights: List<PdfHighlightEntity>,
     bookmarkedPages: Set<Int>,
     currentPage: Int,
     onSelectPage: (Int) -> Unit,
+    onSelectHighlight: (PdfHighlightEntity) -> Unit,
     onRemoveBookmark: (Int) -> Unit,
+    onRemoveHighlight: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var tab by rememberSaveable(entries.isNotEmpty()) { mutableStateOf(if (entries.isNotEmpty()) "toc" else "bookmarks") }
     val activeTocIdx = remember(entries, currentPage) { entries.indexOfLast { it.page <= currentPage } }
 
-    ReaderSheet(onDismiss, fixedHeight = entries.isNotEmpty()) {
+    ReaderSheet(onDismiss, fixedHeight = entries.isNotEmpty() || highlights.isNotEmpty()) {
         Column(Modifier.padding(horizontal = 24.dp)) {
             Text(
-                if (entries.isEmpty()) t("Bookmarks", "Marcadores") else t("Contents", "Índice"),
+                when (tab) {
+                    "toc" -> t("Contents", "Índice")
+                    "highlights" -> t("Highlights", "Resaltados")
+                    else -> t("Bookmarks", "Marcadores")
+                },
                 style = MaterialTheme.typography.headlineMedium,
             )
-            if (entries.isNotEmpty()) {
-                Row(Modifier.padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (entries.isNotEmpty()) {
                     FilterChip(
                         selected = tab == "toc",
                         onClick = { tab = "toc" },
                         label = { Text(t("Contents", "Índice")) },
                     )
-                    FilterChip(
-                        selected = tab == "bookmarks",
-                        onClick = { tab = "bookmarks" },
-                        label = { Text(if (bookmarks.isEmpty()) t("Bookmarks", "Marcadores") else t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})")) },
-                    )
                 }
-            } else {
-                Spacer(Modifier.height(12.dp))
+                FilterChip(
+                    selected = tab == "bookmarks",
+                    onClick = { tab = "bookmarks" },
+                    label = { Text(if (bookmarks.isEmpty()) t("Bookmarks", "Marcadores") else t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})")) },
+                )
+                FilterChip(
+                    selected = tab == "highlights",
+                    onClick = { tab = "highlights" },
+                    label = { Text(if (highlights.isEmpty()) t("Highlights", "Resaltados") else t("Highlights (${highlights.size})", "Resaltados (${highlights.size})")) },
+                )
             }
 
             if (tab == "toc" && entries.isNotEmpty()) {
@@ -1197,6 +1424,58 @@ private fun PdfContentsSheet(
                                 color = if (current) Ink.Accent else Ink.Muted,
                                 style = MaterialTheme.typography.labelMedium,
                             )
+                        }
+                    }
+                }
+            } else if (tab == "highlights") {
+                if (highlights.isEmpty()) {
+                    Text(
+                        t(
+                            "No highlights yet. Long-press text in the PDF and tap Highlight to save passages locally.",
+                            "Todavía no hay resaltados. Mantén pulsado texto en el PDF y pulsa Resaltar para guardar pasajes localmente.",
+                        ),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 28.dp),
+                    )
+                } else {
+                    LazyColumn(Modifier.weight(1f, fill = false).padding(bottom = 20.dp)) {
+                        items(highlights, key = { "hl:${it.id}" }, contentType = { "highlight" }) { hl ->
+                            val current = hl.page == currentPage
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectHighlight(hl) }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(4.dp)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color(PdfHighlightColors.sanitizeColor(hl.colorArgb))),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        hl.text.ifBlank { t("Highlighted passage", "Pasaje resaltado") },
+                                        color = if (current) Ink.Accent else Ink.Text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        t("Page ${hl.page + 1}", "Página ${hl.page + 1}"),
+                                        color = Ink.Muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveHighlight(hl.id) }) {
+                                    Icon(Symbols.Close, t("Remove highlight", "Quitar resaltado"), Modifier.size(17.dp), tint = Ink.Muted)
+                                }
+                            }
+                            HorizontalDivider(color = Ink.Line.copy(alpha = .4f), thickness = .5.dp)
                         }
                     }
                 }

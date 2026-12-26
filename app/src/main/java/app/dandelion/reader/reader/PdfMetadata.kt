@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.PointF
 import android.graphics.RectF
 import android.util.LruCache
+import app.dandelion.reader.data.LocalTitleExtractor
+import app.dandelion.reader.data.PaperReadingLayout
+import app.dandelion.reader.data.TitleTextSpan
 import app.dandelion.reader.data.normalizeSearch
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.cos.COSBase
@@ -55,9 +58,15 @@ data class PageCrop(
     val right: Float = 1f,
     val bottom: Float = 1f,
 ) {
-    val widthFraction: Float get() = (right - left).coerceAtLeast(0.1f)
-    val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.1f)
+    val widthFraction: Float get() = (right - left).coerceAtLeast(0.05f)
+    val heightFraction: Float get() = (bottom - top).coerceAtLeast(0.05f)
     val isCropped: Boolean get() = left > 0.001f || top > 0.001f || right < 0.999f || bottom < 0.999f
+
+    fun quadrant(part: Int): PageCrop {
+        if (part !in 0 until PaperReadingLayout.PARTS_PER_PAGE) return this
+        val q = PaperReadingLayout.quadrantBounds(left, top, right, bottom, part)
+        return PageCrop(q.left, q.top, q.right, q.bottom)
+    }
 }
 
 data class PdfSearchMatch(val page: Int, val bounds: List<RectF>)
@@ -311,12 +320,106 @@ object PdfDocumentTools {
         return runCatching {
             PDDocument.load(file, memorySetting()).use { doc ->
                 val info = doc.documentInformation
+                val rawInfoTitle = info?.title?.let(LocalTitleExtractor::repairPdfMojibake)
+                val xmpXml = runCatching {
+                    doc.documentCatalog?.metadata?.exportXMPMetadata()?.use { it.readBytes().toString(Charsets.UTF_8) }
+                }.getOrNull()
+                val rawXmpTitle = LocalTitleExtractor.extractXmpTitle(xmpXml)
+                val metaTitle = LocalTitleExtractor.cleanMetadataTitle(rawXmpTitle)
+                    ?: LocalTitleExtractor.cleanMetadataTitle(rawInfoTitle)
+                val resolvedTitle = metaTitle ?: extractFirstPageTitle(doc)
+                val author = info?.author
+                    ?.let(LocalTitleExtractor::repairPdfMojibake)
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
                 PdfInfo(
-                    title = info?.title?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() },
-                    author = info?.author?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() },
+                    title = resolvedTitle,
+                    author = author,
                 )
             }
         }.getOrDefault(PdfInfo())
+    }
+
+    internal fun extractFirstPageTitle(doc: PDDocument): String? {
+        if (doc.numberOfPages <= 0) return null
+        val maxPageToInspect = min(doc.numberOfPages, 2)
+        for (pageIndex in 0 until maxPageToInspect) {
+            val spans = extractTitleSpans(doc, pageIndex)
+            if (spans.isEmpty()) continue
+            val candidate = LocalTitleExtractor.extractTitleFromFirstPage(spans)
+            if (candidate != null) return candidate
+            // If page 0 already has substantial body text and yielded no title, don't mistakenly grab page 2's heading.
+            if (spans.sumOf { it.text.length } >= 80) return null
+        }
+        return null
+    }
+
+    private fun extractTitleSpans(doc: PDDocument, pageIndex: Int): List<TitleTextSpan> {
+        val pdPage = doc.getPage(pageIndex)
+        val box = pdPage.cropBox ?: pdPage.mediaBox
+        val rotation = ((pdPage.rotation % 360) + 360) % 360
+        val rotated = rotation == 90 || rotation == 270
+        val pageW = (if (rotated) box.height else box.width).coerceAtLeast(1f)
+        val pageH = (if (rotated) box.width else box.height).coerceAtLeast(1f)
+        val spans = ArrayList<TitleTextSpan>()
+        val stripper = object : PDFTextStripper() {
+            init {
+                sortByPosition = true
+                startPage = pageIndex + 1
+                endPage = pageIndex + 1
+            }
+
+            override fun writeString(str: String, textPositions: MutableList<TextPosition>) {
+                if (textPositions.isEmpty()) return
+                val buf = StringBuilder()
+                var minX = Float.MAX_VALUE
+                var maxX = 0f
+                var yBaseline = 0f
+                var maxSize = 0f
+                var maxHeight = 0f
+                var boldChars = 0
+                var count = 0
+                for (tp in textPositions) {
+                    val u = tp.unicode.orEmpty()
+                    if (u.isEmpty()) continue
+                    buf.append(u)
+                    val x = tp.xDirAdj
+                    val w = tp.widthDirAdj.coerceAtLeast(0.5f)
+                    val pt = max(tp.fontSizeInPt, tp.heightDir * 1.15f).coerceAtLeast(1f)
+                    val h = max(tp.heightDir, pt * 0.75f)
+                    if (x < minX) minX = x
+                    if (x + w > maxX) maxX = x + w
+                    yBaseline += tp.yDirAdj
+                    if (pt > maxSize) maxSize = pt
+                    if (h > maxHeight) maxHeight = h
+                    val fontName = tp.font?.name.orEmpty()
+                    if (fontName.contains("Bold", ignoreCase = true) ||
+                        fontName.contains("Black", ignoreCase = true) ||
+                        fontName.contains("Heavy", ignoreCase = true) ||
+                        fontName.contains("Demi", ignoreCase = true) ||
+                        (tp.font?.fontDescriptor?.fontWeight ?: 0f) >= 600f
+                    ) {
+                        boldChars++
+                    }
+                    count++
+                }
+                val text = buf.toString().trim()
+                if (text.isEmpty() || count == 0 || minX >= maxX) return
+                val avgY = yBaseline / count
+                spans += TitleTextSpan(
+                    text = text,
+                    fontSizePt = maxSize,
+                    isBold = boldChars * 2 >= count,
+                    xNorm = (minX / pageW).coerceIn(0f, 1f),
+                    yNorm = ((avgY - maxHeight) / pageH).coerceIn(0f, 1f),
+                    widthNorm = ((maxX - minX) / pageW).coerceIn(0f, 1f),
+                    heightNorm = (maxHeight / pageH).coerceIn(0.005f, 0.5f),
+                )
+            }
+        }
+        runCatching { stripper.getText(doc) }
+        return spans
     }
 
     fun readOutline(

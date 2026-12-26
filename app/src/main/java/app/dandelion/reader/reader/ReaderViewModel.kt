@@ -49,6 +49,8 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     private var returnTargetPage: Int? = null
     val bookmarks = app.repository.dao.observeBookmarks(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val highlights = app.repository.dao.observeHighlights(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     private var clock = 0L
     private var openJob: Job? = null
@@ -400,6 +402,50 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     fun setDimming(alpha: Float) {
         viewModelScope.launch { app.preferences.pdfDimming(alpha) }
+    }
+
+    fun setHighlightColor(argb: Int) {
+        viewModelScope.launch { app.preferences.pdfHighlightColor(argb) }
+    }
+
+    fun addHighlight(sel: PdfSelection, colorArgb: Int = preferences.value.pdfHighlightColor) {
+        val engine = document.value?.engine ?: return
+        val pageSize = engine.pages.getOrNull(sel.page) ?: return
+        val w = pageSize.width.coerceAtLeast(1f)
+        val h = pageSize.height.coerceAtLeast(1f)
+        val normRects = sel.bounds.mapNotNull { r ->
+            val l = (r.left / w).coerceIn(0f, 1f)
+            val t = (r.top / h).coerceIn(0f, 1f)
+            val ri = (r.right / w).coerceIn(l, 1f)
+            val b = (r.bottom / h).coerceIn(t, 1f)
+            if (ri - l > 0.0001f && b - t > 0.0001f) HighlightRect(l, t, ri, b) else null
+        }
+        if (normRects.isEmpty()) return
+        val entity = PdfHighlightEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = id,
+            page = sel.page,
+            colorArgb = PdfHighlightColors.sanitizeColor(colorArgb),
+            text = sel.text.replace(Regex("\\s+"), " ").trim().take(1200),
+            rectsJson = PdfHighlightCodec.encodeRects(normRects),
+            createdAt = System.currentTimeMillis(),
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.putHighlight(entity)
+        }
+    }
+
+    fun updateHighlightColor(highlightId: String, colorArgb: Int) {
+        val clean = PdfHighlightColors.sanitizeColor(colorArgb)
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.updateHighlightColor(highlightId, clean)
+        }
+    }
+
+    fun removeHighlight(highlightId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.deleteHighlight(highlightId)
+        }
     }
 
     fun setKeepAwake(enabled: Boolean) {

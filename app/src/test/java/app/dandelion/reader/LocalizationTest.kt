@@ -83,8 +83,8 @@ class LocalizationTest {
             assertTrue(esLabel.isNotBlank())
             assertNotEquals(SharedLabels.readingMode(it.name, en), esLabel)
         }
-        assertEquals("Paginado (I→D)", SharedLabels.readingMode(ReadingMode.BOOK.name, es))
-        assertEquals("Paginado (D→I)", SharedLabels.readingMode(ReadingMode.BOOK_RTL.name, es))
+        assertEquals("Paginado", SharedLabels.readingMode(ReadingMode.BOOK.name, es))
+        assertEquals("Artículo", SharedLabels.readingMode(ReadingMode.PAPER.name, es))
         assertEquals("Doble página", SharedLabels.readingMode(ReadingMode.DOUBLE_PAGE.name, es))
 
         AppTheme.entries.forEach {

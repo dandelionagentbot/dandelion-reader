@@ -32,6 +32,7 @@ data class ImageStripSlice(
 
 data class DoublePageSpread(
     val pageIndices: List<Int>,
+    val part: Int = -1,
 ) {
     val primaryPage: Int get() = pageIndices.first()
 }

@@ -28,6 +28,7 @@ data class RenderKey(
     val x: Int = 0,
     val y: Int = 0,
     val exactWidth: Int = 0,
+    val part: Int = -1,
 )
 
 /**
@@ -191,6 +192,8 @@ class PdfEngine private constructor(
         }
     }
 
+    private fun partCacheKey(page: Int, part: Int): Int = page * 5 + (part.coerceIn(-1, 3) + 1)
+
     private fun startDiskPipelines(handle: PdfRenderDiskCache.DocumentHandle) {
         val decodeDispatcher = Dispatchers.IO.limitedParallelism(2)
         val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -206,12 +209,12 @@ class PdfEngine private constructor(
                     if (index >= work.size) break
                     val key = work[index++]
                     if (isSatisfiedInMemory(key) || failed.contains(key)) continue
-                    val crop = if (key.level == 0) PageCrop() else cropFor(key.page)
+                    val crop = if (key.level == 0) PageCrop() else cropFor(key.page, key.part)
                     val match = handle.findBestCached(key, crop) ?: continue
                     val (matchedKey, fileName) = match
                     if (bitmap(matchedKey) != null) {
                         if (matchedKey.level > 0 && matchedKey.x == FULL_PAGE_TILE && matchedKey.y == FULL_PAGE_TILE) {
-                            latestFullPageKey[matchedKey.page] = matchedKey
+                            latestFullPageKey[partCacheKey(matchedKey.page, matchedKey.part)] = matchedKey
                         }
                         continue
                     }
@@ -252,7 +255,7 @@ class PdfEngine private constructor(
     private fun isSatisfiedInMemory(key: RenderKey): Boolean {
         if (bitmap(key) != null) return true
         if (key.level > 0 && key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE) {
-            val cached = bestFullPageEntry(key.page)
+            val cached = bestFullPageEntry(key.page, key.part)
             if (cached != null) {
                 if (key.exactWidth > 0) {
                     return cached.first.exactWidth > 0 && abs(cached.first.exactWidth - key.exactWidth) <= 2
@@ -268,7 +271,7 @@ class PdfEngine private constructor(
     private fun shouldDeferToDiskDecoder(key: RenderKey): Boolean {
         val handle = diskHandle ?: return false
         if (diskDecodingKeys.contains(key)) return true
-        val crop = if (key.level == 0) PageCrop() else cropFor(key.page)
+        val crop = if (key.level == 0) PageCrop() else cropFor(key.page, key.part)
         return handle.findBestCached(key, crop) != null
     }
 
@@ -278,15 +281,16 @@ class PdfEngine private constructor(
             recordCrop(key.page, bitmap)
         } else if (key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE) {
             fullPages.put(key, bitmap)
-            latestFullPageKey[key.page] = key
+            latestFullPageKey[partCacheKey(key.page, key.part)] = key
         } else {
             tiles.put(key, bitmap)
-            recordRecentTileLevel(key.page, key.level)
+            recordRecentTileLevel(key.page, key.part, key.level)
         }
     }
 
-    private fun recordRecentTileLevel(page: Int, level: Int) {
-        val prev = recentTileLevels[page]
+    private fun recordRecentTileLevel(page: Int, part: Int, level: Int) {
+        val k = partCacheKey(page, part)
+        val prev = recentTileLevels[k]
         if (prev != null && prev.contains(level)) return
         val updated = ArrayList<Int>(MAX_RECENT_TILE_LEVELS)
         if (prev != null) {
@@ -295,7 +299,7 @@ class PdfEngine private constructor(
         while (updated.size >= MAX_RECENT_TILE_LEVELS) updated.removeAt(0)
         updated += level
         updated.sort()
-        recentTileLevels[page] = IntArray(updated.size) { updated[it] }
+        recentTileLevels[k] = IntArray(updated.size) { updated[it] }
     }
 
     private fun maybeEnqueueDiskWrite(key: RenderKey, bitmap: Bitmap, elapsedMs: Long) {
@@ -308,7 +312,7 @@ class PdfEngine private constructor(
             else -> false
         }
         if (!shouldPersist) return
-        val crop = if (key.level == 0) PageCrop() else cropFor(key.page)
+        val crop = if (key.level == 0) PageCrop() else cropFor(key.page, key.part)
         val fileName = handle.fileNameFor(key, crop) ?: return
         diskWriteQueue.trySend(fileName to bitmap)
     }
@@ -342,7 +346,10 @@ class PdfEngine private constructor(
         }
     }
 
-    fun cropFor(page: Int): PageCrop = if (cropEnabled) crops[page] ?: PageCrop() else PageCrop()
+    fun cropFor(page: Int, part: Int = -1): PageCrop {
+        val base = if (cropEnabled) crops[page] ?: PageCrop() else PageCrop()
+        return if (part in 0..3) base.quadrant(part) else base
+    }
     fun hasCrop(page: Int): Boolean = crops.containsKey(page)
 
     fun effectivePages(): List<PageSize> {
@@ -392,8 +399,10 @@ class PdfEngine private constructor(
             cropGeneration.incrementAndGet()
             fullPages.snapshot().keys.filter { it.page == page }.forEach { fullPages.remove(it) }
             tiles.snapshot().keys.filter { it.page == page }.forEach { tiles.remove(it) }
-            latestFullPageKey.remove(page)
-            recentTileLevels.remove(page)
+            for (part in -1..3) {
+                latestFullPageKey.remove(partCacheKey(page, part))
+                recentTileLevels.remove(partCacheKey(page, part))
+            }
             lastRequest = emptyList()
             onCropUpdated?.invoke()
         }
@@ -425,19 +434,20 @@ class PdfEngine private constructor(
         else -> tiles.get(key)
     }
 
-    fun bestFullPageEntry(page: Int): Pair<RenderKey, Bitmap>? {
-        val key = latestFullPageKey[page] ?: return null
+    fun bestFullPageEntry(page: Int, part: Int = -1): Pair<RenderKey, Bitmap>? {
+        val k = partCacheKey(page, part)
+        val key = latestFullPageKey[k] ?: return null
         val bmp = fullPages.get(key)
         if (bmp == null) {
-            latestFullPageKey.remove(page, key)
+            latestFullPageKey.remove(k, key)
             return null
         }
         return key to bmp
     }
 
-    fun bestFullPageBitmap(page: Int): Bitmap? = bestFullPageEntry(page)?.second
+    fun bestFullPageBitmap(page: Int, part: Int = -1): Bitmap? = bestFullPageEntry(page, part)?.second
 
-    fun recentTileLevelsFor(page: Int): IntArray = recentTileLevels[page] ?: EMPTY_INT_ARRAY
+    fun recentTileLevelsFor(page: Int, part: Int = -1): IntArray = recentTileLevels[partCacheKey(page, part)] ?: EMPTY_INT_ARRAY
 
     fun canUseFullPage(fullWidth: Int, fullHeight: Int): Boolean =
         fullWidth <= MAX_SINGLE_PASS_WIDTH &&
@@ -470,9 +480,45 @@ class PdfEngine private constructor(
         viewportHeightPx: Int,
         continuous: Boolean,
         doublePage: Boolean = false,
+        paperMode: Boolean = false,
+        initialPart: Int = 0,
     ) {
         if (closed || page !in pageList.indices || viewportWidthPx <= 0 || viewportHeightPx <= 0) return
         val keys = ArrayList<RenderKey>(8)
+        if (paperMode) {
+            val totalSlots = pageList.size * 4
+            val startSlot = (page * 4 + initialPart.coerceIn(0, 3)).coerceIn(0, totalSlots - 1)
+            val slotTargets = listOfNotNull(
+                startSlot,
+                (startSlot + 1).takeIf { it < totalSlots },
+                (startSlot - 1).takeIf { it >= 0 },
+                (startSlot + 2).takeIf { it < totalSlots },
+            )
+            val effectiveW = viewportWidthPx.toFloat()
+            val effectiveH = viewportHeightPx.toFloat()
+            for (slot in slotTargets) {
+                val p = slot / 4
+                val part = slot % 4
+                if (cropEnabled && !crops.containsKey(p)) {
+                    keys += RenderKey(p)
+                }
+                val source = pageList[p]
+                val crop = cropFor(p, part)
+                val croppedW = (source.width * crop.widthFraction).coerceAtLeast(1f)
+                val croppedH = (source.height * crop.heightFraction).coerceAtLeast(1f)
+                val fittedScale = min(effectiveW / croppedW, effectiveH / croppedH)
+                val exactW = (croppedW * fittedScale).roundToInt().coerceIn(64, MAX_SINGLE_PASS_WIDTH)
+                val exactH = (croppedH * (exactW / croppedW)).roundToInt().coerceAtLeast(1)
+                val level = levelForScale(exactW / croppedW)
+                if (canUseFullPage(exactW, exactH)) {
+                    keys += RenderKey(p, level, FULL_PAGE_TILE, FULL_PAGE_TILE, exactWidth = exactW, part = part)
+                } else {
+                    keys += RenderKey(p)
+                }
+            }
+            if (keys.isNotEmpty()) request(keys)
+            return
+        }
         val targets = listOfNotNull(
             page,
             (page + 1).takeIf { it in pageList.indices },
@@ -701,7 +747,7 @@ class PdfEngine private constructor(
         val size = pageList[key.page]
         val isPreview = key.level == 0
         val isFullPage = !isPreview && key.x == FULL_PAGE_TILE && key.y == FULL_PAGE_TILE
-        val crop = if (isPreview) PageCrop() else cropFor(key.page)
+        val crop = if (isPreview) PageCrop() else cropFor(key.page, key.part)
         val sourceW = (size.width * crop.widthFraction).coerceAtLeast(1f)
         val sourceH = (size.height * crop.heightFraction).coerceAtLeast(1f)
         val originX = size.width * crop.left

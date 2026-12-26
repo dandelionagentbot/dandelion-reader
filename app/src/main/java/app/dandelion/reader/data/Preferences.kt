@@ -34,6 +34,7 @@ data class AppPreferences(
     val cropMargins: Boolean = true,
     val pdfTapZones: Boolean = true,
     val pdfDimming: Float = 0f,
+    val pdfHighlightColor: Int = PdfHighlightColors.DEFAULT_COLOR,
     val pdfDoublePageLandscape: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
     val epubFontFamily: String = "SERIF",
@@ -84,12 +85,13 @@ class Preferences(context: Context) {
             bookSortAscending = it[BOOK_SORT_ASC] ?: true,
             bookGroupBySeries = it[BOOK_GROUP_BY_SERIES] ?: false,
             bookHideNonPdf = it[BOOK_HIDE_NON_PDF] ?: false,
-            mode = runCatching { ReadingMode.valueOf(it[MODE].orEmpty()) }.getOrDefault(ReadingMode.CONTINUOUS),
+            mode = ReadingMode.fromStored(it[MODE], ReadingMode.CONTINUOUS),
             pageTheme = runCatching { PageTheme.valueOf(it[PAGE_THEME].orEmpty()) }.getOrDefault(PageTheme.ORIGINAL),
             keepAwake = it[AWAKE] ?: true,
             cropMargins = it[CROP_MARGINS] ?: true,
             pdfTapZones = it[PDF_TAP_ZONES] ?: true,
             pdfDimming = (it[PDF_DIMMING] ?: 0f).coerceIn(0f, 0.75f),
+            pdfHighlightColor = PdfHighlightColors.sanitizeColor(it[PDF_HIGHLIGHT_COLOR] ?: PdfHighlightColors.DEFAULT_COLOR),
             pdfDoublePageLandscape = it[PDF_DOUBLE_PAGE_LANDSCAPE] ?: false,
             pdfDoublePageRtl = it[PDF_DOUBLE_PAGE_RTL] ?: false,
             epubFontFamily = it[EPUB_FONT_FAMILY].orEmpty().ifBlank { "SERIF" },
@@ -150,6 +152,7 @@ class Preferences(context: Context) {
     suspend fun cropMargins(value: Boolean) { store.edit { it[CROP_MARGINS] = value } }
     suspend fun pdfTapZones(value: Boolean) { store.edit { it[PDF_TAP_ZONES] = value } }
     suspend fun pdfDimming(value: Float) { store.edit { it[PDF_DIMMING] = value.coerceIn(0f, 0.75f) } }
+    suspend fun pdfHighlightColor(argb: Int) { store.edit { it[PDF_HIGHLIGHT_COLOR] = PdfHighlightColors.sanitizeColor(argb) } }
     suspend fun pdfDoublePageLandscape(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_LANDSCAPE] = value } }
     suspend fun pdfDoublePageRtl(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_RTL] = value } }
     suspend fun epubFontFamily(value: String) { store.edit { it[EPUB_FONT_FAMILY] = value } }
@@ -238,6 +241,7 @@ class Preferences(context: Context) {
         private val CROP_MARGINS = booleanPreferencesKey("crop_margins")
         private val PDF_TAP_ZONES = booleanPreferencesKey("pdf_tap_zones")
         private val PDF_DIMMING = floatPreferencesKey("pdf_dimming")
+        private val PDF_HIGHLIGHT_COLOR = intPreferencesKey("pdf_highlight_color")
         private val PDF_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("pdf_double_page_landscape")
         private val PDF_DOUBLE_PAGE_RTL = booleanPreferencesKey("pdf_double_page_rtl")
         private val EPUB_FONT_FAMILY = stringPreferencesKey("epub_font_family")
