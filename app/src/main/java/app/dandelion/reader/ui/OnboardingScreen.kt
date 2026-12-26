@@ -82,12 +82,13 @@ fun OnboardingScreen(
             HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
             OnboardingOptionRow(
                 icon = Symbols.Manga,
-                title = "Suwayomi-Server",
+                title = t("Manga & Manhwa", "Manga y Manhwa"),
                 subtitle = t(
-                    "Read manga, manhwa, and manhua with synced shelves and downloads",
-                    "Lee manga, manhwa y manhua con estanterías sincronizadas y descargas",
+                    "Read locally with Mihon extension repositories or connect Suwayomi-Server",
+                    "Lee localmente con repositorios de extensiones Mihon o conecta Suwayomi-Server",
                 ),
                 accent = false,
+                localMangaBadge = true,
                 onClick = onConnectSuwayomi,
             )
             HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
@@ -153,6 +154,7 @@ private fun OnboardingOptionRow(
     title: String,
     subtitle: String,
     accent: Boolean,
+    localMangaBadge: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -162,12 +164,20 @@ private fun OnboardingOptionRow(
             .padding(vertical = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            modifier = Modifier.size(22.dp),
-            tint = if (accent) Ink.Accent else Ink.Text,
-        )
+        if (localMangaBadge) {
+            MangaModeIcon(
+                localMode = true,
+                tint = if (accent) Ink.Accent else Ink.Text,
+                size = 22.dp,
+            )
+        } else {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = if (accent) Ink.Accent else Ink.Text,
+            )
+        }
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(

@@ -163,7 +163,7 @@ class V350FeaturesTest {
             raw.execSQL("INSERT INTO `pdf_highlights` VALUES ('legacy-hl', 'b1', 0, -3407872, 'Legacy passage', '[[0.1,0.2,0.5,0.25]]', 1234)")
         }
         val migrated = Room.databaseBuilder(context, LibraryDatabase::class.java, migName)
-            .addMigrations(LibraryDatabase.MIGRATION_8_9)
+            .addMigrations(LibraryDatabase.MIGRATION_8_9, LibraryDatabase.MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {

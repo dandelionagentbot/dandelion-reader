@@ -85,6 +85,7 @@ private fun ChapterSelectionPreset.localizedLabel(): String = when (this) {
 fun MangaDownloadSheet(
     series: MangaSeriesEntity,
     chapters: List<MangaChapterEntity>,
+    localMode: Boolean = false,
     onDownloadLocal: (List<String>) -> Unit,
     onDownloadServer: (List<String>) -> Unit,
     onDeleteLocal: () -> Unit,
@@ -92,6 +93,7 @@ fun MangaDownloadSheet(
     dismiss: () -> Unit,
 ) {
     var destination by rememberSaveable { mutableStateOf(MangaDownloadDestination.LOCAL) }
+    val effectiveDestination = if (localMode) MangaDownloadDestination.LOCAL else destination
     var preset by rememberSaveable { mutableStateOf(ChapterSelectionPreset.ALL_UNREAD) }
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     val chaptersAsc = remember(chapters) {
@@ -114,11 +116,11 @@ fun MangaDownloadSheet(
     }
 
     val isAlreadyDownloaded: (MangaChapterEntity) -> Boolean = { ch ->
-        if (destination == MangaDownloadDestination.LOCAL) ch.isDownloaded || ch.isDownloadActive
+        if (effectiveDestination == MangaDownloadDestination.LOCAL) ch.isDownloaded || ch.isDownloadActive
         else ch.serverDownloaded
     }
 
-    val matchingChapters = remember(chaptersAsc, preset, destination, rangeStartText, rangeEndText, manualSelected) {
+    val matchingChapters = remember(chaptersAsc, preset, effectiveDestination, rangeStartText, rangeEndText, manualSelected) {
         val raw = when (preset) {
             ChapterSelectionPreset.NEXT_5_UNREAD -> chaptersAsc.filter { !it.isRead && !isAlreadyDownloaded(it) }.take(5)
             ChapterSelectionPreset.NEXT_10_UNREAD -> chaptersAsc.filter { !it.isRead && !isAlreadyDownloaded(it) }.take(10)
@@ -145,7 +147,9 @@ fun MangaDownloadSheet(
     }
 
     val localDownloadedCount = remember(chapters) { chapters.count { it.isDownloaded } }
-    val serverDownloadedIds = remember(chapters) { chapters.filter { it.serverDownloaded }.map { it.id } }
+    val serverDownloadedIds = remember(chapters, localMode) {
+        if (localMode) emptyList() else chapters.filter { it.serverDownloaded }.map { it.id }
+    }
 
     val lang = LocalAppLanguage.current
     ReaderSheet(dismiss) {
@@ -158,7 +162,7 @@ fun MangaDownloadSheet(
         val countsLine = buildList {
             add(tr("${chapters.count { !it.isRead }} unread", "${chapters.count { !it.isRead }} sin leer", lang))
             if (localDownloadedCount > 0) add(tr("$localDownloadedCount on device", "$localDownloadedCount en el dispositivo", lang))
-            if (serverDownloadedIds.isNotEmpty()) add(tr("${serverDownloadedIds.size} on server", "${serverDownloadedIds.size} en el servidor", lang))
+            if (!localMode && serverDownloadedIds.isNotEmpty()) add(tr("${serverDownloadedIds.size} on server", "${serverDownloadedIds.size} en el servidor", lang))
         }.joinToString(" · ")
         Text(
             "${series.title} · $countsLine",
@@ -177,55 +181,57 @@ fun MangaDownloadSheet(
         ) {
             item(key = "dest") {
                 Column {
-                    Text(t("Save to", "Guardar en"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 10.dp))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(Ink.Raised, RoundedCornerShape(12.dp))
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        MangaDownloadDestination.entries.forEach { dest ->
-                            val active = dest == destination
-                            Surface(
-                                onClick = { destination = dest },
-                                modifier = Modifier.weight(1f).semantics { selected = active },
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (active) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
-                            ) {
-                                Column(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                    if (!localMode) {
+                        Text(t("Save to", "Guardar en"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 10.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Ink.Raised, RoundedCornerShape(12.dp))
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            MangaDownloadDestination.entries.forEach { dest ->
+                                val active = dest == effectiveDestination
+                                Surface(
+                                    onClick = { destination = dest },
+                                    modifier = Modifier.weight(1f).semantics { selected = active },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (active) Ink.Accent.copy(alpha = .16f) else Ink.Raised,
                                 ) {
-                                    Icon(
-                                        if (dest == MangaDownloadDestination.LOCAL) Symbols.Download else Symbols.Server,
-                                        null,
-                                        Modifier.size(18.dp),
-                                        tint = if (active) Ink.Accent else Ink.Muted,
-                                    )
-                                    Spacer(Modifier.height(5.dp))
-                                    Text(
-                                        dest.localizedLabel(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (active) Ink.Accent else Ink.Text,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        dest.localizedSubtitle(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Ink.Muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Column(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            if (dest == MangaDownloadDestination.LOCAL) Symbols.Download else Symbols.Server,
+                                            null,
+                                            Modifier.size(18.dp),
+                                            tint = if (active) Ink.Accent else Ink.Muted,
+                                        )
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(
+                                            dest.localizedLabel(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (active) Ink.Accent else Ink.Text,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            dest.localizedSubtitle(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Ink.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    Text(t("Chapters", "Capítulos"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 20.dp, bottom = 6.dp))
-                    val unreadRemaining = remember(chaptersAsc, destination) { chaptersAsc.count { !it.isRead && !isAlreadyDownloaded(it) } }
-                    val readRemaining = remember(chaptersAsc, destination) { chaptersAsc.count { it.isRead && !isAlreadyDownloaded(it) } }
-                    val allRemaining = remember(chaptersAsc, destination) { chaptersAsc.count { !isAlreadyDownloaded(it) } }
+                    Text(t("Chapters", "Capítulos"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = if (localMode) 2.dp else 20.dp, bottom = 6.dp))
+                    val unreadRemaining = remember(chaptersAsc, effectiveDestination) { chaptersAsc.count { !it.isRead && !isAlreadyDownloaded(it) } }
+                    val readRemaining = remember(chaptersAsc, effectiveDestination) { chaptersAsc.count { it.isRead && !isAlreadyDownloaded(it) } }
+                    val allRemaining = remember(chaptersAsc, effectiveDestination) { chaptersAsc.count { !isAlreadyDownloaded(it) } }
                     Column(Modifier.fillMaxWidth()) {
                         ChapterSelectionPreset.entries.forEachIndexed { idx, option ->
                             val selectedOption = preset == option
@@ -351,7 +357,7 @@ fun MangaDownloadSheet(
                         }
                         if (already) {
                             Text(
-                                if (destination == MangaDownloadDestination.LOCAL) t("Saved", "Guardado") else t("On server", "En servidor"),
+                                if (effectiveDestination == MangaDownloadDestination.LOCAL) t("Saved", "Guardado") else t("On server", "En servidor"),
                                 color = Ink.Accent.copy(alpha = .85f),
                                 style = MaterialTheme.typography.labelSmall,
                             )
@@ -364,10 +370,10 @@ fun MangaDownloadSheet(
                 Column {
                     Spacer(Modifier.height(18.dp))
                     val targetIds = matchingChapters.map { it.id }
-                    val destLabel = if (destination == MangaDownloadDestination.LOCAL) t("to device", "al dispositivo") else t("on server", "en el servidor")
+                    val destLabel = if (effectiveDestination == MangaDownloadDestination.LOCAL) t("to device", "al dispositivo") else t("on server", "en el servidor")
                     Button(
                         onClick = {
-                            if (destination == MangaDownloadDestination.LOCAL) onDownloadLocal(targetIds)
+                            if (effectiveDestination == MangaDownloadDestination.LOCAL) onDownloadLocal(targetIds)
                             else onDownloadServer(targetIds)
                             dismiss()
                         },
@@ -382,7 +388,7 @@ fun MangaDownloadSheet(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     ) {
                         Icon(
-                            if (destination == MangaDownloadDestination.LOCAL) Symbols.Download else Symbols.Server,
+                            if (effectiveDestination == MangaDownloadDestination.LOCAL) Symbols.Download else Symbols.Server,
                             null,
                             Modifier.size(18.dp),
                         )
@@ -641,10 +647,17 @@ fun RemoveMangaDownloadsSheet(
             Text(t("Remove all downloads", "Eliminar todas las descargas"), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                t(
-                    "Choose whether to clear offline copies on this device or cached chapters on your Suwayomi server. Your reading progress will be kept.",
-                    "Elige si quieres borrar las copias sin conexión de este dispositivo o los capítulos en caché de tu servidor Suwayomi. Se conservará tu progreso de lectura.",
-                ),
+                if (hasServer) {
+                    t(
+                        "Choose whether to clear offline copies on this device or cached chapters on your Suwayomi server. Your reading progress will be kept.",
+                        "Elige si quieres borrar las copias sin conexión de este dispositivo o los capítulos en caché de tu servidor Suwayomi. Se conservará tu progreso de lectura.",
+                    )
+                } else {
+                    t(
+                        "Removes offline chapter copies stored on this device. Your reading progress will be kept.",
+                        "Elimina las copias sin conexión de los capítulos guardados en este dispositivo. Se conservará tu progreso de lectura.",
+                    )
+                },
                 color = Ink.Muted,
                 style = MaterialTheme.typography.bodySmall,
             )

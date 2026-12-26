@@ -40,6 +40,7 @@ class DesktopMediaTest {
         MockWebServer().use { server ->
             val connection = SuwayomiConnection(server.url("/").toString(), allowHttp = true)
             DesktopAppContainer(DesktopPaths(temp.newFolder("app"), temp.newFolder("docs"))).use { app ->
+                app.preferences.update { it.copy(mangaLocalMode = false) }
                 app.suwayomiStore.save(connection, true)
                 app.block(server, connection)
             }

@@ -6,13 +6,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
+import android.app.Application
+import android.app.DesktopAndroidContext
 import app.dandelion.reader.ai.OpenRouterModel
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.localmanga.DesktopExtensionLoader
+import app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
+import app.dandelion.reader.localmanga.LocalMangaEngine
+import app.dandelion.reader.localmanga.MihonInjektBootstrap
 import app.dandelion.reader.network.*
 import app.dandelion.reader.reader.*
 import app.dandelion.reader.ui.*
+import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
@@ -31,6 +38,7 @@ class DesktopAppContainer(
     val shelfmarkStore: DesktopShelfmarkStore
     val suwayomiStore: DesktopSuwayomiStore
     val openRouterStore: DesktopOpenRouterStore
+    val localMangaEngine: LocalMangaEngine
     val libraryRepo: DesktopLibraryRepository
     val shelfmarkRepo: DesktopShelfmarkRepository
     val mangaRepo: DesktopMangaRepository
@@ -45,12 +53,22 @@ class DesktopAppContainer(
         shelfmarkStore = DesktopShelfmarkStore(vault).apply { load() }
         suwayomiStore = DesktopSuwayomiStore(vault).apply { load() }
         openRouterStore = DesktopOpenRouterStore(vault).apply { load() }
-        covers = DesktopCovers(paths, db)
+        val androidContext = DesktopAndroidContext(paths.localMangaDir)
+        val androidApp = Application(androidContext)
+        val networkHelper = NetworkHelper(androidContext)
+        MihonInjektBootstrap.ensureInitialized(androidApp, androidContext, networkHelper)
+        localMangaEngine = LocalMangaEngine(
+            rootDir = paths.localMangaDir,
+            networkHelper = networkHelper,
+            loader = DesktopExtensionLoader(),
+        )
+        covers = DesktopCovers(paths, db, localMangaEngine)
         libraryRepo = DesktopLibraryRepository(paths, db, calibreStore, preferences, scope, covers)
         shelfmarkRepo = DesktopShelfmarkRepository(shelfmarkStore, scope) {
             scope.launch { libraryRepo.refresh(forceFull = true) }
         }
-        mangaRepo = DesktopMangaRepository(paths, db, suwayomiStore, preferences, scope, covers)
+        mangaRepo = DesktopMangaRepository(paths, db, suwayomiStore, preferences, scope, covers, localMangaEngine)
+        mangaRepo.ensureLocalReady()
         appUpdater = DesktopAppUpdater(paths, scope)
         libraryRepo.reconcileDownloads()
         mangaRepo.startPeriodicUpdateChecker()
@@ -80,6 +98,7 @@ fun DandelionDesktopApp(
     onToggleFullscreen: () -> Unit = {},
     onRequestAppExit: () -> Unit = {},
     initialDestination: DesktopDestination? = null,
+    initialMangaBrowseSection: String = "sources",
     initialShowLeftCustomizer: Boolean = false,
     initialSelectedBookId: String? = null,
     initialSelectedSeriesId: String? = null,
@@ -105,15 +124,19 @@ fun DandelionDesktopApp(
 
     val suwayomiServers by container.suwayomiStore.servers.collectAsState()
     val activeSuwayomi by container.suwayomiStore.connection.collectAsState()
+    val localMode = prefs.mangaLocalMode
+    val activeMangaScopeId = if (localMode) LOCAL_MANGA_SERVER_ID else activeSuwayomi?.id
     val openRouterConfig by container.openRouterStore.config.collectAsState()
-    val artwork = remember(activeCalibre, activeSuwayomi, shelfmarkConn) {
-        DesktopArtwork(container.covers, activeCalibre, activeSuwayomi?.let(::SuwayomiClient), shelfmarkConn?.let(::ShelfmarkClient))
+    val artwork = remember(activeCalibre, activeSuwayomi, shelfmarkConn, localMode) {
+        DesktopArtwork(container.covers, activeCalibre, activeSuwayomi?.let(::SuwayomiClient), shelfmarkConn?.let(::ShelfmarkClient), localMode = localMode)
     }
     val mangaCategories by container.mangaRepo.categories.collectAsState(initial = emptyList())
     val mangaLibrary by container.mangaRepo.library.collectAsState(initial = emptyList())
     val mangaUpdates by container.mangaRepo.updates.collectAsState(initial = emptyList())
     val mangaSyncing by container.mangaRepo.syncing.collectAsState()
     val mangaSyncError by container.mangaRepo.syncError.collectAsState()
+    val localMangaRepos by container.mangaRepo.localRepos.collectAsState()
+    val localUpdateStatus by container.mangaRepo.localUpdateStatus.collectAsState()
     val liveUpdateState by container.appUpdater.state.collectAsState()
     val updateState = updateStateOverride ?: liveUpdateState
 
@@ -141,7 +164,7 @@ fun DandelionDesktopApp(
     var shelfmarkReleasesJob by remember { mutableStateOf<Job?>(null) }
 
     // Manga state
-    var mangaFilter by remember(activeSuwayomi?.id) {
+    var mangaFilter by remember(activeMangaScopeId) {
         mutableStateOf(
             MangaLibraryFilter(
                 categoryId = prefs.mangaSelectedCategoryId,
@@ -151,10 +174,10 @@ fun DandelionDesktopApp(
             ),
         )
     }
-    val serverCategories = mangaCategories.filter { it.serverId == activeSuwayomi?.id }
+    val serverCategories = mangaCategories.filter { it.serverId == activeMangaScopeId }
     val effectiveShelf = effectiveMangaShelf(serverCategories, mangaLibrary, mangaFilter.categoryId, prefs.mangaShowAllShelf)
     val effectiveFilter = mangaFilter.copy(categoryId = effectiveShelf)
-    var selectedSeriesId by remember { mutableStateOf<String?>(initialSelectedSeriesId) }
+    var selectedSeriesId by remember(activeMangaScopeId) { mutableStateOf<String?>(initialSelectedSeriesId) }
     val selectedSeries by remember(selectedSeriesId) {
         if (selectedSeriesId == null) flowOf(null)
         else container.db.observeMangaSeries(selectedSeriesId!!)
@@ -163,16 +186,44 @@ fun DandelionDesktopApp(
         if (selectedSeriesId == null) flowOf(emptyList())
         else container.db.observeMangaChapters(selectedSeriesId!!)
     }.collectAsState(initial = emptyList())
-    var mangaSources by remember(activeSuwayomi?.id) { mutableStateOf<List<RemoteMangaSource>>(emptyList()) }
-    var mangaExtensions by remember(activeSuwayomi?.id) { mutableStateOf<List<RemoteMangaExtension>>(emptyList()) }
-    var mangaGlobalSearchQuery by remember(activeSuwayomi?.id) { mutableStateOf("") }
-    var mangaGlobalSearchActive by remember(activeSuwayomi?.id) { mutableStateOf(false) }
-    var mangaGlobalSearchResults by remember(activeSuwayomi?.id) { mutableStateOf<List<DesktopGlobalSearchSourceResult>>(emptyList()) }
+    var mangaSources by remember(activeMangaScopeId) { mutableStateOf<List<RemoteMangaSource>>(emptyList()) }
+    var mangaExtensions by remember(activeMangaScopeId) { mutableStateOf<List<RemoteMangaExtension>>(emptyList()) }
+    var mangaExtensionBusyPkgs by remember(activeMangaScopeId) { mutableStateOf<Set<String>>(emptySet()) }
+    var repoBusy by remember { mutableStateOf(false) }
+    var repoError by remember { mutableStateOf<String?>(null) }
+    var requestedMangaBrowseSection by remember { mutableStateOf(initialMangaBrowseSection) }
+    var mangaGlobalSearchQuery by remember(activeMangaScopeId) { mutableStateOf("") }
+    var mangaGlobalSearchActive by remember(activeMangaScopeId) { mutableStateOf(false) }
+    var mangaGlobalSearchResults by remember(activeMangaScopeId) { mutableStateOf<List<DesktopGlobalSearchSourceResult>>(emptyList()) }
     var mangaGlobalSearchJob by remember { mutableStateOf<Job?>(null) }
-    var mangaSourceBrowse by remember(activeSuwayomi?.id) { mutableStateOf<DesktopSourceBrowseState?>(null) }
+    var mangaSourceBrowse by remember(activeMangaScopeId) { mutableStateOf<DesktopSourceBrowseState?>(null) }
     var mangaSourceBrowseJob by remember { mutableStateOf<Job?>(null) }
-    var mangaServerDownloadStatus by remember(activeSuwayomi?.id) { mutableStateOf(SuwayomiServerDownloadStatus()) }
-    var mangaServerQueueOpen by remember { mutableStateOf(false) }
+    var mangaServerDownloadStatus by remember(activeMangaScopeId) { mutableStateOf(SuwayomiServerDownloadStatus()) }
+    var mangaServerQueueOpen by remember(activeMangaScopeId) { mutableStateOf(false) }
+
+    fun addLocalRepo(rawUrl: String, onAdded: () -> Unit) {
+        if (repoBusy) return
+        repoBusy = true
+        repoError = null
+        scope.launch {
+            container.mangaRepo.addLocalExtensionRepo(rawUrl)
+                .onSuccess {
+                    container.mangaRepo.fetchExtensions(false).onSuccess { mangaExtensions = it }
+                    onAdded()
+                }
+                .onFailure { err ->
+                    repoError = err.message ?: tr("Unable to add repository.", "No se pudo añadir el repositorio.")
+                }
+            repoBusy = false
+        }
+    }
+
+    fun removeLocalRepo(url: String) {
+        scope.launch {
+            container.mangaRepo.removeLocalExtensionRepo(url)
+            container.mangaRepo.fetchExtensions(false).onSuccess { mangaExtensions = it }
+        }
+    }
 
     fun recordShelfmarkRecentQuery(q: String) {
         val next = (listOf(q) + prefs.shelfmarkRecentQueries.filterNot { it.equals(q, ignoreCase = true) }).take(6)
@@ -424,8 +475,8 @@ fun DandelionDesktopApp(
         }
     }
 
-    LaunchedEffect(destination, activeSuwayomi) {
-        if (activeSuwayomi != null && destination == DesktopDestination.MANGA_BROWSE) {
+    LaunchedEffect(destination, activeMangaScopeId) {
+        if (activeMangaScopeId != null && destination == DesktopDestination.MANGA_BROWSE) {
             if (mangaSources.isEmpty()) {
                 container.mangaRepo.fetchSources().onSuccess { fetched ->
                     mangaSources = fetched.sortedBy { it.displayName.lowercase() }
@@ -434,6 +485,13 @@ fun DandelionDesktopApp(
             if (mangaExtensions.isEmpty()) {
                 container.mangaRepo.fetchExtensions().onSuccess { mangaExtensions = it }
             }
+        }
+    }
+
+    LaunchedEffect(localMode) {
+        if (localMode) {
+            mangaServerQueueOpen = false
+            withContext(Dispatchers.IO) { container.mangaRepo.ensureLocalReady() }
         }
     }
 
@@ -510,7 +568,7 @@ fun DandelionDesktopApp(
 
         val activeServerLabel = when (prefs.appMode) {
             AppMode.BOOKS -> activeCalibre?.displayName ?: t("Local library", "Biblioteca local")
-            AppMode.MANGA -> activeSuwayomi?.displayName ?: t("Not connected", "Sin conexión")
+            AppMode.MANGA -> if (prefs.mangaLocalMode) t("Local mode", "Modo local") else activeSuwayomi?.displayName ?: t("Not connected", "Sin conexión")
         }
 
         Row(
@@ -765,6 +823,7 @@ fun DandelionDesktopApp(
                     -> DesktopMangaWorkspace(
                         destination = destination,
                         connected = activeSuwayomi != null,
+                        localMode = localMode,
                         categories = displayMangaShelves(serverCategories, mangaLibrary),
                         library = mangaLibrary,
                         updates = mangaUpdates,
@@ -772,11 +831,14 @@ fun DandelionDesktopApp(
                         preferences = prefs,
                         syncing = mangaSyncing,
                         syncError = mangaSyncError,
+                        localUpdateStatus = localUpdateStatus,
                         selectedSeriesId = selectedSeriesId,
                         selectedSeries = selectedSeries,
                         selectedChapters = selectedSeriesChapters.filter { it.seriesId == selectedSeriesId },
                         sources = mangaSources,
                         extensions = mangaExtensions,
+                        extensionBusyPkgs = mangaExtensionBusyPkgs,
+                        hasLocalRepos = localMangaRepos.isNotEmpty(),
                         globalSearchQuery = mangaGlobalSearchQuery,
                         globalSearchActive = mangaGlobalSearchActive,
                         globalSearchResults = mangaGlobalSearchResults,
@@ -805,6 +867,29 @@ fun DandelionDesktopApp(
                         onToggleSeriesInLibrary = { s ->
                             scope.launch {
                                 container.mangaRepo.toggleSeriesInLibrary(s.remoteId, !s.inLibrary)
+                            }
+                        },
+                        onAssignSeriesCategories = { s, nextIds ->
+                            scope.launch {
+                                val curIds = mangaLibrary.firstOrNull { it.series.id == s.id }?.categoryIds.orEmpty()
+                                val addIds = (nextIds - curIds).toList()
+                                val removeIds = (curIds - nextIds).toList()
+                                container.mangaRepo.updateSeriesCategories(s.remoteId, addIds, removeIds)
+                            }
+                        },
+                        onRefreshLibrary = {
+                            scope.launch { container.mangaRepo.syncLibrary() }
+                        },
+                        onOpenBrowseExtensions = {
+                            requestedMangaBrowseSection = "extensions"
+                            destination = DesktopDestination.MANGA_BROWSE
+                        },
+                        onOpenSettings = {
+                            destination = DesktopDestination.SETTINGS
+                        },
+                        onRefreshExtensions = {
+                            scope.launch {
+                                container.mangaRepo.fetchExtensions(true).onSuccess { mangaExtensions = it }
                             }
                         },
                         onRunGlobalSearch = { q -> runMangaGlobalSearch(q) },
@@ -852,24 +937,33 @@ fun DandelionDesktopApp(
                             }
                         },
                         onExtensionAction = { pkg, inst, upd, uninst ->
+                            if (pkg in mangaExtensionBusyPkgs) return@DesktopMangaWorkspace
+                            mangaExtensionBusyPkgs = mangaExtensionBusyPkgs + pkg
                             scope.launch {
-                                container.mangaRepo.updateExtension(pkg, inst, upd, uninst)
-                                container.mangaRepo.fetchExtensions(true).onSuccess { mangaExtensions = it }
-                                container.mangaRepo.fetchSources().onSuccess { fetched ->
-                                    mangaSources = fetched.sortedBy { it.displayName.lowercase() }
+                                try {
+                                    container.mangaRepo.updateExtension(pkg, inst, upd, uninst)
+                                    container.mangaRepo.fetchExtensions(false).onSuccess { mangaExtensions = it }
+                                    container.mangaRepo.fetchSources().onSuccess { fetched ->
+                                        mangaSources = fetched.sortedBy { it.displayName.lowercase() }
+                                    }
+                                } finally {
+                                    mangaExtensionBusyPkgs = mangaExtensionBusyPkgs - pkg
                                 }
                             }
                         },
                         onOpenServers = { serversTab = "Suwayomi-Server"; destination = DesktopDestination.SERVERS },
+                        initialBrowseSection = requestedMangaBrowseSection,
                         serverDownloadStatus = mangaServerDownloadStatus,
-                        serverQueuePanelOpen = mangaServerQueueOpen,
-                        onToggleServerQueuePanel = {
-                            val next = !mangaServerQueueOpen
-                            mangaServerQueueOpen = next
-                            if (next) {
-                                selectedSeriesId = null
-                                scope.launch {
-                                    container.mangaRepo.fetchServerDownloadStatus().onSuccess { mangaServerDownloadStatus = it }
+                        serverQueuePanelOpen = !localMode && mangaServerQueueOpen,
+                        onToggleServerQueuePanel = if (localMode) null else {
+                            {
+                                val next = !mangaServerQueueOpen
+                                mangaServerQueueOpen = next
+                                if (next) {
+                                    selectedSeriesId = null
+                                    scope.launch {
+                                        container.mangaRepo.fetchServerDownloadStatus().onSuccess { mangaServerDownloadStatus = it }
+                                    }
                                 }
                             }
                         },
@@ -988,6 +1082,12 @@ fun DandelionDesktopApp(
                         mangaLibrary = mangaLibrary,
                         selectedShelf = effectiveShelf,
                         mangaRepo = container.mangaRepo,
+                        localRepos = localMangaRepos,
+                        repoBusy = repoBusy,
+                        repoError = repoError,
+                        onAddLocalRepo = ::addLocalRepo,
+                        onRemoveLocalRepo = ::removeLocalRepo,
+                        onClearRepoError = { repoError = null },
                         removableBooks = books.filter { !it.book.isLocal && it.download?.state == DownloadEntity.READY },
                         onRemoveBooks = { list -> list.forEach { container.libraryRepo.removeDownload(it.book) } },
                         onImportPdf = {

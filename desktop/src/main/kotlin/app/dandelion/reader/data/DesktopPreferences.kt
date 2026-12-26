@@ -111,6 +111,7 @@ data class DesktopAppPreferences(
     val lastSync: Long = 0L,
     val syncValidators: Map<String, SyncValidator> = emptyMap(),
     val appMode: AppMode = AppMode.BOOKS,
+    val mangaLocalMode: Boolean = true,
     val mangaIncognito: Boolean = false,
     val mangaShowAllShelf: Boolean = true,
     val mangaGridColumns: Int = 0, // 0 = auto-fit, 1 = list, 2..6 = fixed columns
@@ -271,6 +272,7 @@ class DesktopPreferences(private val file: File) {
                 lastSync = j.optLong("lastSync", 0L),
                 syncValidators = validators,
                 appMode = runCatching { AppMode.valueOf(j.optString("appMode")) }.getOrDefault(AppMode.BOOKS),
+                mangaLocalMode = j.optBoolean("mangaLocalMode", true),
                 mangaIncognito = j.optBoolean("mangaIncognito", false),
                 mangaShowAllShelf = j.optBoolean("mangaShowAllShelf", true),
                 mangaGridColumns = j.optInt("mangaGridColumns", 0).coerceIn(0, 6),
@@ -352,6 +354,7 @@ class DesktopPreferences(private val file: File) {
             .put("lastSync", p.lastSync)
             .put("syncValidators", validatorsObj)
             .put("appMode", p.appMode.name)
+            .put("mangaLocalMode", p.mangaLocalMode)
             .put("mangaIncognito", p.mangaIncognito)
             .put("mangaShowAllShelf", p.mangaShowAllShelf)
             .put("mangaGridColumns", p.mangaGridColumns)

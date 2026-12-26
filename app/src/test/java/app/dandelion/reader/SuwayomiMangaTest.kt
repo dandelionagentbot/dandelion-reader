@@ -344,6 +344,7 @@ class SuwayomiMangaTest {
                 LibraryDatabase.MIGRATION_6_7,
                 LibraryDatabase.MIGRATION_7_8,
                 LibraryDatabase.MIGRATION_8_9,
+                LibraryDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
@@ -498,6 +499,7 @@ class SuwayomiMangaTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = SecureSuwayomiStore(context)
         val prefs = Preferences(context)
+        prefs.mangaLocalMode(false)
         val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, scope)
 
         val backupServer = MockWebServer()
@@ -736,6 +738,7 @@ class SuwayomiMangaTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = SecureSuwayomiStore(context)
         val prefs = Preferences(context)
+        prefs.mangaLocalMode(false)
         val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, scope)
 
         val addedCats = mutableListOf<Int>()
@@ -879,6 +882,7 @@ class SuwayomiMangaTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = SecureSuwayomiStore(context)
         val prefs = Preferences(context)
+        prefs.mangaLocalMode(false)
         val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, scope)
 
         val deletedOnServer = mutableListOf<Int>()
@@ -962,6 +966,7 @@ class SuwayomiMangaTest {
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).allowMainThreadQueries().build()
         val store = SecureSuwayomiStore(context)
         val prefs = Preferences(context)
+        prefs.mangaLocalMode(false)
         val repo = MangaRepository(context, db.manga(), db.library(), store, prefs, CoroutineScope(SupervisorJob() + Dispatchers.IO))
         val createdNames = mutableListOf<String>()
         val server = MockWebServer()

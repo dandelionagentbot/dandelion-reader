@@ -70,6 +70,7 @@ private fun fusedDesktopBrowseShape(index: Int, lastIndex: Int): Shape = when {
 fun DesktopMangaWorkspace(
     destination: DesktopDestination,
     connected: Boolean,
+    localMode: Boolean = true,
     categories: List<MangaCategoryEntity>,
     library: List<MangaSeriesWithCategories>,
     updates: List<MangaChapterWithSeries>,
@@ -77,11 +78,14 @@ fun DesktopMangaWorkspace(
     preferences: DesktopAppPreferences,
     syncing: Boolean,
     syncError: String?,
+    localUpdateStatus: SuwayomiLibraryUpdateStatus = SuwayomiLibraryUpdateStatus(),
     selectedSeriesId: String?,
     selectedSeries: MangaSeriesEntity?,
     selectedChapters: List<MangaChapterEntity>,
     sources: List<RemoteMangaSource>,
     extensions: List<RemoteMangaExtension>,
+    extensionBusyPkgs: Set<String> = emptySet(),
+    hasLocalRepos: Boolean = false,
     globalSearchQuery: String,
     globalSearchActive: Boolean,
     globalSearchResults: List<DesktopGlobalSearchSourceResult>,
@@ -99,6 +103,11 @@ fun DesktopMangaWorkspace(
     onSetSeriesReaderMode: (String, MangaReaderMode?) -> Unit,
     onRefreshSeriesChapters: (MangaSeriesEntity) -> Unit,
     onToggleSeriesInLibrary: (MangaSeriesEntity) -> Unit,
+    onAssignSeriesCategories: (MangaSeriesEntity, Set<Int>) -> Unit = { _, _ -> },
+    onRefreshLibrary: () -> Unit = {},
+    onOpenBrowseExtensions: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRefreshExtensions: () -> Unit = {},
     onRunGlobalSearch: (String) -> Unit,
     onClearGlobalSearch: () -> Unit,
     onOpenSource: (RemoteMangaSource, String?) -> Unit,
@@ -109,6 +118,7 @@ fun DesktopMangaWorkspace(
     onOpenRemoteSeries: (RemoteMangaSeries) -> Unit,
     onExtensionAction: (String, Boolean?, Boolean?, Boolean?) -> Unit,
     onOpenServers: () -> Unit,
+    initialBrowseSection: String = "sources",
     serverDownloadStatus: SuwayomiServerDownloadStatus = SuwayomiServerDownloadStatus(),
     serverQueuePanelOpen: Boolean = false,
     onToggleServerQueuePanel: (() -> Unit)? = null,
@@ -120,11 +130,14 @@ fun DesktopMangaWorkspace(
     val visibleLibrary = remember(library, filter) { filterAndSortMangaLibrary(library, filter) }
     val libraryRemoteIds = remember(library) { library.mapTo(HashSet()) { it.series.remoteId } }
     val activeSelectedSeries = selectedSeries ?: library.firstOrNull { it.series.id == selectedSeriesId }?.series
+    val activeSelectedCategoryIds = remember(library, activeSelectedSeries?.id) {
+        library.firstOrNull { it.series.id == activeSelectedSeries?.id }?.categoryIds.orEmpty()
+    }
 
-    if (!connected && library.isEmpty()) {
+    if (!localMode && !connected && library.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Symbols.Manga, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(42.dp))
+                DesktopMangaModeIcon(localMode = false, tint = Ink.Muted.copy(alpha = 0.65f), size = 42.dp, badgeRingColor = Ink.Background)
                 Text(t("Connect Suwayomi-Server", "Conectar Suwayomi-Server"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                 Text(
                     t(
@@ -135,12 +148,20 @@ fun DesktopMangaWorkspace(
                     color = Ink.Muted,
                 )
                 Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = onOpenServers,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                ) {
-                    Text(t("Connect server", "Conectar servidor"))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onOpenServers,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                    ) {
+                        Text(t("Connect server", "Conectar servidor"))
+                    }
+                    OutlinedButton(
+                        onClick = { onUpdatePreferences { it.copy(mangaLocalMode = true, mangaSelectedCategoryId = null) } },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(t("Use local mode", "Usar modo local"), color = Ink.Accent)
+                    }
                 }
             }
         }
@@ -148,7 +169,7 @@ fun DesktopMangaWorkspace(
     }
 
     val lang = LocalAppLanguage.current
-    var browseSection by remember { mutableStateOf("sources") }
+    var browseSection by remember(initialBrowseSection) { mutableStateOf(initialBrowseSection) }
     var searchInput by remember { mutableStateOf(globalSearchQuery) }
     var selectedLang by remember { mutableStateOf(DESKTOP_ALL_LANGUAGES) }
 
@@ -184,7 +205,7 @@ fun DesktopMangaWorkspace(
                         }
                     }
                 }
-                destination == DesktopDestination.MANGA_DOWNLOADED && onToggleServerQueuePanel != null -> {
+                destination == DesktopDestination.MANGA_DOWNLOADED && !localMode && onToggleServerQueuePanel != null -> {
                     {
                         val hasServerActivity = serverDownloadStatus.isRunning || serverDownloadStatus.queue.isNotEmpty()
                         IconButton(onClick = onToggleServerQueuePanel, modifier = Modifier.size(34.dp)) {
@@ -286,6 +307,10 @@ fun DesktopMangaWorkspace(
                     }
                     HorizontalDivider(color = Ink.Line.copy(alpha = 0.55f), thickness = 0.5.dp)
 
+                    if (localUpdateStatus.isRunning) {
+                        Spacer(Modifier.height(10.dp))
+                        DesktopLocalUpdateBanner(localUpdateStatus)
+                    }
                     if (syncError != null) {
                         Spacer(Modifier.height(8.dp))
                         Text(syncError, style = MaterialTheme.typography.bodySmall, color = Ink.Error)
@@ -293,31 +318,87 @@ fun DesktopMangaWorkspace(
 
                     Spacer(Modifier.height(16.dp))
 
-                    val cols = if (preferences.mangaGridColumns in 2..6) {
-                        GridCells.Fixed(preferences.mangaGridColumns)
+                    if (visibleLibrary.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                DesktopMangaModeIcon(localMode = localMode, tint = Ink.Muted.copy(alpha = 0.65f), size = 38.dp, badgeRingColor = Ink.Background)
+                                Text(
+                                    if (filter.query.isNotBlank() || filter.hasActiveFilters) t("No matching series", "No hay series que coincidan")
+                                    else t("This shelf is quiet", "Esta estantería está vacía"),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = Ink.Text,
+                                )
+                                Text(
+                                    when {
+                                        filter.query.isNotBlank() || filter.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
+                                        localMode && !hasLocalRepos -> t("Add a Mihon repository in Manga settings, then install sources in Browse → Extensions.", "Añade un repositorio Mihon en Ajustes de manga e instala fuentes en Explorar → Extensiones.")
+                                        localMode -> t("Install sources in Browse → Extensions and search for entries to add.", "Instala fuentes en Explorar → Extensiones y busca series para añadir.")
+                                        else -> t("Browse sources to add series, or refresh your library.", "Explora fuentes para añadir series o actualiza tu biblioteca.")
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Ink.Muted,
+                                )
+                                if (localMode && library.isEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    if (!hasLocalRepos) {
+                                        Button(
+                                            onClick = onOpenSettings,
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                                        ) {
+                                            Text(t("Open Manga settings", "Abrir ajustes de manga"))
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                browseSection = "extensions"
+                                                onOpenBrowseExtensions()
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                                        ) {
+                                            Text(t("Browse extensions", "Ver extensiones"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        GridCells.FixedSize(size = 172.dp)
-                    }
-                    LazyVerticalGrid(
-                        columns = cols,
-                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.Start),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                        contentPadding = PaddingValues(bottom = 28.dp),
-                    ) {
-                        items(visibleLibrary, key = { it.series.id }) { entry ->
-                            MangaGridCard(
-                                series = entry.series,
-                                selected = entry.series.id == selectedSeriesId,
-                                onClick = { onSelectSeries(entry.series.id) },
-                            )
+                        val cols = if (preferences.mangaGridColumns in 2..6) {
+                            GridCells.Fixed(preferences.mangaGridColumns)
+                        } else {
+                            GridCells.FixedSize(size = 172.dp)
+                        }
+                        LazyVerticalGrid(
+                            columns = cols,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.Start),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                            contentPadding = PaddingValues(bottom = 28.dp),
+                        ) {
+                            items(visibleLibrary, key = { it.series.id }) { entry ->
+                                MangaGridCard(
+                                    series = entry.series,
+                                    selected = entry.series.id == selectedSeriesId,
+                                    onClick = { onSelectSeries(entry.series.id) },
+                                )
+                            }
                         }
                     }
                 }
 
                 DesktopDestination.MANGA_UPDATES -> {
+                    if (localUpdateStatus.isRunning) {
+                        DesktopLocalUpdateBanner(localUpdateStatus)
+                        Spacer(Modifier.height(12.dp))
+                    }
                     if (updates.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(t("No recent chapter updates yet.", "Todavía no hay nuevos capítulos recientes."), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(t("No recent chapter updates yet.", "Todavía no hay nuevos capítulos recientes."), style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                                OutlinedButton(onClick = onRefreshLibrary, enabled = !syncing, shape = RoundedCornerShape(8.dp)) {
+                                    Text(if (localMode) t("Check installed sources", "Comprobar fuentes instaladas") else t("Check for updates", "Buscar novedades"), color = Ink.Accent)
+                                }
+                            }
                         }
                     } else {
                         LazyColumn {
@@ -697,12 +778,22 @@ fun DesktopMangaWorkspace(
                                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Text(t("No sources installed", "No hay fuentes instaladas"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                                                 Text(
-                                                    t("Install providers from your Suwayomi repository in the Extensions tab.", "Instala fuentes desde tu repositorio de Suwayomi en la pestaña Extensiones."),
+                                                    when {
+                                                        localMode && !hasLocalRepos -> t("Add an extension repository in Manga settings, then install sources from the Extensions tab.", "Añade un repositorio de extensiones en Ajustes de manga e instala fuentes desde la pestaña Extensiones.")
+                                                        localMode -> t("Install sources from your added repositories in the Extensions tab.", "Instala fuentes desde tus repositorios añadidos en la pestaña Extensiones.")
+                                                        else -> t("Install providers from your Suwayomi repository in the Extensions tab.", "Instala fuentes desde tu repositorio de Suwayomi en la pestaña Extensiones.")
+                                                    },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = Ink.Muted,
                                                 )
-                                                OutlinedButton(onClick = { browseSection = "extensions" }) {
-                                                    Text(t("Browse extensions", "Ver extensiones"), color = Ink.Accent)
+                                                if (localMode && !hasLocalRepos) {
+                                                    OutlinedButton(onClick = onOpenSettings) {
+                                                        Text(t("Open Manga settings", "Abrir ajustes de manga"), color = Ink.Accent)
+                                                    }
+                                                } else {
+                                                    OutlinedButton(onClick = { browseSection = "extensions" }) {
+                                                        Text(t("Browse extensions", "Ver extensiones"), color = Ink.Accent)
+                                                    }
                                                 }
                                             }
                                         }
@@ -771,12 +862,27 @@ fun DesktopMangaWorkspace(
                                     langOk && textOk
                                 }
                             }
-                            DesktopSearchBar(
-                                value = extSearch,
-                                onValueChange = { extSearch = it },
-                                placeholder = t("Search extensions…", "Buscar extensiones…"),
-                                modifier = Modifier.width(360.dp),
-                            )
+                            val outdatedExts = remember(filteredExts) { filteredExts.filter { it.isInstalled && it.hasUpdate } }
+                            val installedExts = remember(filteredExts) { filteredExts.filter { it.isInstalled && !it.hasUpdate } }
+                            val availableExts = remember(filteredExts) { filteredExts.filter { !it.isInstalled } }
+
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                DesktopSearchBar(
+                                    value = extSearch,
+                                    onValueChange = { extSearch = it },
+                                    placeholder = t("Search extensions…", "Buscar extensiones…"),
+                                    modifier = Modifier.width(360.dp),
+                                )
+                                TextButton(onClick = onRefreshExtensions) {
+                                    Icon(Symbols.Refresh, null, Modifier.size(15.dp), tint = Ink.Accent)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(t("Refresh", "Actualizar"), color = Ink.Accent)
+                                }
+                            }
                             if (extLanguages.size > 2) {
                                 Spacer(Modifier.height(10.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -790,24 +896,77 @@ fun DesktopMangaWorkspace(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            LazyColumn {
-                                itemsIndexed(filteredExts, key = { _, it -> it.pkgName }) { idx, ext ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(ext.name, style = MaterialTheme.typography.titleMedium, color = Ink.Text)
-                                            Text("${ext.lang.uppercase()} · v${ext.versionName}", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                                        }
-                                        when {
-                                            ext.hasUpdate -> TextButton(onClick = { onExtensionAction(ext.pkgName, null, true, null) }) { Text(t("Update", "Actualizar")) }
-                                            ext.isInstalled -> TextButton(onClick = { onExtensionAction(ext.pkgName, null, null, true) }) { Text(t("Uninstall", "Desinstalar"), color = Ink.Error) }
-                                            else -> TextButton(onClick = { onExtensionAction(ext.pkgName, true, null, null) }) { Text(t("Install", "Instalar")) }
+                            if (filteredExts.isEmpty()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            if (localMode && !hasLocalRepos) t("Add a Mihon extension repository in Manga settings to browse and install sources.", "Añade un repositorio de extensiones Mihon en Ajustes de manga para explorar e instalar fuentes.")
+                                            else t("No matching extensions", "No hay extensiones que coincidan"),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Ink.Muted,
+                                        )
+                                        if (localMode && !hasLocalRepos) {
+                                            OutlinedButton(onClick = onOpenSettings) {
+                                                Text(t("Open Manga settings", "Abrir ajustes de manga"), color = Ink.Accent)
+                                            }
                                         }
                                     }
-                                    if (idx < filteredExts.lastIndex) {
-                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                }
+                            } else {
+                                LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
+                                    if (outdatedExts.isNotEmpty()) {
+                                        item(key = "hdr_upd") {
+                                            Text(
+                                                t("Updates available (${outdatedExts.size})", "Actualizaciones disponibles (${outdatedExts.size})"),
+                                                color = Ink.Warm,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                                            )
+                                        }
+                                        itemsIndexed(outdatedExts, key = { _, it -> "upd:${it.pkgName}" }) { idx, ext ->
+                                            DesktopExtensionRow(
+                                                ext = ext,
+                                                busy = ext.pkgName in extensionBusyPkgs,
+                                                showDivider = idx < outdatedExts.lastIndex,
+                                                onAction = onExtensionAction,
+                                            )
+                                        }
+                                    }
+                                    if (installedExts.isNotEmpty()) {
+                                        item(key = "hdr_inst") {
+                                            Text(
+                                                t("Installed (${installedExts.size})", "Instaladas (${installedExts.size})"),
+                                                color = Ink.Accent,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(top = if (outdatedExts.isNotEmpty()) 14.dp else 4.dp, bottom = 6.dp),
+                                            )
+                                        }
+                                        itemsIndexed(installedExts, key = { _, it -> "inst:${it.pkgName}" }) { idx, ext ->
+                                            DesktopExtensionRow(
+                                                ext = ext,
+                                                busy = ext.pkgName in extensionBusyPkgs,
+                                                showDivider = idx < installedExts.lastIndex,
+                                                onAction = onExtensionAction,
+                                            )
+                                        }
+                                    }
+                                    if (availableExts.isNotEmpty()) {
+                                        item(key = "hdr_avail") {
+                                            Text(
+                                                t("Available (${availableExts.size})", "Disponibles (${availableExts.size})"),
+                                                color = Ink.Muted,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(top = if (outdatedExts.isNotEmpty() || installedExts.isNotEmpty()) 14.dp else 4.dp, bottom = 6.dp),
+                                            )
+                                        }
+                                        itemsIndexed(availableExts, key = { _, it -> "avail:${it.pkgName}" }) { idx, ext ->
+                                            DesktopExtensionRow(
+                                                ext = ext,
+                                                busy = ext.pkgName in extensionBusyPkgs,
+                                                showDivider = idx < availableExts.lastIndex,
+                                                onAction = onExtensionAction,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -815,7 +974,10 @@ fun DesktopMangaWorkspace(
 
                         else -> {
                             Text(
-                                t(
+                                if (localMode) t(
+                                    "Select a library series to search alternative installed sources and transfer reading progress.",
+                                    "Selecciona una serie de tu biblioteca para buscar fuentes instaladas alternativas y transferir el progreso de lectura.",
+                                ) else t(
                                     "Select a library series to search alternative Suwayomi sources and transfer reading progress.",
                                     "Selecciona una serie de tu biblioteca para buscar fuentes alternativas en Suwayomi y transferir el progreso de lectura.",
                                 ),
@@ -906,7 +1068,7 @@ fun DesktopMangaWorkspace(
                 onUpdatePreferences = onUpdatePreferences,
                 onClose = onCloseFilterInspector,
             )
-        } else if (serverQueuePanelOpen && destination == DesktopDestination.MANGA_DOWNLOADED && onToggleServerQueuePanel != null) {
+        } else if (!localMode && serverQueuePanelOpen && destination == DesktopDestination.MANGA_DOWNLOADED && onToggleServerQueuePanel != null) {
             var queueWidthDp by remember(preferences.mangaDetailWidthDp) {
                 mutableStateOf(preferences.effectiveMangaDetailWidthDp.toFloat())
             }
@@ -946,6 +1108,8 @@ fun DesktopMangaWorkspace(
                 widthDp = detailWidthDp,
                 series = activeSelectedSeries,
                 chapters = selectedChapters,
+                categories = categories,
+                selectedCategoryIds = activeSelectedCategoryIds,
                 onOpenChapter = { ch -> onOpenChapter(activeSelectedSeries, ch, selectedChapters) },
                 onDownloadChapter = { ch -> onDownloadChapter(activeSelectedSeries, ch) },
                 onMarkChapterRead = onMarkChapterRead,
@@ -953,6 +1117,7 @@ fun DesktopMangaWorkspace(
                 onSetReaderMode = { m -> onSetSeriesReaderMode(activeSelectedSeries.id, m) },
                 onRefreshChapters = { onRefreshSeriesChapters(activeSelectedSeries) },
                 onToggleInLibrary = { onToggleSeriesInLibrary(activeSelectedSeries) },
+                onAssignCategories = { nextIds -> onAssignSeriesCategories(activeSelectedSeries, nextIds) },
                 onClose = { onSelectSeries(null) },
             )
         }
@@ -1126,7 +1291,12 @@ private fun DesktopSourceListRow(
                 .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Symbols.Browse, null, Modifier.size(19.dp), tint = Ink.Accent)
+            DesktopRemoteIcon(
+                url = source.iconUrl,
+                fallback = Symbols.Browse,
+                tint = Ink.Accent,
+                modifier = Modifier.size(26.dp),
+            )
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(
                     source.displayName,
@@ -1213,10 +1383,100 @@ private fun RemoteMangaBrowseCard(
 }
 
 @Composable
+private fun DesktopLocalUpdateBanner(status: SuwayomiLibraryUpdateStatus) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Ink.Surface)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Symbols.Updates, null, Modifier.size(14.dp), tint = Ink.Accent)
+            Text(
+                if (status.totalJobs > 0) {
+                    t("Checking installed sources · ${status.finishedJobs}/${status.totalJobs}", "Comprobando fuentes instaladas · ${status.finishedJobs}/${status.totalJobs}")
+                } else {
+                    t("Checking installed sources…", "Comprobando fuentes instaladas…")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Text,
+                modifier = Modifier.weight(1f),
+            )
+            if (status.failedJobs > 0) {
+                Text(t("${status.failedJobs} failed", "${status.failedJobs} fallidas"), style = MaterialTheme.typography.labelSmall, color = Ink.Error)
+            }
+        }
+        if (status.totalJobs > 0) {
+            LinearProgressIndicator(
+                progress = { (status.finishedJobs.toFloat() / status.totalJobs.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = Ink.Accent,
+                trackColor = Ink.Line.copy(alpha = 0.5f),
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = Ink.Accent,
+                trackColor = Ink.Line.copy(alpha = 0.5f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopExtensionRow(
+    ext: RemoteMangaExtension,
+    busy: Boolean,
+    showDivider: Boolean,
+    onAction: (String, Boolean?, Boolean?, Boolean?) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        DesktopRemoteIcon(
+            url = ext.iconUrl,
+            fallback = Symbols.Extensions,
+            tint = if (ext.hasUpdate) Ink.Warm else Ink.Accent,
+            modifier = Modifier.size(28.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(ext.name, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val meta = buildList {
+                if (ext.lang.isNotBlank()) add(ext.lang.uppercase())
+                if (ext.versionName.isNotBlank()) add("v${ext.versionName}")
+                if (ext.isNsfw) add("18+")
+            }.joinToString(" · ")
+            Text(meta, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1)
+        }
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Ink.Accent)
+        } else {
+            when {
+                ext.hasUpdate -> {
+                    TextButton(onClick = { onAction(ext.pkgName, null, true, null) }) { Text(t("Update", "Actualizar"), color = Ink.Warm) }
+                    TextButton(onClick = { onAction(ext.pkgName, null, null, true) }) { Text(t("Uninstall", "Desinstalar"), color = Ink.Muted) }
+                }
+                ext.isInstalled -> TextButton(onClick = { onAction(ext.pkgName, null, null, true) }) { Text(t("Uninstall", "Desinstalar"), color = Ink.Error) }
+                else -> TextButton(onClick = { onAction(ext.pkgName, true, null, null) }) { Text(t("Install", "Instalar"), color = Ink.Accent) }
+            }
+        }
+    }
+    if (showDivider) {
+        HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+    }
+}
+
+@Composable
 private fun MangaSeriesInspectorPanel(
     widthDp: Float,
     series: MangaSeriesEntity,
     chapters: List<MangaChapterEntity>,
+    categories: List<MangaCategoryEntity> = emptyList(),
+    selectedCategoryIds: Set<Int> = emptySet(),
     onOpenChapter: (MangaChapterEntity) -> Unit,
     onDownloadChapter: (MangaChapterEntity) -> Unit,
     onMarkChapterRead: (MangaChapterEntity, Boolean) -> Unit,
@@ -1224,6 +1484,7 @@ private fun MangaSeriesInspectorPanel(
     onSetReaderMode: (MangaReaderMode?) -> Unit,
     onRefreshChapters: () -> Unit,
     onToggleInLibrary: () -> Unit,
+    onAssignCategories: (Set<Int>) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val sortedDesc = remember(chapters) { sortMangaChaptersDescending(chapters) }
@@ -1304,6 +1565,24 @@ private fun MangaSeriesInspectorPanel(
                 onSelect = onSetReaderMode,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            val customShelves = remember(categories) { categories.filterNot { it.isDefault && it.id == 0 } }
+            if (series.inLibrary && customShelves.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(customShelves, key = { "shelf:${it.id}" }) { cat ->
+                        val assigned = cat.id in selectedCategoryIds
+                        MangaBrowsePill(
+                            label = cat.name,
+                            selected = assigned,
+                            onClick = {
+                                val next = if (assigned) selectedCategoryIds - cat.id else selectedCategoryIds + cat.id
+                                onAssignCategories(next)
+                            },
+                        )
+                    }
+                }
+            }
 
             if (series.description.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))

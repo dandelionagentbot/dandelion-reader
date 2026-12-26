@@ -7,9 +7,14 @@ import androidx.room.Room
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.AppI18n
 import app.dandelion.reader.i18n.AppLanguage
+import app.dandelion.reader.localmanga.AndroidExtensionLoader
+import app.dandelion.reader.localmanga.LocalMangaEngine
+import app.dandelion.reader.localmanga.MihonInjektBootstrap
 import app.dandelion.reader.reader.PdfDocumentTools
 import app.dandelion.reader.reader.PdfPrewarmer
 import app.dandelion.reader.reader.PdfRenderDiskCache
+import eu.kanade.tachiyomi.network.NetworkHelper
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -31,6 +36,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
                 LibraryDatabase.MIGRATION_6_7,
                 LibraryDatabase.MIGRATION_7_8,
                 LibraryDatabase.MIGRATION_8_9,
+                LibraryDatabase.MIGRATION_9_10,
             )
             .build()
     }
@@ -74,8 +80,17 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
             onDownloadCompleted = { repository.refresh(forceFull = true) },
         )
     }
+    val localMangaEngine by lazy {
+        val networkHelper = NetworkHelper(this)
+        MihonInjektBootstrap.ensureInitialized(this, this, networkHelper)
+        LocalMangaEngine(
+            rootDir = File(filesDir, "local_manga"),
+            networkHelper = networkHelper,
+            loader = AndroidExtensionLoader(this),
+        )
+    }
     val mangaRepository by lazy {
-        MangaRepository(this, database.manga(), database.library(), suwayomiConnections, preferences, applicationScope)
+        MangaRepository(this, database.manga(), database.library(), suwayomiConnections, preferences, applicationScope, localMangaEngine)
     }
     val pdfPrewarmer by lazy { PdfPrewarmer(this) }
     val appUpdater by lazy { AndroidAppUpdater(this, applicationScope) }

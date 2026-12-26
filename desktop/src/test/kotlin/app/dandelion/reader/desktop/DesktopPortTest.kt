@@ -1194,11 +1194,12 @@ class DesktopPortTest {
                     app.dandelion.reader.ui.DesktopMangaWorkspace(
                         destination = app.dandelion.reader.ui.DesktopDestination.MANGA_DOWNLOADED,
                         connected = true,
+                        localMode = false,
                         categories = emptyList(),
                         library = listOf(MangaSeriesWithCategories(dlSeries, emptySet())),
                         updates = emptyList(),
                         filter = MangaLibraryFilter(),
-                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA),
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA, mangaLocalMode = false),
                         syncing = false,
                         syncError = null,
                         selectedSeriesId = null,

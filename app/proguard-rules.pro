@@ -12,3 +12,26 @@
 -dontwarn java.lang.System$Logger
 -dontwarn java.lang.System$Logger$Level
 
+# Mihon / Tachiyomi extension host ABI (dynamically loaded extension APKs link against these at runtime)
+-keep class eu.kanade.tachiyomi.source.** { *; }
+-keep class eu.kanade.tachiyomi.network.** { *; }
+-keep class eu.kanade.tachiyomi.util.** { *; }
+-keep class eu.kanade.tachiyomi.AppInfo { *; }
+-keep class tachiyomi.core.common.** { *; }
+-keep class mihon.core.common.** { *; }
+-keep class uy.kohesive.injekt.** { *; }
+-keep class rx.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep class androidx.preference.** { *; }
+-dontwarn rx.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn uy.kohesive.injekt.**
+-dontwarn okio.**
+-dontwarn okhttp3.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn com.github.luben.zstd.**
+

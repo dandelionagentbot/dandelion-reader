@@ -19,6 +19,7 @@ import app.dandelion.reader.i18n.AppLanguage
 import app.dandelion.reader.i18n.LocalAppLanguage
 import app.dandelion.reader.i18n.SharedLabels
 import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
 import app.dandelion.reader.network.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -147,6 +148,16 @@ class MangaViewModel(
     val serverDownloadStatus = repository.serverDownloadStatus
     val downloadProgress = repository.downloadProgress
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
+    val localMode: StateFlow<Boolean> = preferences
+        .map { it.mangaLocalMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val localRepos = repository.localRepos
+    val repoBusy = MutableStateFlow(false)
+    val repoError = MutableStateFlow<String?>(null)
+    val activeMangaScopeId: StateFlow<String?> = combine(localMode, connection) { isLocal, conn ->
+        if (isLocal) LOCAL_MANGA_SERVER_ID else conn?.id
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LOCAL_MANGA_SERVER_ID)
 
     val connectionBusy = MutableStateFlow(false)
     val connectionError = MutableStateFlow<String?>(null)
@@ -202,7 +213,9 @@ class MangaViewModel(
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             online.value = true
-            viewModelScope.launch { runCatching { repository.flushPendingSync() } }
+            if (!localMode.value) {
+                viewModelScope.launch { runCatching { repository.flushPendingSync() } }
+            }
         }
         override fun onLost(network: Network) {
             online.value = connectivity.activeNetwork != null
@@ -212,32 +225,32 @@ class MangaViewModel(
         }
     }
 
-    private val categoriesFlow = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(emptyList()) else repository.dao.observeCategories(conn.id)
+    private val categoriesFlow = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeCategories(scopeId)
     }
-    private val seriesFlow = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(emptyList()) else repository.dao.observeLibrarySeries(conn.id)
+    private val seriesFlow = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeLibrarySeries(scopeId)
     }
-    private val crossRefsFlow = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(emptyList()) else repository.dao.observeCategoryCrossRefs(conn.id)
+    private val crossRefsFlow = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeCategoryCrossRefs(scopeId)
     }
-    private val bookmarkedSeriesIdsFlow = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(emptyList()) else repository.dao.observeBookmarkedSeriesIds(conn.id)
+    private val bookmarkedSeriesIdsFlow = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeBookmarkedSeriesIds(scopeId)
     }
-    private val pendingSyncCountFlow = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(0) else repository.dao.observePendingSyncCount(conn.id)
+    private val pendingSyncCountFlow = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null || scopeId == LOCAL_MANGA_SERVER_ID) flowOf(0) else repository.dao.observePendingSyncCount(scopeId)
     }
 
-    val updates: StateFlow<List<MangaChapterWithSeries>> = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(emptyList()) else repository.dao.observeRecentUpdates(conn.id, limit = 150)
+    val updates: StateFlow<List<MangaChapterWithSeries>> = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeRecentUpdates(scopeId, limit = 150)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val downloads: StateFlow<List<MangaChapterWithSeries>> = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(emptyList()) else repository.dao.observeDownloadedAndQueuedChapters(conn.id)
+    val downloads: StateFlow<List<MangaChapterWithSeries>> = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeDownloadedAndQueuedChapters(scopeId)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val serverDownloadedCount: StateFlow<Int> = connection.flatMapLatest { conn ->
-        if (conn == null) flowOf(0) else repository.dao.observeServerDownloadedCount(conn.id)
+    val serverDownloadedCount: StateFlow<Int> = activeMangaScopeId.flatMapLatest { scopeId ->
+        if (scopeId == null || scopeId == LOCAL_MANGA_SERVER_ID) flowOf(0) else repository.dao.observeServerDownloadedCount(scopeId)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val allLibrarySeries: StateFlow<List<MangaSeriesEntity>> = seriesFlow
@@ -406,13 +419,86 @@ class MangaViewModel(
         viewModelScope.launch {
             app.initialized.await()
             runCatching { repository.reconcileDownloads() }
+            val prefs = runCatching { app.preferences.values.first() }.getOrNull() ?: return@launch
+            if (prefs.mangaLocalMode) {
+                runCatching { repository.ensureLocalReady() }
+                return@launch
+            }
             val current = connection.value ?: return@launch
             if (online.value) {
                 runCatching { repository.flushPendingSync() }
-                val prefs = runCatching { app.preferences.values.first() }.getOrNull() ?: return@launch
                 if (prefs.mangaSyncKey != current.id || System.currentTimeMillis() - prefs.mangaLastSync > 15 * 60 * 1000) {
                     repository.refreshLibrary()
                 }
+            }
+        }
+    }
+
+    fun setLocalMode(enabled: Boolean) {
+        if (localMode.value == enabled) return
+        viewModelScope.launch {
+            app.preferences.mangaLocalMode(enabled)
+            app.preferences.mangaSelectedCategoryId(null)
+            editConnection(false)
+            addServer(false)
+            resetServerSessionState()
+            if (enabled) {
+                runCatching { repository.ensureLocalReady() }
+                if (destination.value == MangaDestination.BROWSE) {
+                    loadSources()
+                    loadExtensions(refreshOnline = false)
+                }
+            } else {
+                onResume()
+            }
+        }
+    }
+
+    fun clearRepoError() {
+        repoError.value = null
+    }
+
+    fun addLocalExtensionRepo(rawUrl: String, onSuccess: () -> Unit = {}) {
+        if (repoBusy.value) return
+        viewModelScope.launch {
+            repoBusy.value = true
+            repoError.value = null
+            try {
+                val repo = repository.addLocalExtensionRepo(rawUrl)
+                extensions.value = repository.fetchExtensions(refreshOnline = false).sortedWith(
+                    compareByDescending<RemoteMangaExtension> { it.hasUpdate }
+                        .thenByDescending { it.isInstalled }
+                        .thenBy { it.name.lowercase() },
+                )
+                message.value = tr(
+                    "Added ${repo.name} (${repo.extensionCount} extensions)",
+                    "Añadido ${repo.name} (${repo.extensionCount} extensiones)",
+                )
+                onSuccess()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                repoError.value = LibraryRepository.userMessage(e)
+            } finally {
+                repoBusy.value = false
+            }
+        }
+    }
+
+    fun removeLocalExtensionRepo(repoUrl: String) {
+        viewModelScope.launch {
+            try {
+                repository.removeLocalExtensionRepo(repoUrl)
+                extensions.value = repository.fetchExtensions(refreshOnline = false).sortedWith(
+                    compareByDescending<RemoteMangaExtension> { it.hasUpdate }
+                        .thenByDescending { it.isInstalled }
+                        .thenBy { it.name.lowercase() },
+                )
+                message.value = tr("Repository removed", "Repositorio eliminado")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
             }
         }
     }
@@ -692,7 +778,11 @@ class MangaViewModel(
         viewModelScope.launch {
             try {
                 repository.triggerServerLibraryUpdate(categoryId)
-                message.value = tr("Library update requested on Suwayomi", "Actualización de biblioteca solicitada en Suwayomi")
+                message.value = if (localMode.value) {
+                    tr("Checked installed sources for updates", "Fuentes instaladas comprobadas en busca de novedades")
+                } else {
+                    tr("Library update requested on Suwayomi", "Actualización de biblioteca solicitada en Suwayomi")
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -705,10 +795,14 @@ class MangaViewModel(
         updatesRefreshing.value = true
         viewModelScope.launch {
             try {
-                if (triggerServerUpdate) {
-                    repository.triggerServerLibraryUpdate(null)
+                if (localMode.value) {
+                    repository.refreshLocalLibraryFromSources(categoryId = null, notifyOnFinish = false)
+                } else {
+                    if (triggerServerUpdate) {
+                        repository.triggerServerLibraryUpdate(null)
+                    }
+                    repository.refreshUpdates(notifyIfNew = false)
                 }
-                repository.refreshUpdates(notifyIfNew = false)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 message.value = LibraryRepository.userMessage(e)
@@ -911,7 +1005,7 @@ class MangaViewModel(
         )
         viewModelScope.launch {
             try {
-                val preview = repository.previewMigrationTarget(target.remoteId)
+                val preview = repository.previewMigrationTarget(target)
                 val oldChapters = withContext(Dispatchers.IO) { repository.dao.chapters(current.sourceSeries.id) }
                 val readNumbers = oldChapters.filter { it.isRead && it.chapterNumber >= 0f }.mapTo(HashSet()) { it.chapterNumber }
                 val readNames = oldChapters.filter { it.isRead && it.chapterNumber < 0f }.mapTo(HashSet()) { it.name.trim().lowercase() }
@@ -945,7 +1039,7 @@ class MangaViewModel(
         viewModelScope.launch {
             migrationState.update { it?.copy(migrating = true) }
             try {
-                val migrated = repository.migrateSeries(st.sourceSeries.id, target.remoteId, options)
+                val migrated = repository.migrateSeries(st.sourceSeries.id, target, options)
                 migrationSearchJob?.cancel()
                 migrationState.value = null
                 openSeriesDetail(migrated.id)

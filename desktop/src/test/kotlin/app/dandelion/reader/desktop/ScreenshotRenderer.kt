@@ -10,6 +10,7 @@ import app.dandelion.reader.ai.ReaderAiRole
 import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.ai.ReaderAiToolTrace
 import app.dandelion.reader.data.*
+import app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
 import app.dandelion.reader.network.Connection
 import app.dandelion.reader.network.ShelfmarkConnection
 import app.dandelion.reader.network.SuwayomiAuthMode
@@ -51,7 +52,9 @@ fun main(args: Array<String>) {
         appDataDir = File(sandbox, "AppData"),
         downloadsRootDir = File(sandbox, "Documents/DandelionReader"),
     )
+    seedLocalExtensionShowcase(paths.localMangaDir)
     val container = DesktopAppContainer(paths)
+    runBlocking { container.localMangaEngine.ensureLoaded() }
     try {
         val samplePdf = File(paths.booksDownloadDir, "Field Notes.pdf")
         generateShowcasePdf(samplePdf)
@@ -101,13 +104,13 @@ fun main(args: Array<String>) {
             }
         }
 
-        // 4. Manga Mode — Shelves, Unread Badges, and Series Detail Inspector
-        container.preferences.update { it.copy(appMode = AppMode.MANGA, sidebarCollapsed = false) }
+        // 4. Local Manga Mode (Default) — Local Mode Badge, Shelves, Unread Badges, and Series Detail Inspector
+        container.preferences.update { it.copy(appMode = AppMode.MANGA, mangaLocalMode = true, sidebarCollapsed = false) }
         renderPng(File(outDir, "04-manga-library.png"), width = 1440, height = 900) {
             DandelionDesktopApp(
                 container = container,
                 initialDestination = DesktopDestination.MANGA_LIBRARY,
-                initialSelectedSeriesId = "suw:101",
+                initialSelectedSeriesId = "$LOCAL_MANGA_SERVER_ID:101",
             )
         }
 
@@ -544,6 +547,7 @@ fun main(args: Array<String>) {
         val rawPaperFile = File(sandbox, "2503.08412.pdf")
         generateRealisticAcademicPaperPdf(rawPaperFile)
         val importedPaperEntry = runBlocking { container.libraryRepo.importLocalPdf(rawPaperFile).getOrThrow() }
+        Thread.sleep(350L)
         container.preferences.update { it.copy(appMode = AppMode.BOOKS, sidebarCollapsed = false, appTheme = AppTheme.GREEN) }
         renderPng(File(outDir, "20-local-paper-imported-library.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
             DandelionDesktopApp(
@@ -553,7 +557,35 @@ fun main(args: Array<String>) {
             )
         }
 
-        println("Rendered 20 desktop screenshots into ${outDir.absolutePath}")
+        // 21. Local Manga Mode — Browse → Extensions with Mihon Repository & Available Extensions
+        container.preferences.update { it.copy(appMode = AppMode.MANGA, mangaLocalMode = true, sidebarCollapsed = false, appTheme = AppTheme.GREEN) }
+        renderPng(File(outDir, "21-manga-local-extensions.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.MANGA_BROWSE,
+                initialMangaBrowseSection = "extensions",
+            )
+        }
+
+        // 22. Local Manga Mode — Settings (Local Mode Toggle ON, Extension Repositories, Local Shelves, No Suwayomi Server Actions)
+        container.preferences.update { it.copy(appMode = AppMode.MANGA, mangaLocalMode = true, sidebarCollapsed = false, appTheme = AppTheme.GREEN) }
+        renderPng(File(outDir, "22-manga-local-settings.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SETTINGS,
+            )
+        }
+
+        // 23. Server Manga Mode — Settings with "S" Server Badge, Local Mode OFF, and Suwayomi Server Options
+        container.preferences.update { it.copy(appMode = AppMode.MANGA, mangaLocalMode = false, sidebarCollapsed = false, appTheme = AppTheme.GREEN) }
+        renderPng(File(outDir, "23-manga-server-settings.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SETTINGS,
+            )
+        }
+
+        println("Rendered 23 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
@@ -568,22 +600,33 @@ private fun renderPng(
     waitMs: Long = 120L,
     content: @androidx.compose.runtime.Composable () -> Unit,
 ) {
-    val scene = ImageComposeScene(width = width, height = height, density = Density(1f), content = content)
-    try {
-        var nano = 0L
-        runBlocking {
-            repeat(warmupFrames) {
-                scene.render(nano)
-                nano += 16_666_666L
-                delay(waitMs / warmupFrames.coerceAtLeast(1))
+    var lastErr: Throwable? = null
+    for (attempt in 0..2) {
+        try {
+            val scene = ImageComposeScene(width = width, height = height, density = Density(1f), content = content)
+            try {
+                var nano = 0L
+                runBlocking {
+                    repeat(warmupFrames) {
+                        scene.render(nano)
+                        nano += 16_666_666L
+                        delay(waitMs / warmupFrames.coerceAtLeast(1))
+                    }
+                }
+                val image = scene.render(nano)
+                val encoded = image.encodeToData(EncodedImageFormat.PNG) ?: error("Failed to encode PNG")
+                target.writeBytes(encoded.bytes)
+                return
+            } finally {
+                scene.close()
             }
+        } catch (npe: NullPointerException) {
+            lastErr = npe
+            if (attempt == 2) throw npe
+            Thread.sleep(150L)
         }
-        val image = scene.render(nano)
-        val encoded = image.encodeToData(EncodedImageFormat.PNG) ?: error("Failed to encode PNG")
-        target.writeBytes(encoded.bytes)
-    } finally {
-        scene.close()
     }
+    throw (lastErr ?: IllegalStateException("Failed to render ${target.name}"))
 }
 
 private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, samplePaperPdf: File, sampleEpub: File) {
@@ -801,69 +844,168 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sa
         )
     }
 
-    // Manga categories, series, and chapters
-    container.db.replaceMangaCategories(
-        "suw",
-        listOf(
-            MangaCategoryEntity("suw", 1, "Manga", sortOrder = 0, isDefault = true),
-            MangaCategoryEntity("suw", 2, "Manhwa", sortOrder = 1),
-            MangaCategoryEntity("suw", 3, "Completed", sortOrder = 2),
-        ),
-    )
-    val mangaSeries = listOf(
-        MangaSeriesEntity(
-            id = "suw:101", serverId = "suw", remoteId = 101, title = "Witch Hat Atelier",
-            author = "Kamome Shirahama", status = "ONGOING", sourceName = "MangaDex",
-            description = "In a world where everyone takes wonders like magic spells and dragons for granted, Coco is a girl with a simple dream: she wants to be a witch.",
-            inLibrary = true, unreadCount = 6, downloadedCount = 3, totalChapters = 82, lastReadAt = now - 300_000L,
-        ),
-        MangaSeriesEntity(
-            id = "suw:102", serverId = "suw", remoteId = 102, title = "Frieren: Beyond Journey's End",
-            author = "Kanehito Yamada", status = "ONGOING", sourceName = "MangaDex",
-            inLibrary = true, unreadCount = 3, downloadedCount = 2, totalChapters = 134, lastReadAt = now - 900_000L,
-        ),
-        MangaSeriesEntity(
-            id = "suw:103", serverId = "suw", remoteId = 103, title = "Solo Leveling",
-            author = "Chugong", status = "COMPLETED", sourceName = "Asura Scans",
-            inLibrary = true, unreadCount = 0, downloadedCount = 12, totalChapters = 200, lastReadAt = now - 5_000_000L,
-        ),
-        MangaSeriesEntity(
-            id = "suw:104", serverId = "suw", remoteId = 104, title = "Dungeon Meshi",
-            author = "Ryoko Kui", status = "COMPLETED", sourceName = "MangaDex",
-            inLibrary = true, unreadCount = 14, downloadedCount = 4, totalChapters = 97, lastReadAt = now - 7_000_000L,
-        ),
-        MangaSeriesEntity(
-            id = "suw:105", serverId = "suw", remoteId = 105, title = "Omniscient Reader",
-            author = "singNsong", status = "ONGOING", sourceName = "Flame Comics",
-            inLibrary = true, unreadCount = 11, downloadedCount = 0, totalChapters = 230, lastReadAt = now - 1_500_000L,
-        ),
-    )
-    container.db.upsertMangaSeries(mangaSeries)
-    container.db.replaceSeriesCategories("suw:101", listOf(1))
-    container.db.replaceSeriesCategories("suw:102", listOf(1))
-    container.db.replaceSeriesCategories("suw:103", listOf(2, 3))
-    container.db.replaceSeriesCategories("suw:104", listOf(1, 3))
-    container.db.replaceSeriesCategories("suw:105", listOf(2))
-
-    val chapters = (76..82).map { num ->
-        MangaChapterEntity(
-            id = "suw:ch:$num",
-            seriesId = "suw:101",
-            remoteId = num,
-            name = "Chapter $num — Lanterns in the Silverwood",
-            chapterNumber = num.toFloat(),
-            scanlator = "Atelier Scans",
-            uploadDate = now - (82 - num) * 86_400_000L,
-            fetchedAt = now - (82 - num) * 86_400_000L,
-            pageCount = 26,
-            isRead = num <= 76,
-            isBookmarked = num == 79,
-            localState = if (num in 77..79) MangaChapterEntity.READY else MangaChapterEntity.NONE,
-            localPath = if (num in 77..79) File(container.paths.mangaDownloadDir, "Witch Hat Atelier/Chapter $num").absolutePath else null,
-            sourceOrder = num,
+    // Manga categories, series, and chapters (seeded for Local Manga Mode — default — and Suwayomi)
+    for (scopeId in listOf(LOCAL_MANGA_SERVER_ID, "suw")) {
+        container.db.replaceMangaCategories(
+            scopeId,
+            listOf(
+                MangaCategoryEntity(scopeId, 1, "Manga", sortOrder = 0, isDefault = true),
+                MangaCategoryEntity(scopeId, 2, "Manhwa", sortOrder = 1),
+                MangaCategoryEntity(scopeId, 3, "Completed", sortOrder = 2),
+            ),
         )
+        val mangaSeries = listOf(
+            MangaSeriesEntity(
+                id = "$scopeId:101", serverId = scopeId, remoteId = 101, title = "Witch Hat Atelier",
+                author = "Kamome Shirahama", status = "ONGOING", sourceName = "MangaDex",
+                description = "In a world where everyone takes wonders like magic spells and dragons for granted, Coco is a girl with a simple dream: she wants to be a witch.",
+                inLibrary = true, unreadCount = 6, downloadedCount = 3, totalChapters = 82, lastReadAt = now - 300_000L,
+            ),
+            MangaSeriesEntity(
+                id = "$scopeId:102", serverId = scopeId, remoteId = 102, title = "Frieren: Beyond Journey's End",
+                author = "Kanehito Yamada", status = "ONGOING", sourceName = "MangaDex",
+                inLibrary = true, unreadCount = 3, downloadedCount = 2, totalChapters = 134, lastReadAt = now - 900_000L,
+            ),
+            MangaSeriesEntity(
+                id = "$scopeId:103", serverId = scopeId, remoteId = 103, title = "Solo Leveling",
+                author = "Chugong", status = "COMPLETED", sourceName = "Asura Scans",
+                inLibrary = true, unreadCount = 0, downloadedCount = 12, totalChapters = 200, lastReadAt = now - 5_000_000L,
+            ),
+            MangaSeriesEntity(
+                id = "$scopeId:104", serverId = scopeId, remoteId = 104, title = "Dungeon Meshi",
+                author = "Ryoko Kui", status = "COMPLETED", sourceName = "MangaDex",
+                inLibrary = true, unreadCount = 14, downloadedCount = 4, totalChapters = 97, lastReadAt = now - 7_000_000L,
+            ),
+            MangaSeriesEntity(
+                id = "$scopeId:105", serverId = scopeId, remoteId = 105, title = "Omniscient Reader",
+                author = "singNsong", status = "ONGOING", sourceName = "Flame Comics",
+                inLibrary = true, unreadCount = 11, downloadedCount = 0, totalChapters = 230, lastReadAt = now - 1_500_000L,
+            ),
+        )
+        container.db.upsertMangaSeries(mangaSeries)
+        container.db.replaceSeriesCategories("$scopeId:101", listOf(1))
+        container.db.replaceSeriesCategories("$scopeId:102", listOf(1))
+        container.db.replaceSeriesCategories("$scopeId:103", listOf(2, 3))
+        container.db.replaceSeriesCategories("$scopeId:104", listOf(1, 3))
+        container.db.replaceSeriesCategories("$scopeId:105", listOf(2))
+
+        val chapters = (76..82).map { num ->
+            MangaChapterEntity(
+                id = "$scopeId:ch:$num",
+                seriesId = "$scopeId:101",
+                remoteId = num,
+                name = "Chapter $num — Lanterns in the Silverwood",
+                chapterNumber = num.toFloat(),
+                scanlator = "Atelier Scans",
+                uploadDate = now - (82 - num) * 86_400_000L,
+                fetchedAt = now - (82 - num) * 86_400_000L,
+                pageCount = 26,
+                isRead = num <= 76,
+                isBookmarked = num == 79,
+                localState = if (num in 77..79) MangaChapterEntity.READY else MangaChapterEntity.NONE,
+                localPath = if (num in 77..79) File(container.paths.mangaDownloadDir, "Witch Hat Atelier/Chapter $num").absolutePath else null,
+                sourceOrder = num,
+            )
+        }
+        container.db.upsertMangaChapters(chapters)
     }
-    container.db.upsertMangaChapters(chapters)
+}
+
+private fun seedLocalExtensionShowcase(localMangaDir: File) {
+    localMangaDir.mkdirs()
+    val repoUrl = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
+    File(localMangaDir, "repos.json").writeText(
+        """
+        [
+          {
+            "url": "$repoUrl",
+            "name": "Keiyoushi",
+            "badgeLabel": "Keiyoushi",
+            "website": "https://keiyoushi.github.io",
+            "iconUrl": "",
+            "signingKey": "",
+            "extensionCount": 1804,
+            "addedAt": 1766500000000
+          }
+        ]
+        """.trimIndent(),
+    )
+    File(localMangaDir, "catalog.json").writeText(
+        """
+        [
+          {
+            "pkgName": "eu.kanade.tachiyomi.extension.all.mangadex",
+            "name": "MangaDex",
+            "lang": "all",
+            "versionName": "1.6.208",
+            "versionCode": 208,
+            "libVersion": "1.6",
+            "apkUrl": "https://example.invalid/mangadex.apk",
+            "jarUrl": "https://example.invalid/mangadex.jar",
+            "iconUrl": "",
+            "isNsfw": false,
+            "repoUrl": "$repoUrl",
+            "repoName": "Keiyoushi"
+          },
+          {
+            "pkgName": "eu.kanade.tachiyomi.extension.all.mangaplus",
+            "name": "MANGA Plus by SHUEISHA",
+            "lang": "all",
+            "versionName": "1.6.104",
+            "versionCode": 104,
+            "libVersion": "1.6",
+            "apkUrl": "https://example.invalid/mangaplus.apk",
+            "jarUrl": "https://example.invalid/mangaplus.jar",
+            "iconUrl": "",
+            "isNsfw": false,
+            "repoUrl": "$repoUrl",
+            "repoName": "Keiyoushi"
+          },
+          {
+            "pkgName": "eu.kanade.tachiyomi.extension.en.weebcentral",
+            "name": "Weeb Central",
+            "lang": "en",
+            "versionName": "1.6.19",
+            "versionCode": 19,
+            "libVersion": "1.6",
+            "apkUrl": "https://example.invalid/weebcentral.apk",
+            "jarUrl": "https://example.invalid/weebcentral.jar",
+            "iconUrl": "",
+            "isNsfw": false,
+            "repoUrl": "$repoUrl",
+            "repoName": "Keiyoushi"
+          },
+          {
+            "pkgName": "eu.kanade.tachiyomi.extension.all.xkcd",
+            "name": "xkcd",
+            "lang": "all",
+            "versionName": "1.6.2",
+            "versionCode": 2,
+            "libVersion": "1.6",
+            "apkUrl": "https://example.invalid/xkcd.apk",
+            "jarUrl": "https://example.invalid/xkcd.jar",
+            "iconUrl": "",
+            "isNsfw": false,
+            "repoUrl": "$repoUrl",
+            "repoName": "Keiyoushi"
+          },
+          {
+            "pkgName": "eu.kanade.tachiyomi.extension.en.dynastyscans",
+            "name": "Dynasty Scans",
+            "lang": "en",
+            "versionName": "1.6.14",
+            "versionCode": 14,
+            "libVersion": "1.6",
+            "apkUrl": "https://example.invalid/dynasty.apk",
+            "jarUrl": "https://example.invalid/dynasty.jar",
+            "iconUrl": "",
+            "isNsfw": false,
+            "repoUrl": "$repoUrl",
+            "repoName": "Keiyoushi"
+          }
+        ]
+        """.trimIndent(),
+    )
 }
 
 private fun generateShowcasePdf(file: File) {

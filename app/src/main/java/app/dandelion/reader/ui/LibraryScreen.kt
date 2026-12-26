@@ -66,6 +66,7 @@ fun LibraryScreen(
     onSwitchMode: ((AppMode) -> Unit)? = null,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val prefs by vm.preferences.collectAsStateWithLifecycle()
     val status by vm.sync.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val importingLocal by vm.importingLocal.collectAsStateWithLifecycle()
@@ -165,6 +166,7 @@ fun LibraryScreen(
                         onSettings = onSettings,
                         onConnectShelfmark = onConnectShelfmark,
                         onSwitchMode = onSwitchMode,
+                        mangaLocalMode = prefs.mangaLocalMode,
                     )
                 } else {
                     val pullState = rememberSmoothPullToRefreshState(
@@ -202,6 +204,7 @@ fun LibraryScreen(
                                 title = pageDestination.localizedLabel(),
                                 activeMode = AppMode.BOOKS,
                                 onSwitchMode = onSwitchMode,
+                                mangaLocalMode = prefs.mangaLocalMode,
                                 leadingActions = if (connection == null || importingLocal) {
                                     {
                                         IconButton(onOpenLocalPdf, enabled = !importingLocal) {

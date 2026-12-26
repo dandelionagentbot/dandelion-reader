@@ -3,6 +3,7 @@ package app.dandelion.reader.data
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import app.dandelion.reader.desktop.DesktopPaths
+import app.dandelion.reader.localmanga.LocalMangaEngine
 import app.dandelion.reader.network.*
 import app.dandelion.reader.reader.DesktopPdfEngine
 import kotlinx.coroutines.*
@@ -261,7 +262,11 @@ private fun downsampleAreaBox(
  * so scrolling and opening detail panels are instant without accumulating native bitmaps.
  * Never publish a failed download.
  */
-class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopDatabase) {
+class DesktopCovers(
+    private val paths: DesktopPaths,
+    private val db: DesktopDatabase,
+    private val localEngine: LocalMangaEngine? = null,
+) {
     private data class CachedCover(
         val bitmap: ImageBitmap,
         val bytes: Long,
@@ -285,6 +290,7 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
     private fun thumbnail(series: MangaSeriesEntity) = series.thumbnailUrl ?: "/api/v1/manga/${series.remoteId}/thumbnail"
     private fun mangaKey(series: MangaSeriesEntity) = "manga:${series.id}:${thumbnail(series)}"
     private fun browseKey(url: String, client: SuwayomiClient) = "browse:${client.connection.id}:$url"
+    private fun localBrowseKey(url: String, sourceId: String?) = "localbrowse:${sourceId.orEmpty()}:$url"
     private fun shelfmarkKey(url: String, client: ShelfmarkClient) = "shelfmark:${client.connection.endpoint}:$url"
 
     private fun getMem(key: String, file: File): ImageBitmap? {
@@ -336,6 +342,11 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
 
     fun peekBrowse(url: String, client: SuwayomiClient): ImageBitmap? {
         val key = browseKey(url, client)
+        return getMem(key, cacheFile(key))
+    }
+
+    fun peekLocalBrowse(url: String, sourceId: String? = null): ImageBitmap? {
+        val key = localBrowseKey(url, sourceId)
         return getMem(key, cacheFile(key))
     }
 
@@ -409,15 +420,20 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
         }
     }
 
-    internal suspend fun prefetch(series: MangaSeriesEntity, client: SuwayomiClient): Boolean {
+    internal suspend fun prefetch(series: MangaSeriesEntity, client: SuwayomiClient?): Boolean {
         if (present(mangaKey(series), series.coverPath)) return false
         return prefetchFile(
             key = mangaKey(series),
             previous = series.coverPath,
             savePath = { db.setMangaCover(series.id, it, notify = false) },
         ) { tmp ->
-            requireNotNull(client.takeIf { it.connection.id == series.serverId })
-                .downloadMediaToFile(thumbnail(series), tmp, 8L * 1024 * 1024)
+            if (series.isLocalManga) {
+                val url = series.thumbnailUrl?.takeIf { it.isNotBlank() } ?: throw IOException("No cover URL")
+                requireNotNull(localEngine).downloadImageForSource(series.sourceId, url, tmp)
+            } else {
+                requireNotNull(client?.takeIf { it.connection.id == series.serverId })
+                    .downloadMediaToFile(thumbnail(series), tmp, 8L * 1024 * 1024)
+            }
         }
     }
 
@@ -493,6 +509,18 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
     }
 
     suspend fun manga(series: MangaSeriesEntity, client: SuwayomiClient?): ImageBitmap? {
+        if (series.isLocalManga) {
+            val url = series.thumbnailUrl?.takeIf { it.isNotBlank() }
+            if (url == null) {
+                return series.coverPath?.let { path ->
+                    val f = File(path)
+                    runCatching { f.coverBitmap() }.getOrNull()?.let { putMem("path:$path", f, it) }
+                }
+            }
+            return cached(mangaKey(series), series.coverPath, { db.setMangaCover(series.id, it) }) { tmp ->
+                requireNotNull(localEngine).downloadImageForSource(series.sourceId, url, tmp)
+            }
+        }
         return cached(mangaKey(series), series.coverPath, { db.setMangaCover(series.id, it) }) { tmp ->
             requireNotNull(client?.takeIf { it.connection.id == series.serverId }).downloadMediaToFile(thumbnail(series), tmp, 8L * 1024 * 1024)
         }
@@ -500,6 +528,13 @@ class DesktopCovers(private val paths: DesktopPaths, private val db: DesktopData
 
     suspend fun browse(url: String, client: SuwayomiClient) = cached(browseKey(url, client)) {
         client.downloadMediaToFile(url, it, 8L * 1024 * 1024)
+    }
+
+    suspend fun localBrowse(url: String, sourceId: String? = null): ImageBitmap? {
+        val engine = localEngine ?: return null
+        return cached(localBrowseKey(url, sourceId)) { tmp ->
+            engine.downloadImageForSource(sourceId, url, tmp)
+        }
     }
 
     suspend fun shelfmark(url: String, client: ShelfmarkClient) = cached(shelfmarkKey(url, client)) {
