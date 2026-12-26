@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
+import app.dandelion.reader.ai.OpenRouterModel
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
@@ -29,6 +30,7 @@ class DesktopAppContainer(
     val calibreStore: DesktopConnectionStore
     val shelfmarkStore: DesktopShelfmarkStore
     val suwayomiStore: DesktopSuwayomiStore
+    val openRouterStore: DesktopOpenRouterStore
     val libraryRepo: DesktopLibraryRepository
     val shelfmarkRepo: DesktopShelfmarkRepository
     val mangaRepo: DesktopMangaRepository
@@ -42,6 +44,7 @@ class DesktopAppContainer(
         calibreStore = DesktopConnectionStore(vault).apply { load() }
         shelfmarkStore = DesktopShelfmarkStore(vault).apply { load() }
         suwayomiStore = DesktopSuwayomiStore(vault).apply { load() }
+        openRouterStore = DesktopOpenRouterStore(vault).apply { load() }
         covers = DesktopCovers(paths, db)
         libraryRepo = DesktopLibraryRepository(paths, db, calibreStore, preferences, scope, covers)
         shelfmarkRepo = DesktopShelfmarkRepository(shelfmarkStore, scope) {
@@ -81,6 +84,8 @@ fun DandelionDesktopApp(
     initialSelectedBookId: String? = null,
     initialSelectedSeriesId: String? = null,
     initialActiveReader: ActiveReaderSession? = null,
+    initialShowOpenRouterDialog: Boolean = false,
+    initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
     updateStateOverride: AppUpdateState? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -100,6 +105,7 @@ fun DandelionDesktopApp(
 
     val suwayomiServers by container.suwayomiStore.servers.collectAsState()
     val activeSuwayomi by container.suwayomiStore.connection.collectAsState()
+    val openRouterConfig by container.openRouterStore.config.collectAsState()
     val artwork = remember(activeCalibre, activeSuwayomi, shelfmarkConn) {
         DesktopArtwork(container.covers, activeCalibre, activeSuwayomi?.let(::SuwayomiClient), shelfmarkConn?.let(::ShelfmarkClient))
     }
@@ -441,6 +447,9 @@ fun DandelionDesktopApp(
                     initialProgress = reader.progress,
                     preferences = prefs,
                     db = container.db,
+                    openRouterConfig = openRouterConfig,
+                    onSaveOpenRouter = container.openRouterStore::save,
+                    onClearOpenRouter = container.openRouterStore::clear,
                     onUpdatePreferences = container.preferences::update,
                     onSaveProgress = container.libraryRepo::saveProgress,
                     onRecordSession = container.libraryRepo::recordSession,
@@ -453,6 +462,9 @@ fun DandelionDesktopApp(
                     initialProgress = reader.progress,
                     preferences = prefs,
                     db = container.db,
+                    openRouterConfig = openRouterConfig,
+                    onSaveOpenRouter = container.openRouterStore::save,
+                    onClearOpenRouter = container.openRouterStore::clear,
                     onUpdatePreferences = container.preferences::update,
                     onSaveProgress = container.libraryRepo::saveProgress,
                     onRecordSession = container.libraryRepo::recordSession,
@@ -958,6 +970,11 @@ fun DandelionDesktopApp(
                         activeCalibre = activeCalibre,
                         shelfmarkConnection = shelfmarkConn,
                         activeSuwayomi = activeSuwayomi,
+                        openRouterConfig = openRouterConfig,
+                        onSaveOpenRouter = container.openRouterStore::save,
+                        onClearOpenRouter = container.openRouterStore::clear,
+                        initialShowOpenRouterDialog = initialShowOpenRouterDialog,
+                        initialOpenRouterModelsOverride = initialOpenRouterModelsOverride,
                         updateState = updateState,
                         onCheckForUpdates = container.appUpdater::checkForUpdates,
                         onInstallUpdate = { container.appUpdater.downloadAndInstall(onRequestAppExit) },

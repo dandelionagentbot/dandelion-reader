@@ -51,10 +51,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dandelion.reader.ai.OpenRouterConfig
+import app.dandelion.reader.ai.OpenRouterModel
+import app.dandelion.reader.ai.ReaderAiController
+import app.dandelion.reader.ai.ReaderAiConversationPanel
+import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.ui.DesktopActionRow
+import app.dandelion.reader.ui.DesktopOpenRouterConfigDialog
 import app.dandelion.reader.ui.HighlighterColorPicker
 import app.dandelion.reader.ui.Ink
 import app.dandelion.reader.ui.ResizablePanelDivider
@@ -79,6 +85,7 @@ enum class ReaderLeftTab(val label: String) {
     HIGHLIGHTS("Highlights"),
     SEARCH("Search"),
     DISPLAY("Display"),
+    AI("AI Assistant"),
 }
 
 @Composable
@@ -88,6 +95,7 @@ internal fun ReaderLeftTab.localizedLabel(): String = when (this) {
     ReaderLeftTab.HIGHLIGHTS -> t("Highlights", "Resaltados")
     ReaderLeftTab.SEARCH -> t("Search", "Buscar")
     ReaderLeftTab.DISPLAY -> t("Display", "Visualización")
+    ReaderLeftTab.AI -> t("AI Assistant", "Asistente IA")
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -98,6 +106,9 @@ fun DesktopPdfReader(
     initialProgress: ReadingProgress?,
     preferences: DesktopAppPreferences,
     db: DesktopDatabase?,
+    openRouterConfig: OpenRouterConfig = OpenRouterConfig(),
+    onSaveOpenRouter: (OpenRouterConfig) -> Unit = {},
+    onClearOpenRouter: () -> Unit = {},
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onSaveProgress: (ReadingProgress) -> Unit,
     onRecordSession: (ReadingSessionEntity) -> Unit,
@@ -109,6 +120,10 @@ fun DesktopPdfReader(
     initialZoomPreset: ReaderZoomPreset = ReaderZoomPreset.ACTUAL_100,
     initialHoveredHighlightId: String? = null,
     initialEditingCommentHighlightId: String? = null,
+    initialSelectedText: String? = null,
+    initialAiStateOverride: ReaderAiState? = null,
+    initialShowOpenRouterDialog: Boolean = false,
+    initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -147,8 +162,26 @@ fun DesktopPdfReader(
     var activeSearchIdx by remember { mutableStateOf(-1) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
 
-    var selectedText by remember { mutableStateOf<String?>(null) }
-    var selectedBounds by remember { mutableStateOf<Pair<Int, List<NormalizedRect>>?>(null) }
+    var selectedText by remember { mutableStateOf<String?>(initialSelectedText) }
+    var selectedBounds by remember {
+        mutableStateOf<Pair<Int, List<NormalizedRect>>?>(
+            if (!initialSelectedText.isNullOrBlank()) {
+                ((initialProgress?.page ?: 0).coerceAtLeast(0)) to listOf(NormalizedRect(0.12f, 0.28f, 0.46f, 0.31f))
+            } else null,
+        )
+    }
+    var showOpenRouterDialog by remember { mutableStateOf(initialShowOpenRouterDialog) }
+    val aiController = remember(book.id, pdfFile) {
+        ReaderAiController(
+            scope = scope,
+            bookTitle = book.title,
+            bookAuthor = book.author,
+            totalPages = (initialProgress?.pageCount ?: 0).coerceAtLeast(0),
+            isEpub = false,
+        )
+    }
+    val liveAiState by aiController.state.collectAsState()
+    val aiState = initialAiStateOverride ?: liveAiState
     var activeHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
     var hoveredHighlight by remember { mutableStateOf<Pair<PdfHighlightEntity, Rect>?>(null) }
     var pointerOverHighlight by remember { mutableStateOf(false) }
@@ -240,6 +273,7 @@ fun DesktopPdfReader(
 
     DisposableEffect(book.id) {
         onDispose {
+            aiController.resetContext()
             WindowsPlatform.setKeepAwake(false)
             val eng = engine
             if (eng != null) {
@@ -561,7 +595,10 @@ fun DesktopPdfReader(
         }
     }
 
-    Row(
+        val textInputActive = showOpenRouterDialog || editingCommentHighlight != null || showJumpDialog ||
+            (leftPanelOpen && (leftTab == ReaderLeftTab.AI || leftTab == ReaderLeftTab.SEARCH))
+        Box(modifier = Modifier.fillMaxSize()) {
+        Row(
         modifier = Modifier
             .fillMaxSize()
             .background(backdrop)
@@ -580,7 +617,7 @@ fun DesktopPdfReader(
                         saveHighlight(pg, selectedText!!, rects)
                         true
                     }
-                    ev.isCtrlPressed && ev.key == Key.C && !selectedText.isNullOrBlank() -> {
+                    ev.isCtrlPressed && ev.key == Key.C && !selectedText.isNullOrBlank() && !textInputActive -> {
                         clipboard.setText(AnnotatedString(selectedText!!))
                         toastMessage = tr("Copied selection", "Selección copiada")
                         true
@@ -600,7 +637,9 @@ fun DesktopPdfReader(
                         onToggleFullscreen(); true
                     }
                     ev.key == Key.Escape -> {
-                        if (editingCommentHighlight != null) {
+                        if (showOpenRouterDialog) {
+                            showOpenRouterDialog = false
+                        } else if (editingCommentHighlight != null) {
                             editingCommentHighlight = null
                         } else if (selectedText != null || activeHighlight != null || hoveredHighlight != null) {
                             selectedText = null; selectedBounds = null; activeHighlight = null; hoveredHighlight = null
@@ -609,6 +648,7 @@ fun DesktopPdfReader(
                         }
                         true
                     }
+                    textInputActive -> false
                     ev.key == Key.DirectionRight || ev.key == Key.PageDown || ev.key == Key.Spacebar -> {
                         stepPage(if (isRtlMode) -1 else 1); true
                     }
@@ -669,6 +709,34 @@ fun DesktopPdfReader(
                     active = leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY,
                     onClick = { toggleLeftTab(ReaderLeftTab.DISPLAY) },
                 )
+                // AI Assistant conversation button — always shown on desktop left sidebar
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (leftPanelOpen && leftTab == ReaderLeftTab.AI) Ink.Raised else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { toggleLeftTab(ReaderLeftTab.AI) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.Sparkle,
+                        contentDescription = t("AI Assistant", "Asistente IA"),
+                        tint = if (leftPanelOpen && leftTab == ReaderLeftTab.AI || aiState.hasConversation) Ink.Accent else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    if (aiState.hasConversation) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(5.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Ink.Accent)
+                                .border(0.6.dp, Ink.Surface, CircleShape),
+                        )
+                    }
+                }
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
 
@@ -773,12 +841,44 @@ fun DesktopPdfReader(
         VerticalDivider(color = Ink.Line)
 
         // =====================================================================
-        // Docked Left Panel (TOC / Bookmarks / Search / Display) — resizable
+        // Docked Left Panel (TOC / Bookmarks / Highlights / Search / Display / AI) — resizable
         // =====================================================================
         if (leftPanelOpen) {
             var leftPanelWidthDp by remember(preferences.readerPanelWidthDp) {
                 mutableStateOf(preferences.effectiveReaderPanelWidthDp.toFloat())
             }
+            val effectivePanelWidthDp = if (leftTab == ReaderLeftTab.AI) max(leftPanelWidthDp, 384f) else leftPanelWidthDp
+            if (leftTab == ReaderLeftTab.AI) {
+                Surface(
+                    color = Ink.Surface,
+                    modifier = Modifier.width(effectivePanelWidthDp.dp).fillMaxHeight(),
+                ) {
+                    ReaderAiConversationPanel(
+                        state = aiState,
+                        config = openRouterConfig,
+                        bookTitle = book.title,
+                        currentPageZeroBased = currentPage,
+                        totalPages = pageCount,
+                        isEpub = false,
+                        onDraftChange = aiController::updateDraft,
+                        onSend = { aiController.send(openRouterConfig, currentPageOneBased = currentPage + 1, totalPagesOverride = pageCount) },
+                        onStop = aiController::stop,
+                        onResetContext = aiController::resetContext,
+                        onAttachPages = { pages ->
+                            DesktopReaderPageExtractor.extractPdfPages(pdfFile, pages)
+                                .map { att -> aiController.addAttachment(att) }
+                        },
+                        onRemoveAttachment = aiController::removeAttachment,
+                        onOpenSettings = { showOpenRouterDialog = true },
+                        onClose = {
+                            leftPanelOpen = false
+                            onUpdatePreferences { it.copy(readerLeftPanelOpen = false) }
+                        },
+                        enterSends = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
             DesktopReaderLeftPanelShell(
                 title = book.title,
                 subtitle = leftTab.localizedLabel() + if (pageCount > 0) {
@@ -796,6 +896,7 @@ fun DesktopPdfReader(
             ) {
 
                     when (leftTab) {
+                        ReaderLeftTab.AI -> {}
                         ReaderLeftTab.TOC -> {
                             if (toc.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1157,8 +1258,9 @@ fun DesktopPdfReader(
                         }
                     }
             }
+            }
             ResizablePanelDivider(
-                currentWidthDp = leftPanelWidthDp,
+                currentWidthDp = effectivePanelWidthDp,
                 minWidthDp = DesktopAppPreferences.MIN_READER_PANEL_DP.toFloat(),
                 maxWidthDp = DesktopAppPreferences.MAX_READER_PANEL_DP.toFloat(),
                 dragDirection = 1f,
@@ -1561,14 +1663,14 @@ fun DesktopPdfReader(
                 )
             }
 
-            // Selected text action pill (Highlight + Copy)
+            // Selected text action bar (Highlight + Comment + Copy + Close | Ask AI)
             if (!selectedText.isNullOrBlank() && selectedBounds != null) {
                 val (selPage, selRects) = selectedBounds!!
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = Ink.Surface,
                     border = BorderStroke(0.75.dp, Ink.Accent.copy(alpha = 0.5f)),
-                    shadowElevation = 4.dp,
+                    shadowElevation = 6.dp,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
                 ) {
                     Row(
@@ -1623,6 +1725,39 @@ fun DesktopPdfReader(
                             modifier = Modifier.size(28.dp),
                         ) {
                             Icon(Symbols.Close, t("Clear selection", "Quitar selección"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(0.75.dp)
+                                .height(20.dp)
+                                .background(Ink.Line.copy(alpha = 0.7f)),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable {
+                                    val text = selectedText.orEmpty()
+                                    val pg = selPage
+                                    selectedText = null
+                                    selectedBounds = null
+                                    aiController.seedFromSelection(text, pageOneBased = pg + 1)
+                                    leftPanelOpen = true
+                                    leftTab = ReaderLeftTab.AI
+                                    onUpdatePreferences { it.copy(readerLeftPanelOpen = true) }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Symbols.Sparkle, null, tint = Ink.Accent, modifier = Modifier.size(14.dp))
+                            Text(
+                                t("Ask AI", "Preguntar IA"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = Ink.Accent,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
@@ -1802,6 +1937,17 @@ fun DesktopPdfReader(
                 DesktopReaderToast(toastMessage!!)
             }
         }
+    }
+
+    if (showOpenRouterDialog) {
+        DesktopOpenRouterConfigDialog(
+            config = openRouterConfig,
+            onSave = onSaveOpenRouter,
+            onClear = onClearOpenRouter,
+            onDismiss = { showOpenRouterDialog = false },
+            initialModelsOverride = initialOpenRouterModelsOverride,
+        )
+    }
     }
 
     if (showJumpDialog && pageCount > 0) {

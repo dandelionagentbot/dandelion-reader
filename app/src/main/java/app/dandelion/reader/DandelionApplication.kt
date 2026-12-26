@@ -37,6 +37,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
     val connections by lazy { SecureConnectionStore(this) }
     val suwayomiConnections by lazy { SecureSuwayomiStore(this) }
     val shelfmarkConnections by lazy { SecureShelfmarkStore(this) }
+    val openRouterStore by lazy { SecureOpenRouterStore(this) }
     val preferences by lazy { Preferences(this) }
     val appThemeFlow: StateFlow<AppTheme> by lazy {
         preferences.values
@@ -98,6 +99,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
                 connections.load()
                 suwayomiConnections.load()
                 shelfmarkConnections.load()
+                openRouterStore.load()
             } finally {
                 initialized.complete(Unit)
             }

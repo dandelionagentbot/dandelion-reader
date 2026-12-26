@@ -73,4 +73,8 @@ object Symbols {
     val Play by lazy { outline("Resume", "M7 5 L19 12 L7 19 Z") }
     val Pause by lazy { outline("Pause", "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z") }
     val Drag by lazy { outline("Drag", "M9 6 H9.1 M15 6 H15.1 M9 12 H9.1 M15 12 H15.1 M9 18 H9.1 M15 18 H15.1") }
+    val Sparkle by lazy { outline("AI assistant", "M12 3 L13.9 9.1 L20 11 L13.9 12.9 L12 19 L10.1 12.9 L4 11 L10.1 9.1 Z M18.5 3.5 L19.1 5.4 L21 6 L19.1 6.6 L18.5 8.5 L17.9 6.6 L16 6 L17.9 5.4 Z") }
+    val Send by lazy { outline("Send", "M12 19 V5 M6 11 L12 5 L18 11") }
+    val Attach by lazy { outline("Attach pages", "M20 11.2 L11.5 19.7 A4.6 4.6 0 0 1 5 13.2 L13.6 4.6 A3 3 0 0 1 17.8 8.8 L9.5 17.1 A1.4 1.4 0 0 1 7.5 15.1 L15 7.6") }
+    val Terminal by lazy { outline("Python code", "M4 6 Q4 4 6 4 H18 Q20 4 20 6 V18 Q20 20 18 20 H6 Q4 20 4 18 Z M8 10 L11 12.5 L8 15 M13 15 H16.5") }
 }

@@ -12,6 +12,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.dandelion.reader.DandelionApplication
+import app.dandelion.reader.ai.OpenRouterConfig
+import app.dandelion.reader.ai.ReaderAiController
+import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.data.*
 import app.dandelion.reader.epub.EpubBook
 import app.dandelion.reader.i18n.tr
@@ -19,6 +22,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 data class ReaderDocument(val book: BookEntity, val engine: PdfEngine)
@@ -52,6 +56,17 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     val highlights = app.repository.dao.observeHighlights(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
+    val openRouterConfig = app.openRouterStore.config
+    private val aiControllerFlow = MutableStateFlow(
+        ReaderAiController(scope = viewModelScope, bookTitle = ""),
+    )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val aiState: StateFlow<ReaderAiState> = aiControllerFlow
+        .flatMapLatest { it.state }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ReaderAiState())
+    val aiController: ReaderAiController get() = aiControllerFlow.value
+    private var currentPdfFile: File? = null
+    private var currentPdfPassword: String? = null
     private var clock = 0L
     private var openJob: Job? = null
     private var searchJob: Job? = null
@@ -135,6 +150,16 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                     passwordRequired.value = false
                     passwordError.value = null
                     error.value = null
+                    currentPdfFile = null
+                    currentPdfPassword = null
+                    aiControllerFlow.value.resetContext()
+                    aiControllerFlow.value = ReaderAiController(
+                        scope = viewModelScope,
+                        bookTitle = book.title,
+                        bookAuthor = book.author,
+                        totalPages = epub.sectionCount,
+                        isEpub = true,
+                    )
                     epubDocument.value = EpubReaderDocument(book, epub)
                     openedEpub = null
                     startSessionIfNeeded(clampedSection)
@@ -165,6 +190,16 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 passwordRequired.value = false
                 passwordError.value = null
                 error.value = null
+                currentPdfFile = file
+                currentPdfPassword = password
+                aiControllerFlow.value.resetContext()
+                aiControllerFlow.value = ReaderAiController(
+                    scope = viewModelScope,
+                    bookTitle = book.title,
+                    bookAuthor = book.author,
+                    totalPages = engine.pages.size,
+                    isEpub = false,
+                )
                 document.value = ReaderDocument(book, engine)
                 opened = null
                 startSessionIfNeeded(clampedPage)
@@ -619,12 +654,37 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         selection.value = null
     }
 
+    fun saveOpenRouterConfig(config: OpenRouterConfig) {
+        viewModelScope.launch(Dispatchers.IO) { app.openRouterStore.save(config) }
+    }
+
+    fun clearOpenRouterConfig() {
+        viewModelScope.launch(Dispatchers.IO) { app.openRouterStore.clear() }
+    }
+
+    suspend fun attachAiPages(zeroBasedPages: List<Int>): Result<Unit> {
+        val epubDoc = epubDocument.value
+        if (epubDoc != null) {
+            return AndroidReaderPageExtractor.extractEpubChapters(epubDoc.epub, zeroBasedPages)
+                .map { attachment -> aiController.addAttachment(attachment) }
+        }
+        val file = currentPdfFile
+            ?: return Result.failure(IllegalStateException("PDF file is unavailable."))
+        return AndroidReaderPageExtractor.extractPdfPages(
+            context = app,
+            pdfFile = file,
+            zeroBasedPages = zeroBasedPages,
+            password = currentPdfPassword,
+        ).map { attachment -> aiController.addAttachment(attachment) }
+    }
+
     fun persist() {
         if (!progress.value.started || progress.value.pageCount <= 0) return
         app.repository.saveProgress(progress.value)
     }
 
     override fun onCleared() {
+        aiControllerFlow.value.resetContext()
         unregisterMemoryListener?.invoke()
         unregisterMemoryListener = null
         openJob?.cancel()

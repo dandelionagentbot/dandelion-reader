@@ -74,6 +74,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.dandelion.reader.ai.ReaderAiConversationPanel
 import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.ReadingMode
 import app.dandelion.reader.data.localizedLabel
@@ -150,6 +151,8 @@ fun AndroidEpubReaderScreen(
     val mode by vm.mode.collectAsStateWithLifecycle()
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
+    val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
+    val aiState by vm.aiState.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -202,6 +205,8 @@ fun AndroidEpubReaderScreen(
     var showContents by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showAiChat by rememberSaveable { mutableStateOf(false) }
+    var showOpenRouterSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showJump by rememberSaveable { mutableStateOf(false) }
     var contentsTab by rememberSaveable { mutableStateOf(0) } // 0 = TOC, 1 = Bookmarks
@@ -254,7 +259,7 @@ fun AndroidEpubReaderScreen(
     val nativeView = LocalView.current
     val bars = remember(activity, nativeView) { WindowCompat.getInsetsController(activity.window, nativeView) }
 
-    val modalActive = showSettings || showContents || showSearch || showJump || showModeMenu || activeFootnote != null
+    val modalActive = showSettings || showContents || showSearch || showJump || showModeMenu || activeFootnote != null || showAiChat || showOpenRouterSettings
     SideEffect {
         activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && !modalActive
         activity.keyboardNavEnabled = !modalActive
@@ -841,6 +846,21 @@ fun AndroidEpubReaderScreen(
                                 Text(progressLabel, color = Ink.Text, style = MaterialTheme.typography.labelLarge)
                             }
                             Spacer(Modifier.weight(1f))
+                            if (aiState.hasConversation) {
+                                IconButton(
+                                    onClick = {
+                                        controls = false
+                                        showAiChat = true
+                                    },
+                                ) {
+                                    Icon(
+                                        Symbols.Sparkle,
+                                        t("Reopen AI conversation", "Reabrir conversación de IA"),
+                                        tint = Ink.Accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                             Box {
                                 TextButton({ showModeMenu = true }) {
                                     Icon(
@@ -1428,6 +1448,38 @@ fun AndroidEpubReaderScreen(
                     },
                 ) { Text(t("Go to note", "Ir a la nota")) }
             },
+        )
+    }
+
+    if (showAiChat) {
+        ReaderSheet(dismiss = { showAiChat = false }, fixedHeight = true) {
+            ReaderAiConversationPanel(
+                state = aiState,
+                config = openRouterConfig,
+                bookTitle = doc.book.title,
+                currentPageZeroBased = sectionIndex,
+                totalPages = doc.epub.sectionCount,
+                isEpub = true,
+                onDraftChange = vm.aiController::updateDraft,
+                onSend = { vm.aiController.send(openRouterConfig, currentPageOneBased = sectionIndex + 1) },
+                onStop = vm.aiController::stop,
+                onResetContext = vm.aiController::resetContext,
+                onAttachPages = vm::attachAiPages,
+                onRemoveAttachment = vm.aiController::removeAttachment,
+                onOpenSettings = { showOpenRouterSettings = true },
+                onClose = { showAiChat = false },
+                enterSends = false,
+                modifier = Modifier.fillMaxSize().imePadding(),
+            )
+        }
+    }
+
+    if (showOpenRouterSettings) {
+        OpenRouterSettingsSheet(
+            config = openRouterConfig,
+            onSave = vm::saveOpenRouterConfig,
+            onClear = vm::clearOpenRouterConfig,
+            dismiss = { showOpenRouterSettings = false },
         )
     }
 }

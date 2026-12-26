@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.DandelionApplication
+import app.dandelion.reader.ai.OpenRouterConfig
+import app.dandelion.reader.ai.OpenRouterConfigPanel
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.AppLanguage
 import app.dandelion.reader.i18n.LocalAppLanguage
@@ -460,7 +462,9 @@ fun SettingsSheet(
     val servers by vm.servers.collectAsStateWithLifecycle()
     val shelfmarkConnection by shelfmarkVm.connection.collectAsStateWithLifecycle()
     val shelfmarkSources by shelfmarkVm.sources.collectAsStateWithLifecycle()
+    val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
     var confirmRemoveAll by remember { mutableStateOf(false) }
+    var showOpenRouterSheet by rememberSaveable { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
         Text(t("Settings", "Ajustes"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
@@ -594,6 +598,28 @@ fun SettingsSheet(
                 ActionRow(t("Edit Shelfmark", "Editar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
             }
 
+            SectionLabel(t("AI Assistant", "Asistente IA"))
+            if (!openRouterConfig.isConfigured) {
+                Text(
+                    t(
+                        "Explain selected passages, attach native PDF pages, run Python, and search the web via OpenRouter",
+                        "Explica pasajes seleccionados, adjunta páginas PDF nativas, ejecuta Python y busca en la web con OpenRouter",
+                    ),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(4.dp))
+                ActionRow(t("Configure OpenRouter", "Configurar OpenRouter"), Symbols.Sparkle) {
+                    showOpenRouterSheet = true
+                }
+            } else {
+                Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                ActionRow(t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"), Symbols.Sparkle) {
+                    showOpenRouterSheet = true
+                }
+            }
+
             GlobalSettingsSection(
                 prefs = preferences,
                 onSelectTheme = vm::appTheme,
@@ -627,6 +653,51 @@ fun SettingsSheet(
             dismissButton = { TextButton({ confirmRemoveAll = false }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
+    }
+
+    if (showOpenRouterSheet) {
+        OpenRouterSettingsSheet(
+            config = openRouterConfig,
+            onSave = vm::saveOpenRouterConfig,
+            onClear = vm::clearOpenRouterConfig,
+            dismiss = { showOpenRouterSheet = false },
+        )
+    }
+}
+
+@Composable
+fun OpenRouterSettingsSheet(
+    config: OpenRouterConfig,
+    onSave: (OpenRouterConfig) -> Unit,
+    onClear: () -> Unit,
+    dismiss: () -> Unit,
+) {
+    ReaderSheet(dismiss = dismiss, fixedHeight = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 16.dp),
+        ) {
+            Text(
+                text = t("OpenRouter AI Assistant", "Asistente IA OpenRouter"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = Ink.Text,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+            OpenRouterConfigPanel(
+                currentConfig = config,
+                onSave = onSave,
+                onClear = onClear,
+                onDismiss = dismiss,
+                securityHint = t(
+                    "Encrypted locally with Android Keystore AES-GCM.",
+                    "Cifrada localmente con Android Keystore AES-GCM.",
+                ),
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            )
+        }
     }
 }
 
