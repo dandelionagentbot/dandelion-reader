@@ -162,11 +162,18 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 page INTEGER NOT NULL,
                 colorArgb INTEGER NOT NULL,
                 text TEXT NOT NULL DEFAULT '',
+                comment TEXT NOT NULL DEFAULT '',
                 rectsJson TEXT NOT NULL,
                 createdAt INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
+        val highlightColumns = st.executeQuery("PRAGMA table_info(pdf_highlights)").use { rows ->
+            buildSet { while (rows.next()) add(rows.getString("name")) }
+        }
+        if ("comment" !in highlightColumns) {
+            st.execute("ALTER TABLE pdf_highlights ADD COLUMN comment TEXT NOT NULL DEFAULT ''")
+        }
         st.execute("CREATE INDEX IF NOT EXISTS index_pdf_highlights_bookId ON pdf_highlights(bookId)")
         st.execute("CREATE INDEX IF NOT EXISTS index_pdf_highlights_bookId_page ON pdf_highlights(bookId, page)")
 
@@ -673,6 +680,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         page = rs.getInt("page"),
                         colorArgb = rs.getInt("colorArgb"),
                         text = rs.getString("text"),
+                        comment = rs.getString("comment").orEmpty(),
                         rectsJson = rs.getString("rectsJson"),
                         createdAt = rs.getLong("createdAt"),
                     )
@@ -684,10 +692,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
 
     fun putHighlight(highlight: PdfHighlightEntity) = dbWrite(highlightsSignal) {
         val sql = """
-            INSERT INTO pdf_highlights (id, bookId, page, colorArgb, text, rectsJson, createdAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO pdf_highlights (id, bookId, page, colorArgb, text, comment, rectsJson, createdAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-                colorArgb=excluded.colorArgb, text=excluded.text, rectsJson=excluded.rectsJson
+                colorArgb=excluded.colorArgb, text=excluded.text, comment=excluded.comment, rectsJson=excluded.rectsJson
         """.trimIndent()
         conn.prepareStatement(sql).use { ps ->
             ps.setString(1, highlight.id)
@@ -695,8 +703,9 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             ps.setInt(3, highlight.page)
             ps.setInt(4, highlight.colorArgb)
             ps.setString(5, highlight.text)
-            ps.setString(6, highlight.rectsJson)
-            ps.setLong(7, highlight.createdAt)
+            ps.setString(6, highlight.comment)
+            ps.setString(7, highlight.rectsJson)
+            ps.setLong(8, highlight.createdAt)
             ps.executeUpdate()
         }
     }
@@ -704,6 +713,14 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     fun updateHighlightColor(id: String, colorArgb: Int) = dbWrite(highlightsSignal) {
         conn.prepareStatement("UPDATE pdf_highlights SET colorArgb = ? WHERE id = ?").use { ps ->
             ps.setInt(1, colorArgb)
+            ps.setString(2, id)
+            ps.executeUpdate()
+        }
+    }
+
+    fun updateHighlightComment(id: String, comment: String) = dbWrite(highlightsSignal) {
+        conn.prepareStatement("UPDATE pdf_highlights SET comment = ? WHERE id = ?").use { ps ->
+            ps.setString(1, comment)
             ps.setString(2, id)
             ps.executeUpdate()
         }

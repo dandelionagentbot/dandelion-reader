@@ -408,9 +408,13 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         viewModelScope.launch { app.preferences.pdfHighlightColor(argb) }
     }
 
-    fun addHighlight(sel: PdfSelection, colorArgb: Int = preferences.value.pdfHighlightColor) {
-        val engine = document.value?.engine ?: return
-        val pageSize = engine.pages.getOrNull(sel.page) ?: return
+    fun addHighlight(
+        sel: PdfSelection,
+        colorArgb: Int = preferences.value.pdfHighlightColor,
+        comment: String = "",
+    ): PdfHighlightEntity? {
+        val engine = document.value?.engine ?: return null
+        val pageSize = engine.pages.getOrNull(sel.page) ?: return null
         val w = pageSize.width.coerceAtLeast(1f)
         val h = pageSize.height.coerceAtLeast(1f)
         val normRects = sel.bounds.mapNotNull { r ->
@@ -420,25 +424,34 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
             val b = (r.bottom / h).coerceIn(t, 1f)
             if (ri - l > 0.0001f && b - t > 0.0001f) HighlightRect(l, t, ri, b) else null
         }
-        if (normRects.isEmpty()) return
+        if (normRects.isEmpty()) return null
         val entity = PdfHighlightEntity(
             id = java.util.UUID.randomUUID().toString(),
             bookId = id,
             page = sel.page,
             colorArgb = PdfHighlightColors.sanitizeColor(colorArgb),
             text = sel.text.replace(Regex("\\s+"), " ").trim().take(1200),
+            comment = comment.trim().take(2000),
             rectsJson = PdfHighlightCodec.encodeRects(normRects),
             createdAt = System.currentTimeMillis(),
         )
         viewModelScope.launch(Dispatchers.IO) {
             app.repository.dao.putHighlight(entity)
         }
+        return entity
     }
 
     fun updateHighlightColor(highlightId: String, colorArgb: Int) {
         val clean = PdfHighlightColors.sanitizeColor(colorArgb)
         viewModelScope.launch(Dispatchers.IO) {
             app.repository.dao.updateHighlightColor(highlightId, clean)
+        }
+    }
+
+    fun updateHighlightComment(highlightId: String, comment: String) {
+        val clean = comment.trim().take(2000)
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.updateHighlightComment(highlightId, clean)
         }
     }
 

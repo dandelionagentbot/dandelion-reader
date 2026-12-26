@@ -239,6 +239,7 @@ data class PdfHighlightEntity(
     val page: Int,
     val colorArgb: Int,
     val text: String = "",
+    val comment: String = "",
     val rectsJson: String,
     val createdAt: Long = System.currentTimeMillis(),
 )

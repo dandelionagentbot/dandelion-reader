@@ -248,11 +248,11 @@ fun DesktopBooksWorkspace(
                 val columns = if (preferences.bookGridColumns in 2..6) {
                     GridCells.Fixed(preferences.bookGridColumns)
                 } else {
-                    GridCells.Adaptive(minSize = 158.dp)
+                    GridCells.FixedSize(size = 172.dp)
                 }
                 LazyVerticalGrid(
                     columns = columns,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.Start),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                     contentPadding = PaddingValues(bottom = 28.dp),
                 ) {
@@ -1294,8 +1294,8 @@ fun DesktopShelfmarkWorkspace(
 
                     else -> {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 152.dp),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            columns = GridCells.FixedSize(size = 172.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.Start),
                             verticalArrangement = Arrangement.spacedBy(20.dp),
                             contentPadding = PaddingValues(bottom = 28.dp),
                         ) {

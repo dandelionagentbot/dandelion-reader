@@ -296,11 +296,11 @@ fun DesktopMangaWorkspace(
                     val cols = if (preferences.mangaGridColumns in 2..6) {
                         GridCells.Fixed(preferences.mangaGridColumns)
                     } else {
-                        GridCells.Adaptive(minSize = 156.dp)
+                        GridCells.FixedSize(size = 172.dp)
                     }
                     LazyVerticalGrid(
                         columns = cols,
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.Start),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
                         contentPadding = PaddingValues(bottom = 28.dp),
                     ) {
@@ -443,8 +443,8 @@ fun DesktopMangaWorkspace(
                                     }
                                     else -> {
                                         LazyVerticalGrid(
-                                            columns = GridCells.Adaptive(minSize = 148.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                            columns = GridCells.FixedSize(size = 164.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.Start),
                                             verticalArrangement = Arrangement.spacedBy(18.dp),
                                             contentPadding = PaddingValues(bottom = 28.dp),
                                         ) {

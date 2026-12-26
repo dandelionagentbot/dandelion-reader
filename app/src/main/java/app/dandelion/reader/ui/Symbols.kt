@@ -60,6 +60,7 @@ object Symbols {
     val DoublePage by lazy { outline("Double page", "M3 5 H11 V19 H3 Z M13 5 H21 V19 H13 Z") }
     val Paper by lazy { outline("Paper mode", "M5 3 H19 Q20 3 20 4 V20 Q20 21 19 21 H5 Q4 21 4 20 V4 Q4 3 5 3 Z M12 3 V21 M4 12 H20") }
     val Highlighter by lazy { outline("Highlighter", "M15.5 4.5 L19.5 8.5 L9.5 18.5 L4.5 19.5 L5.5 14.5 Z M13 7 L17 11 M4 21 H20") }
+    val Comment by lazy { outline("Comment", "M5 5 H19 Q21 5 21 7 V15 Q21 17 19 17 H10 L6 20.5 V17 H5 Q3 17 3 15 V7 Q3 5 5 5 Z M8 9.5 H16 M8 13 H13") }
     val Webtoon by lazy { outline("Webtoon", "M6 2 H18 V8 H6 Z M6 10 H18 V16 H6 Z M6 18 H18 V22 H6 Z") }
     val Bell by lazy { outline("Notifications", "M18 8 A6 6 0 0 0 6 8 C6 15 3 17 3 17 H21 C21 17 18 15 18 8 M10 20 A2 2 0 0 0 14 20") }
     val Extensions by lazy { outline("Extensions", "M4 6 H11 V13 H4 Z M13 6 H20 V13 H13 Z M4 15 H11 V20 H4 Z M16.5 14.5 V20.5 M13.5 17.5 H19.5") }
