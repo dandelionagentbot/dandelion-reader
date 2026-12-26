@@ -575,44 +575,41 @@ fun ReaderAiConversationPanel(
             when {
                 !config.isConfigured && state.messages.isEmpty() -> {
                     Box(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 20.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = Ink.Raised.copy(alpha = 0.45f),
-                            border = BorderStroke(0.75.dp, Ink.Line.copy(alpha = 0.65f)),
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            Text(
+                                text = t("Connect OpenRouter", "Conectar OpenRouter"),
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = Ink.Text,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = t(
+                                    "Add your OpenRouter API key and choose a file-capable model to get started.",
+                                    "Añade tu clave API de OpenRouter y elige un modelo compatible con archivos para empezar.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                lineHeight = 20.sp,
+                                color = Ink.Muted,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Button(
+                                onClick = onOpenSettings,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                             ) {
-                                Text(
-                                    text = t("Connect OpenRouter", "Conectar OpenRouter"),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Ink.Text,
-                                )
-                                Text(
-                                    text = t(
-                                        "Save your OpenRouter API key locally and pick a file-capable model to explain passages, attach native PDF pages, run Python, and search the web.",
-                                        "Guarda tu clave API de OpenRouter localmente y elige un modelo compatible con archivos para explicar pasajes, adjuntar páginas PDF nativas, ejecutar Python y buscar en la web.",
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    lineHeight = 20.sp,
-                                    color = Ink.Muted,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Button(
-                                    onClick = onOpenSettings,
-                                    shape = RoundedCornerShape(11.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 11.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(t("Configure OpenRouter", "Configurar OpenRouter"), style = MaterialTheme.typography.labelLarge)
-                                }
+                                Text(t("Configure OpenRouter", "Configurar OpenRouter"), style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
