@@ -36,6 +36,7 @@ fun SuwayomiConnectionScreen(
     testResult: String? = null,
     onBack: () -> Unit,
     onSwitchToBooks: (() -> Unit)? = null,
+    onUseLocalMode: (() -> Unit)? = null,
     onConnect: (
         routes: List<RouteDraft>,
         authMode: SuwayomiAuthMode,
@@ -114,6 +115,13 @@ fun SuwayomiConnectionScreen(
                     Spacer(Modifier.height(38.dp))
                 }
                 Spacer(Modifier.weight(1f))
+                if (onUseLocalMode != null) {
+                    TextButton(onUseLocalMode) {
+                        MangaModeIcon(localMode = true, tint = Ink.Accent, size = 16.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(t("Local mode", "Modo local"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 if (onSwitchToBooks != null && existing == null) {
                     TextButton(onSwitchToBooks) {
                         Icon(Symbols.Book, null, Modifier.size(16.dp), tint = Ink.Accent)

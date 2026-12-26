@@ -7,11 +7,15 @@ import java.util.zip.ZipFile
 plugins {
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.compose")
 }
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions {
+        freeCompilerArgs.add("-Xcontext-parameters")
+    }
 }
 
 val syncSharedSources by tasks.registering(Sync::class) {
@@ -19,6 +23,12 @@ val syncSharedSources by tasks.registering(Sync::class) {
         include("app/dandelion/reader/network/**")
         include("app/dandelion/reader/ai/**")
         include("app/dandelion/reader/epub/**")
+        include("app/dandelion/reader/localmanga/**")
+        exclude("app/dandelion/reader/localmanga/AndroidExtensionLoader.kt")
+        include("eu/kanade/tachiyomi/**")
+        exclude("eu/kanade/tachiyomi/util/ImageDecoder.kt")
+        include("tachiyomi/**")
+        include("mihon/**")
         include("app/dandelion/reader/data/BookFormat.kt")
         include("app/dandelion/reader/data/LocalBookMetadataExtractor.kt")
         include("app/dandelion/reader/data/LocalCoverFraming.kt")
@@ -131,7 +141,15 @@ dependencies {
     implementation("org.jetbrains.compose.ui:ui:1.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.9.0")
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.3.2")
+    implementation("io.reactivex:rxjava:1.3.8")
+    implementation("uy.kohesive.injekt:injekt-core:1.16.1")
+    implementation("org.mozilla:rhino:1.8.0")
+    implementation("de.femtopedia.dex2jar:dex-translator:2.4.39")
     implementation("org.json:json:20250517")
     implementation("net.sf.kxml:kxml2:2.3.0")
     implementation("org.xerial:sqlite-jdbc:3.53.4.0")
@@ -151,7 +169,15 @@ dependencies {
     windowsRuntimeOnly("org.jetbrains.compose.ui:ui:1.10.0")
     windowsRuntimeOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     windowsRuntimeOnly("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
-    windowsRuntimeOnly("com.squareup.okhttp3:okhttp:4.12.0")
+    windowsRuntimeOnly("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    windowsRuntimeOnly("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.9.0")
+    windowsRuntimeOnly("com.squareup.okhttp3:okhttp:5.3.2")
+    windowsRuntimeOnly("com.squareup.okhttp3:okhttp-brotli:5.3.2")
+    windowsRuntimeOnly("com.squareup.okhttp3:okhttp-zstd:5.3.2")
+    windowsRuntimeOnly("io.reactivex:rxjava:1.3.8")
+    windowsRuntimeOnly("uy.kohesive.injekt:injekt-core:1.16.1")
+    windowsRuntimeOnly("org.mozilla:rhino:1.8.0")
+    windowsRuntimeOnly("de.femtopedia.dex2jar:dex-translator:2.4.39")
     windowsRuntimeOnly("org.json:json:20250517")
     windowsRuntimeOnly("net.sf.kxml:kxml2:2.3.0")
     windowsRuntimeOnly("org.xerial:sqlite-jdbc:3.53.4.0")
@@ -165,7 +191,7 @@ dependencies {
     windowsRuntimeOnly("com.dylibso.chicory:wasi:1.7.5")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
 
@@ -221,6 +247,8 @@ tasks.register<Sync>("stageWindowsLibs") {
             "native/windows-x64/pdfium.dll",
             "ai/micropython-wasi.wasm",
             "com/dylibso/chicory/runtime/Instance.class",
+            "eu/kanade/tachiyomi/source/Source.class",
+            "com/googlecode/d2j/dex/Dex2jar.class",
             "dandelion-reader.svg",
             "dandelion-reader.png",
         )
@@ -269,8 +297,8 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.9.0"
-            description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs, Shelfmark) and Manga (Suwayomi-Server)."
+            packageVersion = "3.10.0"
+            description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs/EPUBs, Shelfmark) and Manga (Local Mihon Extensions & Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"
 

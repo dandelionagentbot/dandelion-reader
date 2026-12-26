@@ -181,7 +181,7 @@ class MangaUpdateCheckWorker(
         app.initialized.await()
         val prefs = app.preferences.values.first()
         if (!prefs.mangaNotifyNewChapters) return Result.success()
-        if (app.suwayomiConnections.connection.value == null) return Result.success()
+        if (!prefs.mangaLocalMode && app.suwayomiConnections.connection.value == null) return Result.success()
         return try {
             app.mangaRepository.refreshUpdates(notifyIfNew = true)
             Result.success()

@@ -23,6 +23,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +79,46 @@ fun sidebarIconFor(id: SidebarItemId): ImageVector = when (id) {
     SidebarItemId.UTIL_STATS -> Symbols.History
     SidebarItemId.UTIL_SERVERS -> Symbols.Server
     SidebarItemId.UTIL_SETTINGS -> Symbols.Settings
+}
+
+/**
+ * Manga icon with a subtle corner badge differentiating Local mode ("L", warm) from Server mode ("S", accent).
+ */
+@Composable
+fun DesktopMangaModeIcon(
+    localMode: Boolean,
+    tint: Color,
+    size: androidx.compose.ui.unit.Dp = 18.dp,
+    contentDescription: String? = null,
+    badgeRingColor: Color = Ink.Surface,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+        Icon(Symbols.Manga, contentDescription, tint = tint, modifier = Modifier.size(size))
+        val badgeSize = (size.value * 0.56f).coerceIn(9.5f, 12.5f).dp
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = 3.dp, y = 2.dp)
+                .size(badgeSize)
+                .clip(CircleShape)
+                .background(badgeRingColor)
+                .padding(1.dp)
+                .clip(CircleShape)
+                .background(if (localMode) Ink.Warm else Ink.Accent)
+                .clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (localMode) "L" else "S",
+                color = Ink.OnAccent,
+                fontSize = (badgeSize.value * 0.62f).sp,
+                lineHeight = (badgeSize.value * 0.68f).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 fun sidebarDestinationFor(id: SidebarItemId): DesktopDestination? = when (id) {
@@ -280,6 +321,7 @@ fun DesktopSearchBar(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    leadingIcon: ImageVector = Symbols.Search,
     onSubmit: (() -> Unit)? = null,
     submitEnabled: Boolean = value.isNotBlank(),
     submitBusy: Boolean = false,
@@ -298,7 +340,7 @@ fun DesktopSearchBar(
             .padding(start = 12.dp, end = if (onSubmit != null) 4.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Symbols.Search, null, tint = Ink.Muted, modifier = Modifier.size(15.dp))
+        Icon(leadingIcon, null, tint = Ink.Muted, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(9.dp))
         androidx.compose.foundation.text.BasicTextField(
             value = value,
@@ -745,12 +787,22 @@ fun ConfigurableLeftColumn(
                                     .clickable { onSwitchMode(m) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
-                                    contentDescription = label,
-                                    tint = if (active) Ink.Accent else Ink.Muted,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                if (m == AppMode.MANGA) {
+                                    DesktopMangaModeIcon(
+                                        localMode = preferences.mangaLocalMode,
+                                        tint = if (active) Ink.Accent else Ink.Muted,
+                                        size = 16.dp,
+                                        contentDescription = label,
+                                        badgeRingColor = Ink.Background,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Symbols.Book,
+                                        contentDescription = label,
+                                        tint = if (active) Ink.Accent else Ink.Muted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -780,12 +832,21 @@ fun ConfigurableLeftColumn(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = if (m == AppMode.BOOKS) Symbols.Book else Symbols.Manga,
-                                contentDescription = null,
-                                tint = if (active) Ink.Accent else Ink.Muted,
-                                modifier = Modifier.size(15.dp),
-                            )
+                            if (m == AppMode.MANGA) {
+                                DesktopMangaModeIcon(
+                                    localMode = preferences.mangaLocalMode,
+                                    tint = if (active) Ink.Accent else Ink.Muted,
+                                    size = 15.dp,
+                                    badgeRingColor = Ink.Background,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Symbols.Book,
+                                    contentDescription = null,
+                                    tint = if (active) Ink.Accent else Ink.Muted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = m.localizedLabel(),
@@ -865,6 +926,7 @@ fun ConfigurableLeftColumn(
                             selected = isSelected,
                             activeHighlight = accentHighlight,
                             warmAccent = cfg.id == SidebarItemId.ACTION_INCOGNITO && badges.incognito,
+                            mangaBadgeLocalMode = if (cfg.id == SidebarItemId.NAV_MANGA_LIBRARY) preferences.mangaLocalMode else null,
                             badge = badgeText,
                             onClick = {
                                 if (navDest != null) onSelectDestination(navDest)
@@ -967,6 +1029,7 @@ private fun LeftColumnButton(
     selected: Boolean,
     activeHighlight: Boolean,
     warmAccent: Boolean = false,
+    mangaBadgeLocalMode: Boolean? = null,
     badge: String? = null,
     endOuterPadding: androidx.compose.ui.unit.Dp = 8.dp,
     onClick: () -> Unit,
@@ -1000,7 +1063,11 @@ private fun LeftColumnButton(
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+            if (mangaBadgeLocalMode != null) {
+                DesktopMangaModeIcon(localMode = mangaBadgeLocalMode, tint = tint, size = 18.dp, contentDescription = label, badgeRingColor = Ink.Surface)
+            } else {
+                Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+            }
             if (badge != null) {
                 Box(
                     modifier = Modifier
@@ -1025,7 +1092,11 @@ private fun LeftColumnButton(
                 .padding(start = 17.dp, end = if (badge != null) 10.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            if (mangaBadgeLocalMode != null) {
+                DesktopMangaModeIcon(localMode = mangaBadgeLocalMode, tint = tint, size = 18.dp, badgeRingColor = Ink.Surface)
+            } else {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+            }
             Spacer(Modifier.width(10.dp))
             Text(
                 text = label,

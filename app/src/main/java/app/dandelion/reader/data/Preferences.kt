@@ -46,6 +46,7 @@ data class AppPreferences(
     val lastSync: Long = 0,
     val syncValidators: Map<String, SyncValidator> = emptyMap(),
     val appMode: AppMode = AppMode.BOOKS,
+    val mangaLocalMode: Boolean = true,
     val mangaIncognito: Boolean = false,
     val mangaShowAllShelf: Boolean = true,
     val mangaGridColumns: Int = 3,
@@ -103,6 +104,7 @@ class Preferences(context: Context) {
             lastSync = it[SYNC_TIME] ?: 0,
             syncValidators = decodeValidators(it[SYNC_VALIDATORS].orEmpty()),
             appMode = runCatching { AppMode.valueOf(it[APP_MODE].orEmpty()) }.getOrDefault(AppMode.BOOKS),
+            mangaLocalMode = it[MANGA_LOCAL_MODE] ?: true,
             mangaIncognito = it[MANGA_INCOGNITO] ?: false,
             mangaShowAllShelf = it[MANGA_SHOW_ALL_SHELF] ?: true,
             mangaGridColumns = (it[MANGA_GRID_COLUMNS] ?: 3).coerceIn(0, 4),
@@ -161,6 +163,7 @@ class Preferences(context: Context) {
     suspend fun epubMargins(value: Int) { store.edit { it[EPUB_MARGINS] = value.coerceIn(0, 2) } }
     suspend fun epubJustify(value: Boolean) { store.edit { it[EPUB_JUSTIFY] = value } }
     suspend fun appMode(value: AppMode) { store.edit { it[APP_MODE] = value.name } }
+    suspend fun mangaLocalMode(value: Boolean) { store.edit { it[MANGA_LOCAL_MODE] = value } }
     suspend fun mangaIncognito(value: Boolean) { store.edit { it[MANGA_INCOGNITO] = value } }
     suspend fun mangaNotifyNewChapters(value: Boolean) { store.edit { it[MANGA_NOTIFY_NEW_CHAPTERS] = value } }
     suspend fun mangaSelectedCategoryId(categoryId: Int?) {
@@ -253,6 +256,7 @@ class Preferences(context: Context) {
         private val SYNC_TIME = longPreferencesKey("sync_time")
         private val SYNC_VALIDATORS = stringPreferencesKey("sync_validators")
         private val APP_MODE = stringPreferencesKey("app_mode")
+        private val MANGA_LOCAL_MODE = booleanPreferencesKey("manga_local_mode")
         private val MANGA_INCOGNITO = booleanPreferencesKey("manga_incognito")
         private val MANGA_SHOW_ALL_SHELF = booleanPreferencesKey("manga_show_all_shelf")
         private val MANGA_GRID_COLUMNS = intPreferencesKey("manga_grid_columns")

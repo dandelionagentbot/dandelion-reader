@@ -45,10 +45,13 @@ class MangaDownloadWorker(
         val chapterId = inputData.getString("chapterId") ?: return@withContext Result.failure()
         val chapter = repo.dao.chapter(chapterId) ?: return@withContext Result.failure()
         val series = repo.dao.series(chapter.seriesId) ?: return@withContext Result.failure()
-        val connection = repo.store.servers.value.firstOrNull { it.id == series.serverId }
-            ?: repo.store.connection.value
-            ?: return@withContext Result.failure()
-        if (series.serverId != connection.id) {
+        val isLocalSeries = series.isLocalManga
+        val connection = if (isLocalSeries) null else {
+            repo.store.servers.value.firstOrNull { it.id == series.serverId }
+                ?: repo.store.connection.value
+                ?: return@withContext Result.failure()
+        }
+        if (!isLocalSeries && series.serverId != connection!!.id) {
             repo.dao.updateChapterDownload(chapterId, MangaChapterEntity.FAILED, null, 0L)
             repo.recomputeSeriesCounts(series.id)
             return@withContext Result.failure()
@@ -70,7 +73,42 @@ class MangaDownloadWorker(
             val totalBytes = AtomicLong(0L)
             val completedPages = AtomicInteger(0)
 
-            repo.withFailover(connection) { _, client ->
+            if (isLocalSeries) {
+                val localPages = repo.localEngine.fetchChapterPages(series.sourceId, chapter.remoteUrl, chapter.name)
+                if (localPages.isEmpty()) throw CatalogException("Chapter has no pages to download.")
+                repo.reportDownloadProgress(chapterId, 0, localPages.size)
+                val semaphore = Semaphore(CONCURRENT_PAGE_DOWNLOADS)
+                coroutineScope {
+                    for ((index, localPage) in localPages.withIndex()) {
+                        launch(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                coroutineContext.ensureActive()
+                                if (repo.chaptersDirectory.usableSpace < 16L * 1024 * 1024) {
+                                    throw InsufficientStorageException()
+                                }
+                                val pageFile = File(targetDir, String.format(Locale.US, "%04d.img", index))
+                                val bytes = if (pageFile.isFile && pageFile.length() > 0L) {
+                                    pageFile.length()
+                                } else {
+                                    repo.localEngine.downloadPageImage(series.sourceId, localPage, pageFile)
+                                }
+                                totalBytes.addAndGet(bytes)
+                                val done = completedPages.incrementAndGet()
+                                repo.reportDownloadProgress(chapterId, done, localPages.size)
+                                val now = SystemClock.elapsedRealtime()
+                                val prevNotif = lastNotification.get()
+                                if (now - started > 8_000 && now - prevNotif > 900 && lastNotification.compareAndSet(prevNotif, now)) {
+                                    try {
+                                        setForeground(notification("${series.title} · ${chapter.name}", done, localPages.size))
+                                    } catch (_: IllegalStateException) {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+            repo.withFailover(connection!!) { _, client ->
                 totalBytes.set(0L)
                 completedPages.set(0)
                 val pageUrls = client.fetchChapterPages(chapter.remoteId)
@@ -107,6 +145,7 @@ class MangaDownloadWorker(
                         }
                     }
                 }
+            }
             }
 
             repo.commitChapterDownload(chapterId, owner, targetDir, totalBytes.get())

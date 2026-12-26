@@ -2410,6 +2410,7 @@ internal class DesktopArtwork(
     val calibre: Connection?,
     val suwayomi: SuwayomiClient?,
     val shelfmark: ShelfmarkClient?,
+    val localMode: Boolean = false,
 )
 
 internal val LocalArtwork = staticCompositionLocalOf<DesktopArtwork?> { null }
@@ -2447,11 +2448,72 @@ internal fun DesktopCoverArtwork(series: RemoteMangaSeries, modifier: Modifier) 
         title = series.title,
         author = series.author,
         seedKey = series.remoteId.toString(),
-        revision = url,
+        revision = url to series.sourceId,
         modifier = modifier,
-        peek = { suwayomi?.let { cache.peekBrowse(url, it) } },
-        load = { suwayomi?.let { cache.browse(url, it) } },
+        peek = {
+            if (localMode || (suwayomi == null && url.startsWith("http", ignoreCase = true))) {
+                cache.peekLocalBrowse(url, series.sourceId)
+            } else {
+                suwayomi?.let { cache.peekBrowse(url, it) }
+            }
+        },
+        load = {
+            if (localMode || (suwayomi == null && url.startsWith("http", ignoreCase = true))) {
+                cache.localBrowse(url, series.sourceId)
+            } else {
+                suwayomi?.let { cache.browse(url, it) }
+            }
+        },
     )
+}
+
+@Composable
+internal fun DesktopRemoteIcon(
+    url: String?,
+    fallback: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier.size(26.dp),
+) {
+    val artwork = LocalArtwork.current
+    var loaded by remember(artwork, url) {
+        mutableStateOf(
+            if (url.isNullOrBlank() || artwork == null) null
+            else if (artwork.localMode || (artwork.suwayomi == null && url.startsWith("http", ignoreCase = true))) {
+                artwork.cache.peekLocalBrowse(url, null)
+            } else {
+                artwork.suwayomi?.let { artwork.cache.peekBrowse(url, it) }
+            },
+        )
+    }
+    LaunchedEffect(artwork, url) {
+        if (url.isNullOrBlank() || artwork == null) {
+            loaded = null
+            return@LaunchedEffect
+        }
+        val hit = if (artwork.localMode || (artwork.suwayomi == null && url.startsWith("http", ignoreCase = true))) {
+            artwork.cache.peekLocalBrowse(url, null) ?: artwork.cache.localBrowse(url, null)
+        } else {
+            artwork.suwayomi?.let { artwork.cache.peekBrowse(url, it) ?: artwork.cache.browse(url, it) }
+        }
+        loaded = hit
+    }
+    Box(
+        modifier = modifier.clip(RoundedCornerShape(6.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = loaded
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
+            )
+        } else {
+            Icon(fallback, null, tint = tint, modifier = Modifier.size(18.dp))
+        }
+    }
 }
 
 @Composable

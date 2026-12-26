@@ -111,14 +111,16 @@ class OpdsClientTest {
     }
     @Test fun `untrusted TLS certificates fail rather than being bypassed`() = runBlocking {
         val secure = MockWebServer()
-        val held = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        val loopback = java.net.InetAddress.getByName("127.0.0.1")
+        val held = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val certificates = okhttp3.tls.HandshakeCertificates.Builder().heldCertificate(held).build()
         secure.useHttps(certificates.sslSocketFactory(), false)
-        secure.start()
+        secure.start(loopback, 0)
         try {
             secure.enqueue(MockResponse().setBody(OpdsParserTest.fixture("index.xml")))
-            val connection = Connection(secure.url("/opds").toString(), "reader", "test-password", false)
-            assertTrue(runCatching { TrustedHttp(connection).get(connection.endpoint).close() }.exceptionOrNull() is javax.net.ssl.SSLException)
+            val connection = Connection("https://127.0.0.1:${secure.port}/opds", "reader", "test-password", false)
+            val err = runCatching { TrustedHttp(connection).get(connection.endpoint).close() }.exceptionOrNull()
+            assertTrue("Expected SSLException, got: $err", err is javax.net.ssl.SSLException)
         } finally { secure.shutdown() }
     }
 }

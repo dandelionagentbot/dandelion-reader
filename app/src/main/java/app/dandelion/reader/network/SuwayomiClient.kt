@@ -62,6 +62,7 @@ data class RemoteMangaSeries(
     val lastReadAt: Long = 0L,
     val latestChapterAt: Long = 0L,
     val categoryIds: List<Int> = emptyList(),
+    val url: String = "",
 )
 
 data class RemoteMangaChapter(
@@ -79,6 +80,7 @@ data class RemoteMangaChapter(
     val lastReadAt: Long = 0L,
     val isDownloaded: Boolean = false,
     val sourceOrder: Int = 0,
+    val url: String = "",
 )
 
 data class SuwayomiLibraryUpdateStatus(

@@ -226,6 +226,7 @@ class V120FeaturesTest {
                 LibraryDatabase.MIGRATION_6_7,
                 LibraryDatabase.MIGRATION_7_8,
                 LibraryDatabase.MIGRATION_8_9,
+                LibraryDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()

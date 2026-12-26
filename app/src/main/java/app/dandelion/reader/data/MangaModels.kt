@@ -95,7 +95,11 @@ data class MangaSeriesEntity(
     val latestChapterAt: Long = 0L,
     val preferredReaderMode: String? = null,
     val searchText: String = "",
+    val remoteUrl: String = "",
 ) {
+    val isLocalManga: Boolean
+        get() = serverId == app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
+
     val genres: List<String>
         get() = decodeGenresJson(genresJson)
 
@@ -145,6 +149,7 @@ data class MangaChapterEntity(
     val localBytes: Long = 0L,
     val serverDownloaded: Boolean = false,
     val sourceOrder: Int = 0,
+    val remoteUrl: String = "",
 ) {
     val isDownloaded: Boolean get() = localState == READY && !localPath.isNullOrBlank()
     val isDownloadActive: Boolean get() = localState == QUEUED || localState == RUNNING

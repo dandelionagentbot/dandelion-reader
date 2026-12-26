@@ -60,6 +60,7 @@ fun ShelfmarkBrowseTab(
     onSettings: () -> Unit,
     onConnectShelfmark: () -> Unit,
     onSwitchMode: ((AppMode) -> Unit)? = null,
+    mangaLocalMode: Boolean = true,
 ) {
     val connection by vm.connection.collectAsStateWithLifecycle()
     val config by vm.config.collectAsStateWithLifecycle()
@@ -96,6 +97,7 @@ fun ShelfmarkBrowseTab(
                 title = t("Browse", "Explorar"),
                 activeMode = AppMode.BOOKS,
                 onSwitchMode = onSwitchMode,
+                mangaLocalMode = mangaLocalMode,
                 trailingActions = {
                     IconButton(onSettings) {
                         Icon(Symbols.Settings, t("Settings", "Ajustes"), tint = Ink.Text, modifier = Modifier.size(22.dp))
@@ -159,6 +161,7 @@ fun ShelfmarkBrowseTab(
                         title = t("Browse", "Explorar"),
                         activeMode = AppMode.BOOKS,
                         onSwitchMode = onSwitchMode,
+                        mangaLocalMode = mangaLocalMode,
                         leadingActions = {
                             IconButton(onClick = vm::openActivitySheet) {
                                 Box {

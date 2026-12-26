@@ -62,6 +62,7 @@ fun ConnectionScreen(
     onOpenLocalPdf: (() -> Unit)? = null,
     onConnectShelfmark: (() -> Unit)? = null,
     onSwitchToManga: (() -> Unit)? = null,
+    mangaLocalMode: Boolean = true,
 ) {
     val initialRoutes = remember(existing?.id) {
         existing?.allRoutes?.map { RouteDraft(it.endpoint, it.allowHttp) } ?: listOf(RouteDraft("", false))
@@ -273,9 +274,13 @@ fun ConnectionScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Text),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                 ) {
-                    Icon(Symbols.Manga, null, Modifier.size(18.dp), tint = Ink.Accent)
+                    MangaModeIcon(localMode = mangaLocalMode, tint = Ink.Accent, size = 18.dp, badgeRingColor = Ink.Background)
                     Spacer(Modifier.width(10.dp))
-                    Text(t("Connect Suwayomi (Manga)", "Conectar Suwayomi (Manga)"), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (mangaLocalMode) t("Open Manga (Local mode)", "Abrir Manga (Modo local)")
+                        else t("Connect Suwayomi (Manga)", "Conectar Suwayomi (Manga)"),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
             if (onRemove != null) {

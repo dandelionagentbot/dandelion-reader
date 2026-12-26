@@ -9,9 +9,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dandelion.reader.data.*
 import app.dandelion.reader.i18n.*
+import app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
+import app.dandelion.reader.localmanga.LocalExtensionRepo
 import app.dandelion.reader.network.SuwayomiConnection
 import app.dandelion.reader.network.SuwayomiServerDownloadStatus
 import kotlinx.coroutines.launch
@@ -34,11 +37,27 @@ internal fun MangaSettings(
     p: DesktopAppPreferences, change: ChangeSettings, server: SuwayomiConnection?,
     categories: List<MangaCategoryEntity>, library: List<MangaSeriesWithCategories>, selectedShelf: Int?,
     repo: DesktopMangaRepository?, openServers: () -> Unit,
+    localRepos: List<LocalExtensionRepo> = emptyList(),
+    repoBusy: Boolean = false,
+    repoError: String? = null,
+    onAddLocalRepo: (String, () -> Unit) -> Unit = { _, _ -> },
+    onRemoveLocalRepo: (String) -> Unit = {},
+    onClearRepoError: () -> Unit = {},
 ) {
     val lang = LocalAppLanguage.current
     DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
-    DesktopSettingsSwitchRow(t("Incognito mode", "Modo incógnito"), t("Pause reading history and Suwayomi progress sync", "Pausa el historial y la sincronización del progreso con Suwayomi"), p.mangaIncognito) { v -> change { it.copy(mangaIncognito = v) } }
-    DesktopSettingsSwitchRow(t("New chapter notifications", "Notificaciones de nuevos capítulos"), t("Check Suwayomi periodically for new chapters", "Comprueba Suwayomi periódicamente en busca de capítulos nuevos"), p.mangaNotifyNewChapters) { v -> change { it.copy(mangaNotifyNewChapters = v) } }
+    DesktopSettingsSwitchRow(
+        t("Incognito mode", "Modo incógnito"),
+        if (p.mangaLocalMode) t("Pause reading history while browsing and reading", "Pausa el historial de lectura al explorar y leer")
+        else t("Pause reading history and Suwayomi progress sync", "Pausa el historial y la sincronización del progreso con Suwayomi"),
+        p.mangaIncognito,
+    ) { v -> change { it.copy(mangaIncognito = v) } }
+    DesktopSettingsSwitchRow(
+        t("New chapter notifications", "Notificaciones de nuevos capítulos"),
+        if (p.mangaLocalMode) t("Check installed sources periodically for new chapters", "Comprueba tus fuentes instaladas periódicamente en busca de nuevos capítulos")
+        else t("Check Suwayomi periodically for new chapters", "Comprueba Suwayomi periódicamente en busca de capítulos nuevos"),
+        p.mangaNotifyNewChapters,
+    ) { v -> change { it.copy(mangaNotifyNewChapters = v) } }
     DesktopSectionLabel(t("Fallback reader mode", "Modo de lectura alternativo"), topPadding = 12.dp)
     Text(t("Manhwa and Manhua use Webtoon. Manga reads right to left. Series overrides take priority.",
         "Manhwa y Manhua usan Webtoon. Manga se lee de derecha a izquierda. Los ajustes de cada serie tienen prioridad."), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -46,11 +65,55 @@ internal fun MangaSettings(
     CleanSegmentedTray(MangaReaderMode.entries, p.mangaReaderMode, { SharedLabels.mangaReaderMode(it.name, lang) },
         { mode -> change { it.copy(mangaReaderMode = mode) } }, Modifier.fillMaxWidth())
 
-    DesktopSectionLabel("Suwayomi")
-    DesktopActionRow(t("Manage servers", "Gestionar servidores"), Symbols.Server, server?.displayName, onClick = openServers)
-    if (server != null && repo != null) {
-        ShelfSettings(p, change, categories, library, repo)
-        MangaServerActions(repo, server.id, categories.firstOrNull { it.id == selectedShelf })
+    DesktopSectionLabel(t("Manga source mode", "Modo de fuentes de manga"))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { change { it.copy(mangaLocalMode = !p.mangaLocalMode, mangaSelectedCategoryId = null) } }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DesktopMangaModeIcon(
+            localMode = p.mangaLocalMode,
+            tint = if (p.mangaLocalMode) Ink.Accent else Ink.Muted,
+            size = 20.dp,
+            badgeRingColor = Ink.Background,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(t("Local mode", "Modo local"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+            Text(
+                t(
+                    "Run Mihon extensions directly on this computer without a Suwayomi server",
+                    "Ejecuta extensiones Mihon directamente en este ordenador sin servidor Suwayomi",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Muted,
+            )
+        }
+        Switch(p.mangaLocalMode, onCheckedChange = { v -> change { it.copy(mangaLocalMode = v, mangaSelectedCategoryId = null) } })
+    }
+
+    if (p.mangaLocalMode) {
+        LocalRepoSettings(
+            localRepos = localRepos,
+            repoBusy = repoBusy,
+            repoError = repoError,
+            onAddLocalRepo = onAddLocalRepo,
+            onRemoveLocalRepo = onRemoveLocalRepo,
+            onClearRepoError = onClearRepoError,
+        )
+        if (repo != null) {
+            ShelfSettings(p, change, categories, library, repo, localMode = true)
+            LocalMangaRefreshAction(repo, categories.firstOrNull { it.id == selectedShelf })
+        }
+    } else {
+        DesktopSectionLabel("Suwayomi")
+        DesktopActionRow(t("Manage servers", "Gestionar servidores"), Symbols.Server, server?.displayName, onClick = openServers)
+        if (server != null && repo != null) {
+            ShelfSettings(p, change, categories, library, repo, localMode = false)
+            MangaServerActions(repo, server.id, categories.firstOrNull { it.id == selectedShelf })
+        }
     }
     DesktopSectionLabel(t("Reader background", "Fondo del lector"))
     CleanSegmentedTray(MangaBackground.entries, p.mangaReaderBackground, { SharedLabels.mangaBackground(it.name, lang) },
@@ -63,7 +126,128 @@ internal fun MangaSettings(
 }
 
 @Composable
-private fun ShelfSettings(p: DesktopAppPreferences, change: ChangeSettings, categories: List<MangaCategoryEntity>, library: List<MangaSeriesWithCategories>, repo: DesktopMangaRepository) {
+private fun LocalRepoSettings(
+    localRepos: List<LocalExtensionRepo>,
+    repoBusy: Boolean,
+    repoError: String?,
+    onAddLocalRepo: (String, () -> Unit) -> Unit,
+    onRemoveLocalRepo: (String) -> Unit,
+    onClearRepoError: () -> Unit,
+) {
+    var repoUrl by remember { mutableStateOf("") }
+    DesktopSectionLabel(t("Extension repositories", "Repositorios de extensiones"), topPadding = 12.dp)
+    Text(
+        t(
+            "Add Mihon or Tachiyomi repository URLs (index.pb or index.min.json) to install sources locally.",
+            "Añade URLs de repositorios Mihon o Tachiyomi (index.pb o index.min.json) para instalar fuentes localmente.",
+        ),
+        color = Ink.Muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+            value = repoUrl,
+            onValueChange = {
+                repoUrl = it
+                if (repoError != null) onClearRepoError()
+            },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            enabled = !repoBusy,
+            label = { Text(t("Repository URL", "URL del repositorio")) },
+            placeholder = { Text("https://…/index.pb") },
+            isError = repoError != null,
+        )
+        Button(
+            enabled = repoUrl.isNotBlank() && !repoBusy,
+            shape = RoundedCornerShape(8.dp),
+            onClick = { onAddLocalRepo(repoUrl) { repoUrl = "" } },
+        ) {
+            if (repoBusy) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Ink.OnAccent)
+            } else {
+                Text(t("Add", "Añadir"))
+            }
+        }
+    }
+    repoError?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, color = Ink.Error, style = MaterialTheme.typography.bodySmall)
+    }
+    if (localRepos.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        localRepos.forEach { r ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.name, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        t("${r.extensionCount} extensions · ${r.url}", "${r.extensionCount} extensiones · ${r.url}"),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { onRemoveLocalRepo(r.url) }) {
+                    Icon(Symbols.Delete, t("Remove repository", "Eliminar repositorio"), tint = Ink.Muted, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalMangaRefreshAction(repo: DesktopMangaRepository, shelf: MangaCategoryEntity?) {
+    val scope = rememberCoroutineScope()
+    val status by repo.localUpdateStatus.collectAsState()
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    DesktopActionRow(
+        t("Check sources for updates", "Buscar novedades en fuentes"),
+        Symbols.Updates,
+        shelf?.name ?: t("All shelves", "Todas las estanterías"),
+    ) {
+        if (busy) return@DesktopActionRow
+        busy = true
+        message = null
+        scope.launch {
+            runCatching { repo.triggerLibraryUpdate(LOCAL_MANGA_SERVER_ID, shelf?.id) }
+                .onSuccess { message = tr("Checked installed sources", "Fuentes instaladas comprobadas") }
+                .onFailure { message = it.message }
+            busy = false
+        }
+    }
+    if (status.isRunning || busy) {
+        if (status.totalJobs > 0) {
+            Text(
+                t("Checking sources · ${status.finishedJobs}/${status.totalJobs}", "Comprobando fuentes · ${status.finishedJobs}/${status.totalJobs}"),
+                color = Ink.Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            LinearProgressIndicator(
+                progress = { (status.finishedJobs.toFloat() / status.totalJobs.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }
+    message?.let { Text(it, color = Ink.Muted, style = MaterialTheme.typography.bodySmall) }
+}
+
+@Composable
+private fun ShelfSettings(
+    p: DesktopAppPreferences,
+    change: ChangeSettings,
+    categories: List<MangaCategoryEntity>,
+    library: List<MangaSeriesWithCategories>,
+    repo: DesktopMangaRepository,
+    localMode: Boolean,
+) {
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -72,8 +256,20 @@ private fun ShelfSettings(p: DesktopAppPreferences, change: ChangeSettings, cate
     DesktopSectionLabel(t("Manage shelves", "Gestionar estanterías"), topPadding = 12.dp)
     DesktopSettingsSwitchRow(t("Show “All” shelf", "Mostrar estantería «Todos»"), t("Combine all categories, including hidden shelves", "Combina todas las categorías, incluidas las ocultas"), p.mangaShowAllShelf) { v -> change { it.copy(mangaShowAllShelf = v) } }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(name, { name = it.take(80); error = null }, Modifier.weight(1f), singleLine = true,
-            enabled = !creating, label = { Text(t("New shelf on Suwayomi", "Nueva estantería en Suwayomi")) }, isError = error != null)
+        OutlinedTextField(
+            name,
+            { name = it.take(80); error = null },
+            Modifier.weight(1f),
+            singleLine = true,
+            enabled = !creating,
+            label = {
+                Text(
+                    if (localMode) t("New local shelf", "Nueva estantería local")
+                    else t("New shelf on Suwayomi", "Nueva estantería en Suwayomi"),
+                )
+            },
+            isError = error != null,
+        )
         Button(enabled = name.isNotBlank() && !creating, shape = RoundedCornerShape(8.dp), onClick = {
             creating = true
             scope.launch {

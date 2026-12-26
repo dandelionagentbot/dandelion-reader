@@ -38,6 +38,7 @@ class DesktopPaths(
     val coversDir: File get() = File(appDataDir, "covers").apply { mkdirs() }
     val renderCacheDir: File get() = File(appDataDir, "render-cache").apply { mkdirs() }
     val mangaTempCacheDir: File get() = File(appDataDir, "manga-cache").apply { mkdirs() }
+    val localMangaDir: File get() = File(appDataDir, "local-manga").apply { mkdirs() }
     val fontsDir: File get() = File(appDataDir, "fonts").apply { mkdirs() }
 
     /** `<Documents>\DandelionReader\Books` */
@@ -55,6 +56,7 @@ class DesktopPaths(
         coversDir.mkdirs()
         renderCacheDir.mkdirs()
         mangaTempCacheDir.mkdirs()
+        localMangaDir.mkdirs()
         fontsDir.mkdirs()
     }
 

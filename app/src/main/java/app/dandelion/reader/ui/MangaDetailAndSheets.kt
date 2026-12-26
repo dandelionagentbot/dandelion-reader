@@ -408,6 +408,7 @@ fun MangaSeriesDetailScreen(
                             }
                             ChapterRowItem(
                                 chapter = chapter,
+                                localMode = prefs.mangaLocalMode,
                                 selected = isSelected,
                                 multiSelect = multiSelect,
                                 hapticSwipeEnabled = prefs.hapticChapterSwipe,
@@ -461,6 +462,7 @@ fun MangaSeriesDetailScreen(
         MangaDownloadSheet(
             series = series,
             chapters = detail.allChapters.ifEmpty { detail.chapters },
+            localMode = prefs.mangaLocalMode,
             onDownloadLocal = { ids -> vm.downloadChapters(ids) },
             onDownloadServer = { ids -> vm.downloadChaptersToServer(series.id, ids) },
             onDeleteLocal = { vm.deleteSeriesDownloads(series.id) },
@@ -473,6 +475,7 @@ fun MangaSeriesDetailScreen(
         MangaCategoryPickerSheet(
             categories = allCategories,
             initialSelected = detail.categoryIds,
+            localMode = prefs.mangaLocalMode,
             onSave = { selected ->
                 showCategoriesSheet = false
                 vm.updateSeriesCategories(series.id, selected)
@@ -528,6 +531,7 @@ fun MangaSeriesDetailScreen(
 @Composable
 private fun ChapterRowItem(
     chapter: MangaChapterEntity,
+    localMode: Boolean = false,
     selected: Boolean,
     multiSelect: Boolean,
     hapticSwipeEnabled: Boolean,
@@ -666,7 +670,7 @@ private fun ChapterRowItem(
                         if (chapter.scanlator.isNotBlank()) add(chapter.scanlator)
                         if (!chapter.isRead && chapter.lastPageRead > 0) add(tr("Page ${chapter.lastPageRead + 1}", "Página ${chapter.lastPageRead + 1}", lang))
                         if (chapter.isDownloaded && chapter.localBytes > 0L) add(formatBytes(chapter.localBytes))
-                        if (chapter.serverDownloaded) add(tr("On server", "En el servidor", lang))
+                        if (!localMode && chapter.serverDownloaded) add(tr("On server", "En el servidor", lang))
                     }.joinToString(" · ")
                     if (meta.isNotBlank()) {
                         Text(
@@ -713,16 +717,18 @@ private fun ChapterRowItem(
                                 onClick = { menuOpen = false; onDownload() },
                             )
                         }
-                        if (chapter.serverDownloaded) {
-                            DropdownMenuItem(
-                                text = { Text(t("Delete server download", "Eliminar descarga del servidor"), color = Ink.Error) },
-                                onClick = { menuOpen = false; onDeleteServerDownload() },
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text(t("Download on server", "Descargar en el servidor")) },
-                                onClick = { menuOpen = false; onDownloadServer() },
-                            )
+                        if (!localMode) {
+                            if (chapter.serverDownloaded) {
+                                DropdownMenuItem(
+                                    text = { Text(t("Delete server download", "Eliminar descarga del servidor"), color = Ink.Error) },
+                                    onClick = { menuOpen = false; onDeleteServerDownload() },
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text(t("Download on server", "Descargar en el servidor")) },
+                                    onClick = { menuOpen = false; onDownloadServer() },
+                                )
+                            }
                         }
                     }
                 }
@@ -742,6 +748,7 @@ private fun ChapterRowItem(
 fun MangaCategoryPickerSheet(
     categories: List<MangaCategoryEntity>,
     initialSelected: Set<Int>,
+    localMode: Boolean = false,
     onSave: (Set<Int>) -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -753,7 +760,12 @@ fun MangaCategoryPickerSheet(
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text(t("Assign shelves", "Asignar estanterías"), style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(6.dp))
-            Text(t("Synced with your Suwayomi categories", "Sincronizado con tus categorías de Suwayomi"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (localMode) t("Stored locally on this device", "Guardado en local en este dispositivo")
+                else t("Synced with your Suwayomi categories", "Sincronizado con tus categorías de Suwayomi"),
+                color = Ink.Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
             Spacer(Modifier.height(14.dp))
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
                 items(assignable, key = { it.id }) { cat ->
@@ -899,6 +911,7 @@ fun ManageShelvesSheet(
     ui: MangaLibraryUi,
     dismiss: () -> Unit,
 ) {
+    val localMode by vm.localMode.collectAsStateWithLifecycle()
     val creating by vm.creatingCategory.collectAsStateWithLifecycle()
     val createError by vm.createCategoryError.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -921,13 +934,23 @@ fun ManageShelvesSheet(
                 Switch(ui.showAllShelf, onCheckedChange = null)
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line)
-            ActionRow(t("New shelf", "Nueva estantería"), Symbols.Add, t("Create a new category on Suwayomi", "Crea una nueva categoría en Suwayomi")) {
+            ActionRow(
+                t("New shelf", "Nueva estantería"),
+                Symbols.Add,
+                if (localMode) t("Create a new local shelf on this device", "Crea una nueva estantería local en este dispositivo")
+                else t("Create a new category on Suwayomi", "Crea una nueva categoría en Suwayomi"),
+            ) {
                 vm.clearCreateCategoryError()
                 showCreateDialog = true
             }
             if (ui.allCategories.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line)
-                Text(t("Visible Suwayomi categories", "Categorías visibles de Suwayomi"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    if (localMode) t("Visible local shelves", "Estanterías locales visibles")
+                    else t("Visible Suwayomi categories", "Categorías visibles de Suwayomi"),
+                    color = Ink.Accent,
+                    style = MaterialTheme.typography.labelMedium,
+                )
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(Modifier.heightIn(max = 300.dp)) {
                     items(ui.allCategories, key = { it.id }) { cat ->
@@ -1027,6 +1050,7 @@ fun MangaSettingsSheet(
     dismiss: () -> Unit,
 ) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
+    val localRepos by vm.localRepos.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
@@ -1036,6 +1060,7 @@ fun MangaSettingsSheet(
     val context = LocalContext.current
     var showRemoveDownloads by remember { mutableStateOf(false) }
     var showServerQueue by remember { mutableStateOf(false) }
+    var showLocalRepos by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -1072,7 +1097,12 @@ fun MangaSettingsSheet(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f).padding(end = 10.dp)) {
                     Text(t("Incognito mode", "Modo incógnito"), style = MaterialTheme.typography.bodyMedium)
-                    Text(t("Pauses reading history and Suwayomi progress sync", "Pausa el historial de lectura y la sincronización de progreso con Suwayomi"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (prefs.mangaLocalMode) t("Pauses reading history while browsing and reading", "Pausa el historial de lectura al explorar y leer")
+                        else t("Pauses reading history and Suwayomi progress sync", "Pausa el historial de lectura y la sincronización de progreso con Suwayomi"),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 Switch(prefs.mangaIncognito, onCheckedChange = null)
             }
@@ -1120,75 +1150,146 @@ fun MangaSettingsSheet(
             }
             HorizontalDivider(color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
 
-            SectionLabel("Suwayomi-Server")
-            if (servers.size > 1) {
-                servers.forEach { server ->
-                    val active = server.id == connection?.id
-                    Row(
-                        Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(server.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
+            SectionLabel(t("Manga source mode", "Modo de fuentes de manga"))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(prefs.mangaLocalMode, role = Role.Switch) { enabled ->
+                        vm.setLocalMode(enabled)
+                        if (!enabled && connection == null) dismiss()
                     }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MangaModeIcon(
+                    localMode = prefs.mangaLocalMode,
+                    tint = if (prefs.mangaLocalMode) Ink.Accent else Ink.Muted,
+                    size = 22.dp,
+                    badgeRingColor = Ink.Surface,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(t("Local mode", "Modo local"), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        t(
+                            "Run Mihon extensions directly on this device without a Suwayomi server",
+                            "Ejecuta extensiones Mihon directamente en este dispositivo sin servidor Suwayomi",
+                        ),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
-            } else if (connection != null) {
-                Text(connection!!.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                val routeHint = if (connection!!.allRoutes.size > 1) t("${connection!!.endpoint} · ${connection!!.allRoutes.size} routes", "${connection!!.endpoint} · ${connection!!.allRoutes.size} rutas") else connection!!.endpoint
-                Text("$routeHint · ${connection!!.authMode.localizedLabel()}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                Switch(prefs.mangaLocalMode, onCheckedChange = null)
             }
 
-            ActionRow(t("Edit Suwayomi server", "Editar servidor Suwayomi"), Symbols.Server) { dismiss(); vm.editConnection(true) }
-            ActionRow(t("Add Suwayomi server", "Añadir servidor Suwayomi"), Symbols.Add) { dismiss(); vm.addServer(true) }
-            ActionRow(t("Manage shelves", "Gestionar estanterías"), Symbols.Shelf) { dismiss(); onManageShelves() }
             val localBytes = remember(downloadedChapters) { downloadedChapters.sumOf { it.localBytes } }
-            val removeDownloadsSub = when {
-                downloadedChapters.isNotEmpty() && serverDownloadedCount > 0 ->
-                    t(
-                        "${downloadedChapters.size} on device (${formatBytes(localBytes)}) · $serverDownloadedCount on server",
-                        "${downloadedChapters.size} en el dispositivo (${formatBytes(localBytes)}) · $serverDownloadedCount en el servidor",
-                    )
-                downloadedChapters.isNotEmpty() ->
-                    if (downloadedChapters.size == 1) t("1 chapter · ${formatBytes(localBytes)} on device", "1 capítulo · ${formatBytes(localBytes)} en el dispositivo")
-                    else t("${downloadedChapters.size} chapters · ${formatBytes(localBytes)} on device", "${downloadedChapters.size} capítulos · ${formatBytes(localBytes)} en el dispositivo")
-                serverDownloadedCount > 0 ->
-                    t("$serverDownloadedCount cached on server", "$serverDownloadedCount en caché en el servidor")
-                else -> t("Clear device or server downloads", "Borra las descargas del dispositivo o del servidor")
-            }
-            ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, removeDownloadsSub) {
-                showRemoveDownloads = true
-            }
-            val serverQueueSub = if (serverDownloadStatus.queue.isNotEmpty()) {
-                t(
-                    "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
-                    "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
-                )
-            } else {
-                t("Inspect, pause, resume, or clear server downloads", "Revisa, pausa, reanuda o vacía las descargas del servidor")
-            }
-            ActionRow(t("Server download queue", "Cola de descargas del servidor"), Symbols.Download, serverQueueSub) {
-                vm.refreshServerDownloadStatus()
-                showServerQueue = true
-            }
             val selectedShelfName = ui.visibleCategories.firstOrNull { it.id == ui.selectedCategoryId }?.name
-            val updateScopeSub = if (selectedShelfName != null) {
-                t(
-                    "Checks \"$selectedShelfName\" shelf on Suwayomi for new chapters",
-                    "Busca nuevos capítulos en la estantería «$selectedShelfName» de Suwayomi",
-                )
+
+            if (prefs.mangaLocalMode) {
+                val repoSub = if (localRepos.isEmpty()) {
+                    t("Add a repository URL to install sources", "Añade la URL de un repositorio para instalar fuentes")
+                } else if (localRepos.size == 1) {
+                    t("1 repository · ${localRepos.first().name}", "1 repositorio · ${localRepos.first().name}")
+                } else {
+                    t("${localRepos.size} repositories configured", "${localRepos.size} repositorios configurados")
+                }
+                ActionRow(t("Extension repositories", "Repositorios de extensiones"), Symbols.Extensions, repoSub) {
+                    showLocalRepos = true
+                }
+                ActionRow(t("Manage shelves", "Gestionar estanterías"), Symbols.Shelf) { dismiss(); onManageShelves() }
+                val localDlSub = if (downloadedChapters.isNotEmpty()) {
+                    if (downloadedChapters.size == 1) t("1 chapter · ${formatBytes(localBytes)} on this device", "1 capítulo · ${formatBytes(localBytes)} en este dispositivo")
+                    else t("${downloadedChapters.size} chapters · ${formatBytes(localBytes)} on this device", "${downloadedChapters.size} capítulos · ${formatBytes(localBytes)} en este dispositivo")
+                } else {
+                    t("Clear offline chapters saved on this device", "Borra los capítulos sin conexión guardados en este dispositivo")
+                }
+                ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, localDlSub) {
+                    showRemoveDownloads = true
+                }
+                val checkScopeSub = if (selectedShelfName != null) {
+                    t(
+                        "Rechecks installed sources for \"$selectedShelfName\" shelf",
+                        "Comprueba tus fuentes instaladas para la estantería «$selectedShelfName»",
+                    )
+                } else {
+                    t(
+                        "Rechecks installed sources for all series in your local library",
+                        "Comprueba tus fuentes instaladas para todas las series de tu biblioteca local",
+                    )
+                }
+                ActionRow(t("Check sources for updates", "Buscar novedades en fuentes"), Symbols.Updates, checkScopeSub) {
+                    vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
+                    dismiss()
+                }
             } else {
-                t(
-                    "Checks your full Suwayomi library for new chapters",
-                    "Busca nuevos capítulos en toda tu biblioteca de Suwayomi",
-                )
-            }
-            ActionRow(t("Trigger server library update", "Actualizar biblioteca en el servidor"), Symbols.Updates, updateScopeSub) {
-                vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
-                dismiss()
+                SectionLabel("Suwayomi-Server")
+                if (servers.size > 1) {
+                    servers.forEach { server ->
+                        val active = server.id == connection?.id
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(server.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
+                } else if (connection != null) {
+                    Text(connection!!.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    val routeHint = if (connection!!.allRoutes.size > 1) t("${connection!!.endpoint} · ${connection!!.allRoutes.size} routes", "${connection!!.endpoint} · ${connection!!.allRoutes.size} rutas") else connection!!.endpoint
+                    Text("$routeHint · ${connection!!.authMode.localizedLabel()}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+
+                ActionRow(t("Edit Suwayomi server", "Editar servidor Suwayomi"), Symbols.Server) { dismiss(); vm.editConnection(true) }
+                ActionRow(t("Add Suwayomi server", "Añadir servidor Suwayomi"), Symbols.Add) { dismiss(); vm.addServer(true) }
+                ActionRow(t("Manage shelves", "Gestionar estanterías"), Symbols.Shelf) { dismiss(); onManageShelves() }
+                val removeDownloadsSub = when {
+                    downloadedChapters.isNotEmpty() && serverDownloadedCount > 0 ->
+                        t(
+                            "${downloadedChapters.size} on device (${formatBytes(localBytes)}) · $serverDownloadedCount on server",
+                            "${downloadedChapters.size} en el dispositivo (${formatBytes(localBytes)}) · $serverDownloadedCount en el servidor",
+                        )
+                    downloadedChapters.isNotEmpty() ->
+                        if (downloadedChapters.size == 1) t("1 chapter · ${formatBytes(localBytes)} on device", "1 capítulo · ${formatBytes(localBytes)} en el dispositivo")
+                        else t("${downloadedChapters.size} chapters · ${formatBytes(localBytes)} on device", "${downloadedChapters.size} capítulos · ${formatBytes(localBytes)} en el dispositivo")
+                    serverDownloadedCount > 0 ->
+                        t("$serverDownloadedCount cached on server", "$serverDownloadedCount en caché en el servidor")
+                    else -> t("Clear device or server downloads", "Borra las descargas del dispositivo o del servidor")
+                }
+                ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, removeDownloadsSub) {
+                    showRemoveDownloads = true
+                }
+                val serverQueueSub = if (serverDownloadStatus.queue.isNotEmpty()) {
+                    t(
+                        "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
+                        "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
+                    )
+                } else {
+                    t("Inspect, pause, resume, or clear server downloads", "Revisa, pausa, reanuda o vacía las descargas del servidor")
+                }
+                ActionRow(t("Server download queue", "Cola de descargas del servidor"), Symbols.Download, serverQueueSub) {
+                    vm.refreshServerDownloadStatus()
+                    showServerQueue = true
+                }
+                val updateScopeSub = if (selectedShelfName != null) {
+                    t(
+                        "Checks \"$selectedShelfName\" shelf on Suwayomi for new chapters",
+                        "Busca nuevos capítulos en la estantería «$selectedShelfName» de Suwayomi",
+                    )
+                } else {
+                    t(
+                        "Checks your full Suwayomi library for new chapters",
+                        "Busca nuevos capítulos en toda tu biblioteca de Suwayomi",
+                    )
+                }
+                ActionRow(t("Trigger server library update", "Actualizar biblioteca en el servidor"), Symbols.Updates, updateScopeSub) {
+                    vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
+                    dismiss()
+                }
             }
 
             GlobalSettingsSection(
@@ -1208,15 +1309,15 @@ fun MangaSettingsSheet(
         RemoveMangaDownloadsSheet(
             localCount = downloadedChapters.size,
             localBytes = downloadedChapters.sumOf { it.localBytes },
-            serverCount = serverDownloadedCount,
-            hasServer = connection != null,
+            serverCount = if (prefs.mangaLocalMode) 0 else serverDownloadedCount,
+            hasServer = !prefs.mangaLocalMode && connection != null,
             onClearLocal = vm::deleteAllLocalDownloads,
             onClearServer = vm::deleteAllServerDownloads,
             dismiss = { showRemoveDownloads = false },
         )
     }
 
-    if (showServerQueue) {
+    if (showServerQueue && !prefs.mangaLocalMode) {
         ServerDownloadQueueSheet(
             status = serverDownloadStatus,
             onRefresh = vm::refreshServerDownloadStatus,
@@ -1225,6 +1326,13 @@ fun MangaSettingsSheet(
             onClear = vm::clearServerDownloader,
             onDequeue = vm::dequeueServerDownload,
             dismiss = { showServerQueue = false },
+        )
+    }
+
+    if (showLocalRepos) {
+        LocalExtensionReposSheet(
+            vm = vm,
+            dismiss = { showLocalRepos = false },
         )
     }
 }

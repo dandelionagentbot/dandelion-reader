@@ -214,10 +214,17 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 lastReadAt INTEGER NOT NULL DEFAULT 0,
                 latestChapterAt INTEGER NOT NULL DEFAULT 0,
                 preferredReaderMode TEXT,
-                searchText TEXT NOT NULL DEFAULT ''
+                searchText TEXT NOT NULL DEFAULT '',
+                remoteUrl TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
+        val mangaSeriesCols = st.executeQuery("PRAGMA table_info(manga_series)").use { rows ->
+            buildSet { while (rows.next()) add(rows.getString("name")) }
+        }
+        if ("remoteUrl" !in mangaSeriesCols) {
+            st.execute("ALTER TABLE manga_series ADD COLUMN remoteUrl TEXT NOT NULL DEFAULT ''")
+        }
         st.execute("CREATE INDEX IF NOT EXISTS idx_manga_series_server ON manga_series(serverId)")
 
         st.execute(
@@ -250,10 +257,17 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 localPath TEXT,
                 localBytes INTEGER NOT NULL DEFAULT 0,
                 serverDownloaded INTEGER NOT NULL DEFAULT 0,
-                sourceOrder INTEGER NOT NULL DEFAULT 0
+                sourceOrder INTEGER NOT NULL DEFAULT 0,
+                remoteUrl TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
+        val mangaChapterCols = st.executeQuery("PRAGMA table_info(manga_chapters)").use { rows ->
+            buildSet { while (rows.next()) add(rows.getString("name")) }
+        }
+        if ("remoteUrl" !in mangaChapterCols) {
+            st.execute("ALTER TABLE manga_chapters ADD COLUMN remoteUrl TEXT NOT NULL DEFAULT ''")
+        }
         st.execute("CREATE INDEX IF NOT EXISTS idx_manga_chapters_series ON manga_chapters(seriesId)")
 
         st.execute(
@@ -990,8 +1004,8 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                     INSERT INTO manga_series (
                         id, serverId, remoteId, title, author, artist, description, status, genresJson,
                         sourceId, sourceName, thumbnailUrl, coverPath, inLibrary, unreadCount,
-                        downloadedCount, totalChapters, lastReadAt, latestChapterAt, preferredReaderMode, searchText
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        downloadedCount, totalChapters, lastReadAt, latestChapterAt, preferredReaderMode, searchText, remoteUrl
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         title=excluded.title, author=excluded.author, artist=excluded.artist,
                         description=CASE WHEN excluded.description != '' THEN excluded.description ELSE manga_series.description END,
@@ -1005,7 +1019,8 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         lastReadAt=MAX(excluded.lastReadAt, manga_series.lastReadAt),
                         latestChapterAt=MAX(excluded.latestChapterAt, manga_series.latestChapterAt),
                         preferredReaderMode=COALESCE(excluded.preferredReaderMode, manga_series.preferredReaderMode),
-                        searchText=excluded.searchText
+                        searchText=excluded.searchText,
+                        remoteUrl=CASE WHEN excluded.remoteUrl != '' THEN excluded.remoteUrl ELSE manga_series.remoteUrl END
                 """.trimIndent()
                 conn.prepareStatement(sql).use { ps ->
                     for (s in list) {
@@ -1030,6 +1045,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         ps.setLong(19, s.latestChapterAt)
                         ps.setString(20, s.preferredReaderMode)
                         ps.setString(21, s.searchText)
+                        ps.setString(22, s.remoteUrl)
                         ps.addBatch()
                     }
                     ps.executeBatch()
@@ -1141,7 +1157,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                    s.unreadCount AS s_unreadCount, s.downloadedCount AS s_downloadedCount,
                    s.totalChapters AS s_totalChapters, s.lastReadAt AS s_lastReadAt,
                    s.latestChapterAt AS s_latestChapterAt, s.preferredReaderMode AS s_preferredReaderMode,
-                   s.searchText AS s_searchText
+                   s.searchText AS s_searchText, s.remoteUrl AS s_remoteUrl
             FROM manga_chapters c
             INNER JOIN manga_series s ON c.seriesId = s.id
             WHERE s.serverId = ? AND s.inLibrary = 1
@@ -1177,6 +1193,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         latestChapterAt = rs.getLong("s_latestChapterAt"),
                         preferredReaderMode = rs.getString("s_preferredReaderMode"),
                         searchText = rs.getString("s_searchText"),
+                        remoteUrl = rs.getString("s_remoteUrl").orEmpty(),
                     )
                     out += MangaChapterWithSeries(ch, series)
                 }
@@ -1195,8 +1212,8 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                     INSERT INTO manga_chapters (
                         id, seriesId, remoteId, name, chapterNumber, scanlator, uploadDate, fetchedAt,
                         pageCount, isRead, isBookmarked, lastPageRead, lastReadAt,
-                        localState, localPath, localBytes, serverDownloaded, sourceOrder
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        localState, localPath, localBytes, serverDownloaded, sourceOrder, remoteUrl
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         name=excluded.name, chapterNumber=excluded.chapterNumber, scanlator=excluded.scanlator,
                         uploadDate=excluded.uploadDate, fetchedAt=excluded.fetchedAt,
@@ -1206,7 +1223,8 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         localState=CASE WHEN excluded.localState != 'none' THEN excluded.localState ELSE manga_chapters.localState END,
                         localPath=COALESCE(excluded.localPath, manga_chapters.localPath),
                         localBytes=CASE WHEN excluded.localBytes > 0 THEN excluded.localBytes ELSE manga_chapters.localBytes END,
-                        serverDownloaded=excluded.serverDownloaded, sourceOrder=excluded.sourceOrder
+                        serverDownloaded=excluded.serverDownloaded, sourceOrder=excluded.sourceOrder,
+                        remoteUrl=CASE WHEN excluded.remoteUrl != '' THEN excluded.remoteUrl ELSE manga_chapters.remoteUrl END
                 """.trimIndent()
                 conn.prepareStatement(sql).use { ps ->
                     for (c in chapters) {
@@ -1228,6 +1246,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                         ps.setLong(16, c.localBytes)
                         ps.setInt(17, if (c.serverDownloaded) 1 else 0)
                         ps.setInt(18, c.sourceOrder)
+                        ps.setString(19, c.remoteUrl)
                         ps.addBatch()
                     }
                     ps.executeBatch()
@@ -1456,6 +1475,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         latestChapterAt = rs.getLong("latestChapterAt"),
         preferredReaderMode = rs.getString("preferredReaderMode"),
         searchText = rs.getString("searchText"),
+        remoteUrl = rs.getString("remoteUrl").orEmpty(),
     )
 
     private fun readMangaChapter(rs: ResultSet) = MangaChapterEntity(
@@ -1477,7 +1497,30 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         localBytes = rs.getLong("localBytes"),
         serverDownloaded = rs.getInt("serverDownloaded") != 0,
         sourceOrder = rs.getInt("sourceOrder"),
+        remoteUrl = rs.getString("remoteUrl").orEmpty(),
     )
+
+    fun querySeriesCategoryIds(seriesId: String): List<Int> = dbRead {
+        conn.prepareStatement("SELECT categoryId FROM manga_category_cross_ref WHERE seriesId = ?").use { ps ->
+            ps.setString(1, seriesId)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<Int>()
+                while (rs.next()) out += rs.getInt(1)
+                out
+            }
+        }
+    }
+
+    fun deleteMangaChapter(chapterId: String) = dbWrite(mangaSignal) {
+        conn.prepareStatement("DELETE FROM manga_chapters WHERE id = ?").use { ps ->
+            ps.setString(1, chapterId)
+            ps.executeUpdate()
+        }
+    }
+
+    fun recomputeMangaSeriesCounts(seriesId: String, lastReadAt: Long? = null) = dbWrite(mangaSignal) {
+        recomputeSeriesCounts(seriesId, lastReadAt)
+    }
 
     private fun encodeList(values: List<String>): String = JSONArray(values).toString()
 

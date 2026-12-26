@@ -7,20 +7,30 @@ import android.os.Build
 import android.util.LruCache
 import androidx.work.*
 import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.localmanga.AndroidExtensionLoader
+import app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
+import app.dandelion.reader.localmanga.LocalChapterPage
+import app.dandelion.reader.localmanga.LocalExtensionRepo
+import app.dandelion.reader.localmanga.LocalMangaEngine
+import app.dandelion.reader.localmanga.MihonInjektBootstrap
 import app.dandelion.reader.network.*
+import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 data class MangaSyncStatus(
@@ -59,6 +69,12 @@ class MangaRepository(
     val store: SecureSuwayomiStore,
     val preferences: Preferences,
     private val scope: CoroutineScope,
+    val localEngine: LocalMangaEngine = run {
+        val networkHelper = NetworkHelper(context)
+        val app = context.applicationContext as? android.app.Application
+        if (app != null) MihonInjektBootstrap.ensureInitialized(app, context.applicationContext, networkHelper)
+        LocalMangaEngine(File(context.filesDir, "local_manga"), networkHelper, AndroidExtensionLoader(context))
+    },
 ) {
     private val syncMutex = Mutex()
     private val flushMutex = Mutex()
@@ -77,6 +93,7 @@ class MangaRepository(
     private val pageCacheWrittenSinceTrim = AtomicLong(0L)
     private val lastPageCacheTrimAt = AtomicLong(0L)
     private val chapterPageUrlCache = LruCache<String, List<String>>(64)
+    private val localChapterPagesCache = LruCache<String, List<LocalChapterPage>>(64)
     private val chapterPageFetchesInFlight = ConcurrentHashMap<String, Deferred<List<String>>>()
     private val downloadOwners = HashMap<String, String>()
     private var refreshJob: Job? = null
@@ -84,6 +101,41 @@ class MangaRepository(
     private val coversInFlight = ConcurrentHashMap.newKeySet<String>()
     private val pageFetchesInFlight = ConcurrentHashMap<String, Deferred<File>>()
     private val browseThumbsInFlight = ConcurrentHashMap<String, Deferred<File?>>()
+
+    val localRepos get() = localEngine.repos
+
+    suspend fun isLocalMode(): Boolean =
+        runCatching { preferences.values.first().mangaLocalMode }.getOrDefault(true)
+
+    suspend fun ensureLocalReady() = withContext(Dispatchers.IO) {
+        localEngine.ensureLoaded()
+        ensureDefaultLocalShelf()
+    }
+
+    suspend fun ensureDefaultLocalShelf() = withContext(Dispatchers.IO) {
+        if (dao.categories(LOCAL_MANGA_SERVER_ID).isEmpty()) {
+            dao.upsertCategories(
+                listOf(
+                    MangaCategoryEntity(
+                        serverId = LOCAL_MANGA_SERVER_ID,
+                        id = 0,
+                        name = tr("Default", "Predeterminada"),
+                        sortOrder = 0,
+                        isDefault = true,
+                        hidden = false,
+                    ),
+                ),
+            )
+        }
+    }
+
+    suspend fun addLocalExtensionRepo(rawUrl: String): LocalExtensionRepo = withContext(Dispatchers.IO) {
+        localEngine.addRepository(rawUrl)
+    }
+
+    suspend fun removeLocalExtensionRepo(repoUrl: String) = withContext(Dispatchers.IO) {
+        localEngine.removeRepository(repoUrl)
+    }
 
     private val mutableSync = MutableStateFlow(MangaSyncStatus())
     val sync = mutableSync.asStateFlow()
@@ -288,15 +340,21 @@ class MangaRepository(
 
     @Synchronized fun refreshLibrary(userInitiated: Boolean = false) {
         if (refreshJob?.isActive == true || mutableSync.value.active) return
-        if (store.connection.value == null) return
         mutableSync.value = MangaSyncStatus(active = true)
         refreshJob = scope.launch {
             try {
-                synchronizeLibrary(awaitCovers = false)
-                if (userInitiated) {
-                    val notify = runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
-                    if (notify) {
-                        runCatching { refreshUpdates(notifyIfNew = true) }
+                val local = isLocalMode()
+                if (local) {
+                    val notify = userInitiated && runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
+                    refreshLocalLibraryFromSources(categoryId = null, notifyOnFinish = notify)
+                } else {
+                    if (store.connection.value == null) return@launch
+                    synchronizeLibrary(awaitCovers = false)
+                    if (userInitiated) {
+                        val notify = runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
+                        if (notify) {
+                            runCatching { refreshUpdates(notifyIfNew = true) }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -304,12 +362,98 @@ class MangaRepository(
             } catch (t: Throwable) {
                 mutableSync.value = MangaSyncStatus(
                     active = false,
-                    error = if (t is Exception) LibraryRepository.userMessage(t) else "Could not refresh Suwayomi library.",
+                    error = if (t is Exception) LibraryRepository.userMessage(t) else "Could not refresh library.",
                     needsAuthentication = t is AuthenticationException,
                 )
             } finally {
                 if (mutableSync.value.active) mutableSync.value = MangaSyncStatus()
             }
+        }
+    }
+
+    suspend fun refreshLocalLibraryFromSources(
+        categoryId: Int? = null,
+        notifyOnFinish: Boolean = false,
+    ): Int = syncMutex.withLock {
+        mutableSync.value = MangaSyncStatus(active = true)
+        try {
+            withContext(Dispatchers.IO) {
+                ensureLocalReady()
+                val allInLib = dao.allSeriesForServer(LOCAL_MANGA_SERVER_ID).filter { it.inLibrary }
+                val targets = if (categoryId != null) {
+                    allInLib.filter { s -> categoryId in dao.seriesCategoryIds(s.id) }
+                } else {
+                    allInLib
+                }
+                if (targets.isEmpty()) {
+                    preferences.mangaSynced(LOCAL_MANGA_SERVER_ID)
+                    mutableSync.value = MangaSyncStatus(active = false, count = 0)
+                    mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus()
+                    return@withContext 0
+                }
+
+                val finished = AtomicInteger(0)
+                val failed = AtomicInteger(0)
+                val total = targets.size
+                val newlyDetected = java.util.Collections.synchronizedList(ArrayList<NewChapterNotificationItem>())
+                mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus(
+                    isRunning = true,
+                    totalJobs = total,
+                    finishedJobs = 0,
+                    failedJobs = 0,
+                )
+
+                val sem = Semaphore(3)
+                coroutineScope {
+                    for (series in targets) {
+                        launch(Dispatchers.IO) {
+                            sem.withPermit {
+                                currentCoroutineContext().ensureActive()
+                                try {
+                                    val added = refreshLocalSeriesDetailInternal(series).second
+                                    if (added.isNotEmpty()) newlyDetected.addAll(added)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    failed.incrementAndGet()
+                                } finally {
+                                    val done = finished.incrementAndGet()
+                                    mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus(
+                                        isRunning = done < total,
+                                        totalJobs = total,
+                                        finishedJobs = done,
+                                        failedJobs = failed.get(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus()
+                preferences.mangaSynced(LOCAL_MANGA_SERVER_ID)
+                mutableSync.value = MangaSyncStatus(active = false, count = targets.size)
+
+                val snapshot = ArrayList(newlyDetected)
+                if (notifyOnFinish && snapshot.isNotEmpty() && snapshot.size <= 25) {
+                    val notifyEnabled = runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
+                    if (notifyEnabled) {
+                        MangaUpdateNotifier.notifyNewChapters(context, snapshot)
+                    }
+                }
+                snapshot.size
+            }
+        } catch (e: CancellationException) {
+            mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus()
+            mutableSync.value = MangaSyncStatus()
+            throw e
+        } catch (t: Throwable) {
+            mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus()
+            mutableSync.value = MangaSyncStatus(
+                active = false,
+                error = if (t is Exception) LibraryRepository.userMessage(t) else "Could not check sources for updates.",
+            )
+            0
         }
     }
 
@@ -416,6 +560,10 @@ class MangaRepository(
     }
 
     suspend fun triggerServerLibraryUpdate(categoryId: Int? = null, notifyOnFinish: Boolean = false) = withContext(Dispatchers.IO) {
+        if (isLocalMode()) {
+            refreshLocalLibraryFromSources(categoryId = categoryId, notifyOnFinish = notifyOnFinish)
+            return@withContext
+        }
         val connection = store.connection.value ?: return@withContext
         withFailover(connection) { _, client ->
             client.triggerLibraryUpdate(categoryId?.let { listOf(it) })
@@ -468,6 +616,7 @@ class MangaRepository(
     }
 
     suspend fun fetchServerDownloadStatus(): SuwayomiServerDownloadStatus = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext SuwayomiServerDownloadStatus()
         val connection = store.connection.value ?: return@withContext SuwayomiServerDownloadStatus()
         val status = withFailover(connection) { _, client -> client.fetchDownloadStatus() }
         mutableServerDownloadStatus.value = status
@@ -475,24 +624,28 @@ class MangaRepository(
     }
 
     suspend fun startServerDownloader(): SuwayomiServerDownloadStatus = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext SuwayomiServerDownloadStatus()
         val connection = store.connection.value ?: return@withContext SuwayomiServerDownloadStatus()
         withFailover(connection) { _, client -> client.startServerDownloader() }
         fetchServerDownloadStatus().also { if (it.queue.isNotEmpty()) pollServerDownloadsBriefly(null) }
     }
 
     suspend fun stopServerDownloader(): SuwayomiServerDownloadStatus = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext SuwayomiServerDownloadStatus()
         val connection = store.connection.value ?: return@withContext SuwayomiServerDownloadStatus()
         withFailover(connection) { _, client -> client.stopServerDownloader() }
         fetchServerDownloadStatus()
     }
 
     suspend fun clearServerDownloader(): SuwayomiServerDownloadStatus = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext SuwayomiServerDownloadStatus()
         val connection = store.connection.value ?: return@withContext SuwayomiServerDownloadStatus()
         withFailover(connection) { _, client -> client.clearServerDownloader() }
         fetchServerDownloadStatus()
     }
 
     suspend fun dequeueServerDownloads(chapterRemoteIds: List<Int>): SuwayomiServerDownloadStatus = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext SuwayomiServerDownloadStatus()
         val connection = store.connection.value ?: return@withContext SuwayomiServerDownloadStatus()
         withFailover(connection) { _, client -> client.dequeueServerDownloads(chapterRemoteIds) }
         fetchServerDownloadStatus()
@@ -515,6 +668,9 @@ class MangaRepository(
     }
 
     suspend fun refreshUpdates(notifyIfNew: Boolean = true): Int = withContext(Dispatchers.IO) {
+        if (isLocalMode()) {
+            return@withContext refreshLocalLibraryFromSources(categoryId = null, notifyOnFinish = notifyIfNew)
+        }
         val connection = store.connection.value ?: return@withContext 0
         val existingChapterIds = dao.allChapterIdsForServer(connection.id).toSet()
         val updates = withFailover(connection) { _, client ->
@@ -555,8 +711,17 @@ class MangaRepository(
 
     suspend fun refreshSeriesDetail(seriesId: String, refreshOnline: Boolean = false): MangaSeriesEntity? =
         withContext(Dispatchers.IO) {
-            val connection = store.connection.value ?: return@withContext dao.series(seriesId)
             val current = dao.series(seriesId) ?: return@withContext null
+            if (current.isLocalManga) {
+                if (!refreshOnline && dao.chapters(seriesId).isNotEmpty()) {
+                    if (current.thumbnailUrl != null && current.coverPath == null) {
+                        scope.launch(Dispatchers.IO) { cacheLocalCover(current) }
+                    }
+                    return@withContext current
+                }
+                return@withContext refreshLocalSeriesDetailInternal(current).first
+            }
+            val connection = store.connection.value ?: return@withContext current
             val (client, detail, remoteChapters) = withFailover(connection) { _, suwayomi ->
                 val (d, chs) = suwayomi.fetchMangaAndChapters(current.remoteId, refreshOnline = refreshOnline)
                 Triple(suwayomi, d, chs)
@@ -622,9 +787,106 @@ class MangaRepository(
             updated
         }
 
+    private suspend fun refreshLocalSeriesDetailInternal(
+        current: MangaSeriesEntity,
+    ): Pair<MangaSeriesEntity, List<NewChapterNotificationItem>> {
+        val (detail, remoteChapters) = localEngine.fetchMangaDetailAndChapters(
+            sourceId = current.sourceId,
+            mangaUrl = current.remoteUrl,
+            fallbackTitle = current.title,
+        )
+        val existingChapters = dao.chapters(current.id)
+        val existingById = existingChapters.associateBy { it.id }
+        val existingByUrl = existingChapters.filter { it.remoteUrl.isNotBlank() }.associateBy { it.remoteUrl }
+        val hadChaptersBefore = existingChapters.isNotEmpty()
+        val newlyAdded = ArrayList<NewChapterNotificationItem>()
+
+        val mergedChapters = remoteChapters.map { ch ->
+            val cid = mangaChapterId(LOCAL_MANGA_SERVER_ID, ch.remoteId)
+            val existing = existingById[cid] ?: ch.url.takeIf { it.isNotBlank() }?.let { existingByUrl[it] }
+            val effectiveId = existing?.id ?: cid
+            val entity = MangaChapterEntity(
+                id = effectiveId,
+                seriesId = current.id,
+                remoteId = existing?.remoteId ?: ch.remoteId,
+                name = ch.name,
+                chapterNumber = ch.chapterNumber,
+                scanlator = ch.scanlator,
+                uploadDate = ch.uploadDate,
+                fetchedAt = existing?.fetchedAt?.takeIf { it > 0L } ?: ch.fetchedAt,
+                pageCount = maxOf(ch.pageCount, existing?.pageCount ?: 0),
+                isRead = existing?.isRead ?: false,
+                isBookmarked = existing?.isBookmarked ?: false,
+                lastPageRead = existing?.lastPageRead ?: 0,
+                lastReadAt = existing?.lastReadAt ?: 0L,
+                localState = existing?.localState ?: MangaChapterEntity.NONE,
+                localPath = existing?.localPath,
+                localBytes = existing?.localBytes ?: 0L,
+                serverDownloaded = false,
+                sourceOrder = ch.sourceOrder,
+                remoteUrl = ch.url.ifBlank { existing?.remoteUrl.orEmpty() },
+            )
+            if (hadChaptersBefore && existing == null && !entity.isRead) {
+                newlyAdded += NewChapterNotificationItem(
+                    seriesId = current.id,
+                    seriesTitle = detail.title.ifBlank { current.title },
+                    chapterId = entity.id,
+                    chapterName = entity.name,
+                )
+            }
+            entity
+        }
+        if (mergedChapters.isNotEmpty()) {
+            dao.upsertChapters(mergedChapters)
+            val activeIds = mergedChapters.mapTo(HashSet()) { it.id }
+            for (oldCh in existingChapters) {
+                if (oldCh.id !in activeIds && oldCh.localState == MangaChapterEntity.NONE) {
+                    dao.deleteChapter(oldCh.id)
+                }
+            }
+        }
+        val unread = mergedChapters.count { !it.isRead }
+        val localDl = mergedChapters.count { it.localState == MangaChapterEntity.READY }
+        val latestUpload = mergedChapters.maxOfOrNull { maxOf(it.uploadDate, it.fetchedAt) } ?: detail.latestChapterAt
+        val lastRead = maxOf(current.lastReadAt, mergedChapters.maxOfOrNull { it.lastReadAt } ?: 0L)
+        val resolvedTitle = detail.title.ifBlank { current.title }
+        val resolvedAuthor = detail.author.ifBlank { current.author }
+        val resolvedArtist = detail.artist.ifBlank { current.artist }
+        val resolvedGenres = detail.genres.ifEmpty { current.genres }
+        val resolvedSourceName = detail.sourceName.ifBlank { current.sourceName }
+        val nextThumb = detail.thumbnailUrl ?: current.thumbnailUrl
+        val thumbChanged = nextThumb != null && nextThumb != current.thumbnailUrl
+        val updated = current.copy(
+            title = resolvedTitle,
+            author = resolvedAuthor,
+            artist = resolvedArtist,
+            description = detail.description.ifBlank { current.description },
+            status = if (detail.status != "UNKNOWN") detail.status else current.status,
+            genresJson = encodeGenresJson(resolvedGenres),
+            sourceId = detail.sourceId.ifBlank { current.sourceId },
+            sourceName = resolvedSourceName,
+            thumbnailUrl = nextThumb,
+            unreadCount = if (mergedChapters.isNotEmpty()) unread else current.unreadCount,
+            downloadedCount = localDl,
+            totalChapters = if (mergedChapters.isNotEmpty()) mergedChapters.size else current.totalChapters,
+            lastReadAt = lastRead,
+            latestChapterAt = maxOf(latestUpload, current.latestChapterAt),
+            searchText = buildMangaSearchText(resolvedTitle, resolvedAuthor, resolvedArtist, resolvedGenres, resolvedSourceName),
+            remoteUrl = detail.url.ifBlank { current.remoteUrl },
+        )
+        dao.upsertSingleSeries(updated)
+        if (updated.thumbnailUrl != null && (updated.coverPath == null || thumbChanged || updated.coverPath != coverFile(updated).path)) {
+            scope.launch(Dispatchers.IO) { cacheLocalCover(updated) }
+        }
+        return updated to newlyAdded
+    }
+
     suspend fun ensureRemoteSeriesSaved(remote: RemoteMangaSeries): MangaSeriesEntity = withContext(Dispatchers.IO) {
-        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
-        val sid = mangaSeriesId(connection.id, remote.remoteId)
+        val local = isLocalMode()
+        val scopeServerId = if (local) LOCAL_MANGA_SERVER_ID else {
+            store.connection.value?.id ?: throw CatalogException("No Suwayomi server connected.")
+        }
+        val sid = mangaSeriesId(scopeServerId, remote.remoteId)
         val existing = dao.series(sid)
         val entity = existing?.copy(
             title = remote.title.ifBlank { existing.title },
@@ -635,9 +897,10 @@ class MangaRepository(
             sourceName = remote.sourceName.ifBlank { existing.sourceName },
             thumbnailUrl = remote.thumbnailUrl ?: existing.thumbnailUrl,
             inLibrary = remote.inLibrary || existing.inLibrary,
+            remoteUrl = remote.url.ifBlank { existing.remoteUrl },
         ) ?: MangaSeriesEntity(
             id = sid,
-            serverId = connection.id,
+            serverId = scopeServerId,
             remoteId = remote.remoteId,
             title = remote.title,
             author = remote.author,
@@ -652,6 +915,7 @@ class MangaRepository(
             unreadCount = remote.unreadCount,
             totalChapters = remote.totalChapters,
             searchText = buildMangaSearchText(remote.title, remote.author, remote.artist, remote.genres, remote.sourceName),
+            remoteUrl = remote.url,
         )
         dao.upsertSingleSeries(entity)
         entity
@@ -662,8 +926,24 @@ class MangaRepository(
         inLibrary: Boolean,
         categoryIds: Set<Int>? = null,
     ) = withContext(Dispatchers.IO) {
-        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val series = dao.series(seriesId) ?: return@withContext
+        if (series.isLocalManga) {
+            ensureDefaultLocalShelf()
+            dao.setInLibrary(seriesId, inLibrary)
+            if (inLibrary) {
+                val chosen = categoryIds?.takeIf { it.isNotEmpty() }
+                    ?: dao.categories(LOCAL_MANGA_SERVER_ID).firstOrNull { it.isDefault }?.let { setOf(it.id) }
+                    ?: emptySet()
+                dao.deleteCrossRefsForSeries(seriesId)
+                if (chosen.isNotEmpty()) {
+                    dao.upsertCategoryCrossRefs(chosen.map { MangaCategoryCrossRef(seriesId, it) })
+                }
+            } else {
+                dao.deleteCrossRefsForSeries(seriesId)
+            }
+            return@withContext
+        }
+        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         withFailover(connection) { _, client ->
             client.updateMangaInLibrary(series.remoteId, inLibrary)
             if (inLibrary && categoryIds != null) {
@@ -687,8 +967,17 @@ class MangaRepository(
     }
 
     suspend fun updateSeriesCategories(seriesId: String, selectedCategoryIds: Set<Int>) = withContext(Dispatchers.IO) {
-        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val series = dao.series(seriesId) ?: return@withContext
+        if (series.isLocalManga) {
+            ensureDefaultLocalShelf()
+            if (!series.inLibrary) dao.setInLibrary(seriesId, true)
+            dao.deleteCrossRefsForSeries(seriesId)
+            if (selectedCategoryIds.isNotEmpty()) {
+                dao.upsertCategoryCrossRefs(selectedCategoryIds.map { MangaCategoryCrossRef(seriesId, it) })
+            }
+            return@withContext
+        }
+        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val existingIds = dao.seriesCategoryIds(seriesId).toSet()
         val add = (selectedCategoryIds - existingIds).toList()
         val remove = (existingIds - selectedCategoryIds).toList()
@@ -708,13 +997,29 @@ class MangaRepository(
     }
 
     suspend fun setCategoryHidden(categoryId: Int, hidden: Boolean) = withContext(Dispatchers.IO) {
-        val serverId = store.connection.value?.id ?: return@withContext
+        val serverId = if (isLocalMode()) LOCAL_MANGA_SERVER_ID else (store.connection.value?.id ?: return@withContext)
         dao.setCategoryHidden(serverId, categoryId, hidden)
     }
 
     suspend fun createCategory(name: String): MangaCategoryEntity = withContext(Dispatchers.IO) {
         val trimmed = name.trim()
         require(trimmed.isNotBlank()) { "Shelf name cannot be empty." }
+        if (isLocalMode()) {
+            ensureDefaultLocalShelf()
+            val existing = dao.categories(LOCAL_MANGA_SERVER_ID)
+            val nextId = (existing.maxOfOrNull { it.id } ?: 0) + 1
+            val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
+            val entity = MangaCategoryEntity(
+                serverId = LOCAL_MANGA_SERVER_ID,
+                id = nextId,
+                name = trimmed,
+                sortOrder = nextOrder,
+                isDefault = false,
+                hidden = false,
+            )
+            dao.upsertCategories(listOf(entity))
+            return@withContext entity
+        }
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val created = withFailover(connection) { _, client -> client.createCategory(trimmed) }
         val existingById = dao.categories(connection.id).associateBy { it.id }
@@ -777,6 +1082,7 @@ class MangaRepository(
                 dao.updateChaptersBookmarkedChunked(listOf(chapterId), nextBookmarked)
             }
             recomputeSeriesCounts(series.id, touchLastReadAt = if (isRead != null || lastPageRead != null) now else null)
+            if (series.isLocalManga) return@withLock
 
             val connection = store.servers.value.firstOrNull { it.id == series.serverId } ?: store.connection.value
             val synced = if (connection != null) {
@@ -824,6 +1130,7 @@ class MangaRepository(
         if (isRead != null) dao.updateChaptersReadChunked(chapters.map { it.id }, isRead)
         if (isBookmarked != null) dao.updateChaptersBookmarkedChunked(chapters.map { it.id }, isBookmarked)
         recomputeSeriesCounts(seriesId)
+        if (series.isLocalManga) return@withContext
 
         val connection = store.servers.value.firstOrNull { it.id == series.serverId } ?: store.connection.value
         val synced = if (connection != null) {
@@ -950,11 +1257,13 @@ class MangaRepository(
     }
 
     suspend fun fetchSources(): List<RemoteMangaSource> = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext localEngine.fetchSources()
         val connection = store.connection.value ?: return@withContext emptyList()
         withFailover(connection) { _, client -> client.fetchSources() }
     }
 
     suspend fun fetchExtensions(refreshOnline: Boolean = false): List<RemoteMangaExtension> = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext localEngine.fetchExtensions(refreshOnline = refreshOnline)
         val connection = store.connection.value ?: return@withContext emptyList()
         withFailover(connection) { _, client -> client.fetchExtensions(refreshOnline = refreshOnline) }
     }
@@ -965,6 +1274,13 @@ class MangaRepository(
         update: Boolean? = null,
         uninstall: Boolean? = null,
     ): RemoteMangaExtension? = withContext(Dispatchers.IO) {
+        if (isLocalMode()) {
+            return@withContext when {
+                uninstall == true -> localEngine.uninstallExtension(pkgName)
+                install == true || update == true -> localEngine.installOrUpdateExtension(pkgName)
+                else -> null
+            }
+        }
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         withFailover(connection) { _, client ->
             client.updateExtension(pkgName = pkgName, install = install, update = update, uninstall = uninstall)
@@ -973,6 +1289,11 @@ class MangaRepository(
 
     suspend fun updateAllExtensions(pkgNames: List<String>): List<RemoteMangaExtension> = withContext(Dispatchers.IO) {
         if (pkgNames.isEmpty()) return@withContext emptyList()
+        if (isLocalMode()) {
+            return@withContext pkgNames.mapNotNull { pkg ->
+                runCatching { localEngine.installOrUpdateExtension(pkg) }.getOrNull()
+            }
+        }
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         withFailover(connection) { _, client ->
             client.updateExtensions(pkgNames = pkgNames, update = true)
@@ -980,7 +1301,7 @@ class MangaRepository(
     }
 
     suspend fun enqueueServerChapterDownloads(seriesId: String, chapterIds: List<String>) = withContext(Dispatchers.IO) {
-        if (chapterIds.isEmpty()) return@withContext
+        if (chapterIds.isEmpty() || isLocalMode()) return@withContext
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val chapters = chapterIds.mapNotNull { dao.chapter(it) }
         if (chapters.isEmpty()) return@withContext
@@ -992,7 +1313,7 @@ class MangaRepository(
     }
 
     suspend fun deleteServerChapterDownloads(seriesId: String, chapterIds: List<String>) = withContext(Dispatchers.IO) {
-        if (chapterIds.isEmpty()) return@withContext
+        if (chapterIds.isEmpty() || isLocalMode()) return@withContext
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val chapters = chapterIds.mapNotNull { dao.chapter(it) }
         if (chapters.isEmpty()) return@withContext
@@ -1004,12 +1325,58 @@ class MangaRepository(
         runCatching { refreshSeriesDetail(seriesId, refreshOnline = false) }
     }
 
+    suspend fun previewMigrationTarget(remote: RemoteMangaSeries): MigrationPreview = withContext(Dispatchers.IO) {
+        if (isLocalMode()) {
+            val (detail, chapters) = localEngine.fetchMangaDetailAndChapters(remote.sourceId, remote.url, remote.title)
+            return@withContext MigrationPreview(detail, chapters)
+        }
+        previewMigrationTarget(remote.remoteId)
+    }
+
     suspend fun previewMigrationTarget(remoteMangaId: Int): MigrationPreview = withContext(Dispatchers.IO) {
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         withFailover(connection) { _, client ->
             val (detail, chapters) = client.fetchMangaAndChapters(remoteMangaId, refreshOnline = true)
             MigrationPreview(detail, chapters)
         }
+    }
+
+    suspend fun migrateSeries(
+        sourceSeriesId: String,
+        target: RemoteMangaSeries,
+        options: MigrationOptions = MigrationOptions(),
+    ): MangaSeriesEntity = withContext(Dispatchers.IO) {
+        val oldSeries = dao.series(sourceSeriesId) ?: throw CatalogException("Source series not found.")
+        if (oldSeries.isLocalManga || isLocalMode()) {
+            val oldCategories = dao.seriesCategoryIds(sourceSeriesId).distinct()
+            val oldChapters = dao.chapters(sourceSeriesId)
+            val savedTarget = ensureRemoteSeriesSaved(target.copy(inLibrary = true))
+            val refreshed = refreshLocalSeriesDetailInternal(savedTarget).first
+            dao.setInLibrary(refreshed.id, true)
+            if (options.copyCategories && oldCategories.isNotEmpty()) {
+                dao.deleteCrossRefsForSeries(refreshed.id)
+                dao.upsertCategoryCrossRefs(oldCategories.map { MangaCategoryCrossRef(refreshed.id, it) })
+            }
+            if (options.copyProgress && oldChapters.isNotEmpty()) {
+                val targetChapters = dao.chapters(refreshed.id)
+                val readNums = oldChapters.filter { it.isRead && it.chapterNumber >= 0f }.map { it.chapterNumber }.toSet()
+                val bookmarkedNums = oldChapters.filter { it.isBookmarked && it.chapterNumber >= 0f }.map { it.chapterNumber }.toSet()
+                val readIds = targetChapters.filter { !it.isRead && it.chapterNumber >= 0f && it.chapterNumber in readNums }.map { it.id }
+                if (readIds.isNotEmpty()) dao.updateChaptersReadChunked(readIds, true)
+                val bmIds = targetChapters.filter { !it.isBookmarked && it.chapterNumber >= 0f && it.chapterNumber in bookmarkedNums }.map { it.id }
+                if (bmIds.isNotEmpty()) dao.updateChaptersBookmarkedChunked(bmIds, true)
+                recomputeSeriesCounts(refreshed.id)
+            }
+            if (options.removeOldFromLibrary && oldSeries.id != refreshed.id) {
+                dao.setInLibrary(oldSeries.id, false)
+                dao.deleteCrossRefsForSeries(oldSeries.id)
+            }
+            if (options.deleteOldLocalDownloads && oldSeries.id != refreshed.id) {
+                deleteSeriesDownloads(oldSeries.id)
+            }
+            return@withContext dao.series(refreshed.id) ?: refreshed
+        }
+        migrateSeries(sourceSeriesId, target.remoteId, options)
     }
 
     /**
@@ -1097,6 +1464,17 @@ class MangaRepository(
         page: Int = 1,
         query: String? = null,
     ): RemoteSourcePage = withContext(Dispatchers.IO) {
+        if (isLocalMode()) {
+            val res = localEngine.fetchSourceManga(sourceId, type, page, query)
+            val libSeries = dao.allSeriesForServer(LOCAL_MANGA_SERVER_ID).filter { it.inLibrary }
+            val libIds = libSeries.mapTo(HashSet()) { it.remoteId }
+            val libUrls = libSeries.filter { it.sourceId == sourceId && it.remoteUrl.isNotBlank() }.mapTo(HashSet()) { it.remoteUrl }
+            return@withContext res.copy(
+                mangas = res.mangas.map { m ->
+                    if (m.remoteId in libIds || (m.url.isNotBlank() && m.url in libUrls)) m.copy(inLibrary = true) else m
+                },
+            )
+        }
         val connection = store.connection.value ?: return@withContext RemoteSourcePage(false, emptyList())
         withFailover(connection) { _, client -> client.fetchSourceManga(sourceId, type, page, query) }
     }
@@ -1111,6 +1489,8 @@ class MangaRepository(
     }
 
     fun invalidateChapterPageUrls(chapter: MangaChapterEntity) {
+        localChapterPagesCache.remove(chapter.id)
+        chapterPageUrlCache.remove("$LOCAL_MANGA_SERVER_ID:${chapter.remoteId}")
         val connectionId = store.connection.value?.id ?: return
         chapterPageUrlCache.remove("$connectionId:${chapter.remoteId}")
     }
@@ -1120,6 +1500,31 @@ class MangaRepository(
             val localFiles = localChapterPages(chapter)
             if (localFiles.isNotEmpty()) {
                 return@withContext MangaPageSource.Local(localFiles)
+            }
+            val series = dao.series(chapter.seriesId)
+            if (series?.isLocalManga == true) {
+                val cacheKey = chapter.id
+                if (!forceRefresh) {
+                    localChapterPagesCache.get(cacheKey)?.takeIf { it.isNotEmpty() }?.let { cached ->
+                        return@withContext MangaPageSource.Remote(cached.mapIndexed { i, p -> p.imageUrl ?: "local-page:$i" })
+                    }
+                } else {
+                    localChapterPagesCache.remove(cacheKey)
+                }
+                val deferred = chapterPageFetchesInFlight.computeIfAbsent(cacheKey) {
+                    scope.async(Dispatchers.IO) {
+                        try {
+                            val pages = localEngine.fetchChapterPages(series.sourceId, chapter.remoteUrl, chapter.name)
+                            if (pages.isNotEmpty()) localChapterPagesCache.put(cacheKey, pages)
+                            pages.mapIndexed { i, p -> p.imageUrl ?: "local-page:$i" }
+                        } finally {
+                            chapterPageFetchesInFlight.remove(cacheKey)
+                        }
+                    }
+                }
+                val urls = deferred.await()
+                if (urls.isEmpty()) throw CatalogException("This chapter has no pages.")
+                return@withContext MangaPageSource.Remote(urls)
             }
             val connection = store.connection.value ?: throw CatalogException("Connect to Suwayomi to read online chapters.")
             val cacheKey = "${connection.id}:${chapter.remoteId}"
@@ -1181,9 +1586,22 @@ class MangaRepository(
         val deferred = pageFetchesInFlight.computeIfAbsent(key) {
             scope.async(Dispatchers.IO) {
                 try {
-                    val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
-                    val downloadedBytes = withFailover(connection) { _, client ->
-                        client.downloadMediaToFile(url, target)
+                    val chapter = dao.chapter(chapterId)
+                    val series = chapter?.let { dao.series(it.seriesId) }
+                    val downloadedBytes = if (series?.isLocalManga == true) {
+                        var pages = localChapterPagesCache.get(chapterId)
+                        if (pages == null || pageIndex !in pages.indices) {
+                            pages = localEngine.fetchChapterPages(series.sourceId, chapter.remoteUrl, chapter.name)
+                            if (pages.isNotEmpty()) localChapterPagesCache.put(chapterId, pages)
+                        }
+                        val localPage = pages.getOrNull(pageIndex)
+                            ?: throw CatalogException("Page ${pageIndex + 1} not found.")
+                        localEngine.downloadPageImage(series.sourceId, localPage, target)
+                    } else {
+                        val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
+                        withFailover(connection) { _, client ->
+                            client.downloadMediaToFile(url, target)
+                        }
                     }
                     schedulePageCacheTrimIfNeeded(downloadedBytes)
                     target
@@ -1206,19 +1624,24 @@ class MangaRepository(
         }
     }
 
-    suspend fun loadBrowseThumbnail(remoteId: Int, thumbnailUrl: String?): File? {
+    suspend fun loadBrowseThumbnail(remoteId: Int, thumbnailUrl: String?, sourceId: String? = null): File? {
         if (thumbnailUrl.isNullOrBlank()) return null
-        val serverId = store.connection.value?.id ?: return null
-        val target = File(browseThumbDirectory, "${stableHash("$serverId:$remoteId:$thumbnailUrl").take(20)}.img")
+        val local = isLocalMode() || (thumbnailUrl.startsWith("http://", true) || thumbnailUrl.startsWith("https://", true)) && store.connection.value == null
+        val scopeId = if (local) LOCAL_MANGA_SERVER_ID else (store.connection.value?.id ?: return null)
+        val target = File(browseThumbDirectory, "${stableHash("$scopeId:$remoteId:$thumbnailUrl").take(20)}.img")
         if (target.isFile && target.length() > 0L) return target
         val key = target.name
         val deferred = browseThumbsInFlight.computeIfAbsent(key) {
             scope.async(Dispatchers.IO) {
                 try {
-                    val connection = store.connection.value ?: return@async null
                     runCatching {
-                        withFailover(connection) { _, client ->
-                            client.downloadMediaToFile(thumbnailUrl, target, maxBytes = 8L * 1024 * 1024)
+                        if (local) {
+                            localEngine.downloadImageForSource(sourceId, thumbnailUrl, target, maxBytes = 8L * 1024 * 1024)
+                        } else {
+                            val connection = store.connection.value ?: return@async null
+                            withFailover(connection) { _, client ->
+                                client.downloadMediaToFile(thumbnailUrl, target, maxBytes = 8L * 1024 * 1024)
+                            }
                         }
                         trimBrowseThumbCacheIfNeeded()
                         target
@@ -1343,8 +1766,8 @@ class MangaRepository(
     }
 
     suspend fun deleteAllLocalDownloads(): Int = withContext(Dispatchers.IO) {
-        val connection = store.connection.value ?: return@withContext 0
-        val seriesIds = dao.allSeriesForServer(connection.id).map { it.id }.toSet()
+        val scopeId = if (isLocalMode()) LOCAL_MANGA_SERVER_ID else (store.connection.value?.id ?: return@withContext 0)
+        val seriesIds = dao.allSeriesForServer(scopeId).map { it.id }.toSet()
         if (seriesIds.isEmpty()) return@withContext 0
         val localChapters = dao.allLocalChapters().filter { it.seriesId in seriesIds }
         val touchedSeries = HashSet<String>()
@@ -1360,6 +1783,7 @@ class MangaRepository(
     }
 
     suspend fun deleteAllServerDownloads(): Int = withContext(Dispatchers.IO) {
+        if (isLocalMode()) return@withContext 0
         val connection = store.connection.value ?: throw CatalogException("No Suwayomi server connected.")
         val ids = withFailover(connection) { _, client ->
             val remoteIds = client.fetchAllServerDownloadedChapterIds()
@@ -1606,6 +2030,42 @@ class MangaRepository(
             throw e
         } catch (_: Throwable) {
             // Missing or oversized covers never block or crash the library; retried on next sync.
+        } finally {
+            raw.delete()
+            partial.delete()
+            coversInFlight.remove(series.id)
+        }
+    }
+
+    private suspend fun cacheLocalCover(series: MangaSeriesEntity) {
+        val rawUrl = series.thumbnailUrl ?: return
+        if (!coversInFlight.add(series.id)) return
+        val target = coverFile(series)
+        val raw = File(coverDirectory, "${stableHash(series.id).take(16)}.incoming")
+        val partial = File(coverDirectory, "${stableHash(series.id).take(16)}.part")
+        try {
+            localEngine.downloadImageForSource(series.sourceId.takeIf { it.isNotBlank() }, rawUrl, raw, maxBytes = 8L * 1024 * 1024)
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(raw.path, options)
+            if (options.outWidth <= 0 || options.outHeight <= 0) return
+            var sample = 1
+            while (maxOf(options.outWidth, options.outHeight) / sample > 800) sample *= 2
+            options.inJustDecodeBounds = false
+            options.inSampleSize = sample
+            val bitmap = BitmapFactory.decodeFile(raw.path, options) ?: return
+            val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+            try {
+                partial.outputStream().use { bitmap.compress(format, 86, it) }
+            } finally {
+                bitmap.recycle()
+            }
+            if (partial.renameTo(target)) {
+                dao.setSeriesCover(series.id, target.path)
+                series.coverPath?.takeIf { it != target.path }?.let { File(it).delete() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
         } finally {
             raw.delete()
             partial.delete()

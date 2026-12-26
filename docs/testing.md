@@ -1,62 +1,62 @@
 # Testing
 
-## Local tests and build
+## Local unit tests, lint, screenshots, and builds
+
+Run Android and Desktop verification sequentially (avoid running concurrent Gradle invocations on memory-constrained hosts):
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+# Android unit tests (Robolectric + SQLite + MockWebServer), lint, and debug APK
+ANDROID_HOME=/path/to/android-sdk ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-parallel
+
+# Desktop unit & integration tests, headless Skiko UI screenshots, and Windows runtime staging check
+./gradlew :desktop:test :desktop:renderScreenshots :desktop:stageWindowsLibs --no-parallel
 ```
 
-Tests cover OPDS metadata/namespaces/series/formats, pagination, search, reverse-proxy and Tailscale address handling, trusted redirects, authentication failures, TLS verification, unsafe XML, response limits, accent-insensitive search, geometry/zoom anchors, durable Room state, stale progress writes, atomic PDF promotion, storage failure, corruption, cancellation, and interrupted transfers. HTTP tests use MockWebServer. Room and download tests use Robolectric with actual SQLite behavior. Test credentials and catalogs are isolated fixtures, absent from the production APK.
+What the suites cover:
+- **Android (`:app:testDebugUnitTest`)**: OPDS metadata/namespaces/series/PDF+EPUB formats, pagination, search, reverse-proxy and Tailscale multi-route handling, trusted redirects, authentication failures, TLS verification, unsafe XML, accent-insensitive search, reading geometry/zoom anchors/Paper 4-quadrant mode, PDF highlights/comments/export, local academic paper & EPUB metadata extraction, OpenRouter AI assistant & WASI MicroPython tool calls, app updater SHA-256 verification, Room v1→v10 migrations, durable state, atomic downloads, Suwayomi-Server GraphQL, and **Local Manga mode** (`LocalMangaModeTest`: default local mode, Mihon v2 protobuf `index.pb` + field `501` `jarUrl` & legacy `index.min.json` parsing, URL normalization, binary `AndroidManifest.xml` AXML decoding, and disabled server actions).
+- **Desktop (`:desktop:test`)**: Desktop SQLite schema & migrations, DPAPI/vault secret sealing, PDF/EPUB/Paper/highlight & AI flows, configurable left column & panel layout, and **Local Manga end-to-end integration** (`DesktopLocalMangaTest`: default local mode, disabled server features, local shelves, live Keiyoushi `index.min.json` → `index.pb` fallback, xkcd JAR install/browse/chapters/direct source refresh/Skia image decode, xkcd APK `dex2jar` translation, and live MangaDex search).
+- **Desktop Visual Verification (`:desktop:renderScreenshots`)**: Renders 23 high-resolution (1440×900) headless Compose Skiko screenshots under `docs/screenshots/desktop/` covering Books library, Left Column customizer, PDF Double Page/PDFium/Fit Width/Fit Height/Paper Mode/Highlights, EPUB spreads & custom `.ttf` fonts, OpenRouter AI settings & assistant panels, local academic paper import, and Local & Server Manga modes (`04-manga-library.png`, `21-manga-local-extensions.png`, `22-manga-local-settings.png`, `23-manga-server-settings.png`).
+- **Windows Classpath Verification (`:desktop:stageWindowsLibs`)**: Stages all Windows runtime JARs and verifies required PDFium, Skiko, Mihon `source-api`, `dex2jar`, and icon entries are present.
 
-Reports: `app/build/reports/tests/testDebugUnitTest/` and `app/build/reports/lint-results-debug.html`.
+Reports: `app/build/reports/tests/testDebugUnitTest/`, `desktop/build/reports/tests/test/`, and `app/build/reports/lint-results-debug.html`.
 
-## Device tests
+## Android instrumented & device tests
 
 Connect a device or boot an emulator, then:
 
 ```sh
-./gradlew connectedDebugAndroidTest
+./gradlew :app:assembleDebugAndroidTest connectedDebugAndroidTest
 ```
 
-Use an emulator or a dedicated test installation. The device journey selects a fixture server and leaves test books for the force-stop check; reconnect your own Calibre-Web server after running it.
+Use an emulator or a dedicated test installation. `CoreDeviceTest` exercises real platform PDF rendering, a mixed-size PDF, a 1,000-page document with bounded bitmap-cache assertions, Android Keystore, durable Room state, and Android's XML parser. `ReaderJourneyTest` exercises authenticated HTTP, cover cache, WorkManager downloads, native gestures, reading modes, orientation recreation, offline opening, and local removal/progress retention.
 
-`CoreDeviceTest` exercises real platform PDF rendering, a mixed-size PDF, a 1,000-page document with bounded bitmap-cache assertions, Android Keystore, durable Room state, and Android's XML parser. `ReaderJourneyTest` runs the real application's HTTP, cover cache, WorkManager download, native gestures, both modes, mode-switch anchors, orientation recreation, offline opening, and local removal/progress retention. Its server follows the checked-in Calibre-Web-shaped fixtures. Screenshots are written to the app's private `files/verification/` directory only by the tests.
-
-An instrumented process cannot force-stop itself and keep its test runner alive. The host verification script installs both debug APKs, runs the native tests and journey, force-stops the app, then runs `RestartCheckpointTest` in a new process without the fixture server. It rejects failed or skipped checks and collects screenshots and logs under `artifacts/device/`:
+To run the host force-stop persistence check (`RestartCheckpointTest`) and collect artifacts under `artifacts/device/`:
 
 ```sh
 python3 tools/verify_device.py
 # With multiple devices: python3 tools/verify_device.py --serial DEVICE_SERIAL
 ```
 
-Also inspect font scale, portrait/landscape, TalkBack, system-bar contrast, and reduced-motion settings on the target phone. A software emulator cannot establish Galaxy S24+ frame rate or physical gesture feel.
-
-## Reproducible manual server
+## Reproducible manual Calibre-Web fixture server
 
 ```sh
 python3 tools/calibre_fixture_server.py --port 8765
 ```
 
-On an emulator, connect to `http://10.0.2.2:8765/calibre`, with `reader` / `test-password`, explicitly approving HTTP. This server exists only for verification; the shipped app always connects to the address the user enters. The editable test PDFs and original cover fixtures can be regenerated with `tools/make_test_fixtures.py` (development-only Pillow and ReportLab). Branding generation uses only Python's standard library.
+On an emulator, connect to `http://10.0.2.2:8765/calibre`, with `reader` / `test-password`, explicitly approving HTTP. This server exists only for verification; no fixture endpoint or credentials enter production builds.
 
-## Verification record
+## Verification record (v3.10.0)
 
-Verified on **2026-11-13** using Linux, JDK 17, Android SDK/Build Tools 36, and the checked-in Gradle wrapper.
+Verified on **2026-12-26** using Linux x64, JDK 21 (Desktop) / JDK 17 target (Android), Android SDK/Build Tools 36, and the checked-in Gradle wrapper.
 
 | Check | Result |
 | --- | --- |
-| Local JUnit/Robolectric suite | 46 passed; zero failures, errors, or skips |
-| Debug APK and instrumentation APK | Built successfully |
-| Optimized release APK (R8 and resource shrinking) | Built successfully; unsigned for your own release signing |
-| Android lint | Zero errors |
-| Native device suite | Five core checks and the complete reader journey passed |
-| Host force-stop, then a new instrumented process | Offline PDF reopened at the saved page and offset; passed without a server |
-| Device checks in total | Seven passed; zero skips |
+| Android JUnit/Robolectric suite (`:app:testDebugUnitTest`) | **205 passed** across 29 suites; 0 failures, 0 errors, 0 skipped |
+| Desktop JVM test suite (`:desktop:test`) | **43 passed** across 4 suites (including live Keiyoushi `index.pb`, xkcd JAR & APK `dex2jar`, and MangaDex search); 0 failures, 0 errors, 0 skipped |
+| Android lint (`:app:lintDebug`) | **0 errors** |
+| Desktop Windows staging (`:desktop:stageWindowsLibs`) | Verified 96 staged Windows runtime JARs (incl. Mihon `source-api` & `dex2jar`) |
+| Desktop visual inspection (`:desktop:renderScreenshots`) | **23/23** high-resolution screenshots rendered and visually inspected (including Local `L` & Server `S` Manga badges, decluttered Browse → Extensions, and Manga settings) |
+| Live Android 16 emulator verification (`T3_Pixel_8`, API 36, 1080×2400) | Verified Onboarding, Local Manga default (`L` badge), Manga settings toggle & Server mode (`S` badge), Extension repositories tucked cleanly in Manga settings, real Keiyoushi `index.pb` (1,804 extensions), native Android 16 read-only `DexClassLoader` install of `xkcd` & `MangaDex`, live MangaDex browse/series detail/local library/chapter reader page rendering, and zero server options in Local mode |
+| Release artifacts (`v3.10.0`) | Signed R8-minified Android `.apk` (smoke-tested live on Android 16), Linux `.AppImage`, Linux `.deb`, Windows `.exe` installer, and `SHA256SUMS` |
 
-The Android 11/API 30 emulator used a 720 × 1560 display at 280 dpi. The authenticated OPDS fixture exposed alphabetical navigation, an All feed, pagination, three books, two PDF acquisitions, and three covers. The journey checked real authenticated retrieval, cached search, PDF-only behavior, WorkManager downloads, both reading modes, zoom/pan, exact minimum zoom, horizontal gesture ownership, controls, mode changes, landscape recreation, offline file reuse, the final-page boundary/completion, and removing a download while retaining all reading fields and a monotonic timestamp. Separate core checks used real platform rendering and a 1,000-page PDF with bitmap-cache budget assertions. The host script then actually force-stopped the app and checked restoration in another process.
-
-Library, continuous reading, book-style controls, and landscape screenshots were inspected after the final polish pass. These are real app captures using original local fixture books, not a production-library substitute. See [screenshots](screenshots/).
-
-The emulator had no hardware acceleration. Verify-only package installation and disabled system window/transition animations avoided emulator watchdog failures; app animators remained enabled. These checks establish behavior, not Galaxy S24+ frame rate or physical gesture feel.
-
-**Not verified here:** login against the private live Calibre-Web server (no address or credentials were supplied), physical S24+ performance, One UI masking on the actual launcher, TalkBack operation, all font scales, and physical gesture navigation. The production integration follows the reviewed Calibre-Web OPDS implementation; no fixture endpoint or credentials enter the application APK. Password-protected PDFs require an unprotected library copy. Interrupted transfers retry safely from the beginning; reading progress is local to this installation.
+**Scope notes:** Desktop native installers are verified on Linux x64 (`.AppImage` and `.deb`) and cross-staged/compiled for Windows x64 (`.exe` via Go installer stub + bundled Temurin JRE + PDFium natives). Physical high-refresh-rate phone frame timing, One UI icon masking, and private live Calibre-Web/Suwayomi server logins remain outside automated emulator scope. Password-protected PDFs require an unprotected copy.

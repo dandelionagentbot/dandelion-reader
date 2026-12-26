@@ -256,7 +256,7 @@ fun DandelionApp(
         }
 
         appMode == AppMode.MANGA -> {
-            if (mangaConnection == null || mangaEditing || mangaAdding) {
+            if ((!preferences.mangaLocalMode && mangaConnection == null) || mangaEditing || mangaAdding) {
                 val target = if (mangaAdding) null else mangaConnection
                 Box(Modifier.fillMaxSize()) {
                     SuwayomiConnectionScreen(
@@ -267,7 +267,7 @@ fun DandelionApp(
                         error = mangaError,
                         testResult = mangaTestResult,
                         onBack = {
-                            if (mangaConnection != null) {
+                            if (mangaConnection != null || preferences.mangaLocalMode) {
                                 mangaVm.editConnection(false)
                                 mangaVm.addServer(false)
                             } else {
@@ -276,6 +276,9 @@ fun DandelionApp(
                             }
                         },
                         onSwitchToBooks = { onboardingCalibre = false; vm.appMode(AppMode.BOOKS) },
+                        onUseLocalMode = if (target == null && !mangaAdding) {
+                            { mangaVm.setLocalMode(true) }
+                        } else null,
                         onConnect = { routes, authMode, user, pass, token, name ->
                             mangaVm.connect(routes, authMode, user, pass, token, target?.id, name)
                         },
@@ -394,6 +397,7 @@ fun DandelionApp(
                     onOpenLocalPdf = openLocalPdf,
                     onConnectShelfmark = { shelfmarkVm.editConnection(true) },
                     onSwitchToManga = { vm.appMode(AppMode.MANGA) },
+                    mangaLocalMode = preferences.mangaLocalMode,
                 )
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
             }

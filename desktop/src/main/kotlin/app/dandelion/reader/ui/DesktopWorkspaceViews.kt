@@ -238,6 +238,12 @@ fun DesktopSettingsView(
     mangaLibrary: List<MangaSeriesWithCategories> = emptyList(),
     selectedShelf: Int? = null,
     mangaRepo: DesktopMangaRepository? = null,
+    localRepos: List<app.dandelion.reader.localmanga.LocalExtensionRepo> = emptyList(),
+    repoBusy: Boolean = false,
+    repoError: String? = null,
+    onAddLocalRepo: (String, () -> Unit) -> Unit = { _, _ -> },
+    onRemoveLocalRepo: (String) -> Unit = {},
+    onClearRepoError: () -> Unit = {},
     removableBooks: List<LibraryBook> = emptyList(),
     onRemoveBooks: suspend (List<LibraryBook>) -> Unit = {},
 ) {
@@ -263,8 +269,23 @@ fun DesktopSettingsView(
                     .padding(horizontal = 28.dp, vertical = 20.dp),
             ) {
                 if (manga) {
-                key(activeSuwayomi?.id) {
-                    MangaSettings(preferences, onUpdatePreferences, activeSuwayomi, categories, mangaLibrary, selectedShelf, mangaRepo, onOpenServers)
+                key(if (preferences.mangaLocalMode) app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID else activeSuwayomi?.id) {
+                    MangaSettings(
+                        p = preferences,
+                        change = onUpdatePreferences,
+                        server = activeSuwayomi,
+                        categories = categories,
+                        library = mangaLibrary,
+                        selectedShelf = selectedShelf,
+                        repo = mangaRepo,
+                        openServers = onOpenServers,
+                        localRepos = localRepos,
+                        repoBusy = repoBusy,
+                        repoError = repoError,
+                        onAddLocalRepo = onAddLocalRepo,
+                        onRemoveLocalRepo = onRemoveLocalRepo,
+                        onClearRepoError = onClearRepoError,
+                    )
                 }
             } else {
                 DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
@@ -319,19 +340,29 @@ fun DesktopSettingsView(
                 ConfirmDownloadRemoval(t("Remove downloaded PDFs", "Eliminar PDF descargados"),
                     t("Keep imported PDFs and reading progress.", "Se conservarán los PDF importados y el progreso de lectura.")) { onRemoveBooks(removableBooks) }
             }
-            if (manga && activeSuwayomi != null && mangaRepo != null) {
-                key(activeSuwayomi.id) {
-                    val host = activeSuwayomi.displayName
+            if (manga && mangaRepo != null) {
+                if (preferences.mangaLocalMode) {
                     ConfirmDownloadRemoval(
                         t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
-                        t("Remove chapters from $host on this computer? Server copies will be kept.",
-                            "¿Eliminar de este ordenador los capítulos de $host? Se conservarán las copias del servidor."),
-                    ) { mangaRepo.removeLocalDownloads(activeSuwayomi.id) }
-                    ConfirmDownloadRemoval(
-                        t("Remove downloads on Suwayomi", "Eliminar descargas de Suwayomi"),
-                        t("Delete every downloaded chapter on $host for all users? This cannot be undone. Local copies will be kept.",
-                            "¿Eliminar todos los capítulos descargados en $host para todos los usuarios? No se puede deshacer. Se conservarán las copias locales."),
-                    ) { mangaRepo.removeServerDownloads(activeSuwayomi.id) }
+                        t(
+                            "Remove downloaded chapters on this computer? Your local library and reading progress will be kept.",
+                            "¿Eliminar los capítulos descargados en este ordenador? Se conservarán tu biblioteca local y tu progreso de lectura.",
+                        ),
+                    ) { mangaRepo.removeLocalDownloads(app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID) }
+                } else if (activeSuwayomi != null) {
+                    key(activeSuwayomi.id) {
+                        val host = activeSuwayomi.displayName
+                        ConfirmDownloadRemoval(
+                            t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
+                            t("Remove chapters from $host on this computer? Server copies will be kept.",
+                                "¿Eliminar de este ordenador los capítulos de $host? Se conservarán las copias del servidor."),
+                        ) { mangaRepo.removeLocalDownloads(activeSuwayomi.id) }
+                        ConfirmDownloadRemoval(
+                            t("Remove downloads on Suwayomi", "Eliminar descargas de Suwayomi"),
+                            t("Delete every downloaded chapter on $host for all users? This cannot be undone. Local copies will be kept.",
+                                "¿Eliminar todos los capítulos descargados en $host para todos los usuarios? No se puede deshacer. Se conservarán las copias locales."),
+                        ) { mangaRepo.removeServerDownloads(activeSuwayomi.id) }
+                    }
                 }
             }
 
