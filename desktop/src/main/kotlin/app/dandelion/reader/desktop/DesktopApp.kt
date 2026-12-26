@@ -165,6 +165,8 @@ fun DandelionDesktopApp(
     var mangaGlobalSearchJob by remember { mutableStateOf<Job?>(null) }
     var mangaSourceBrowse by remember(activeSuwayomi?.id) { mutableStateOf<DesktopSourceBrowseState?>(null) }
     var mangaSourceBrowseJob by remember { mutableStateOf<Job?>(null) }
+    var mangaServerDownloadStatus by remember(activeSuwayomi?.id) { mutableStateOf(SuwayomiServerDownloadStatus()) }
+    var mangaServerQueueOpen by remember { mutableStateOf(false) }
 
     fun recordShelfmarkRecentQuery(q: String) {
         val next = (listOf(q) + prefs.shelfmarkRecentQueries.filterNot { it.equals(q, ignoreCase = true) }).take(6)
@@ -846,6 +848,37 @@ fun DandelionDesktopApp(
                             }
                         },
                         onOpenServers = { serversTab = "Suwayomi-Server"; destination = DesktopDestination.SERVERS },
+                        serverDownloadStatus = mangaServerDownloadStatus,
+                        serverQueuePanelOpen = mangaServerQueueOpen,
+                        onToggleServerQueuePanel = {
+                            val next = !mangaServerQueueOpen
+                            mangaServerQueueOpen = next
+                            if (next) {
+                                selectedSeriesId = null
+                                scope.launch {
+                                    container.mangaRepo.fetchServerDownloadStatus().onSuccess { mangaServerDownloadStatus = it }
+                                }
+                            }
+                        },
+                        onRefreshServerQueue = {
+                            scope.launch {
+                                container.mangaRepo.fetchServerDownloadStatus().onSuccess { mangaServerDownloadStatus = it }
+                            }
+                        },
+                        onControlServerQueue = { running ->
+                            val sid = activeSuwayomi?.id ?: return@DesktopMangaWorkspace
+                            scope.launch {
+                                runCatching { container.mangaRepo.controlQueue(sid, running) }
+                                    .onSuccess { mangaServerDownloadStatus = it }
+                            }
+                        },
+                        onDequeueServerChapter = { chRemoteId ->
+                            val sid = activeSuwayomi?.id ?: return@DesktopMangaWorkspace
+                            scope.launch {
+                                runCatching { container.mangaRepo.dequeueChapter(sid, chRemoteId) }
+                                    .onSuccess { mangaServerDownloadStatus = it }
+                            }
+                        },
                     )
 
                     DesktopDestination.STATS -> DesktopStatsView(

@@ -75,23 +75,20 @@ fun DesktopStatsView(
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp, vertical = 20.dp),
             ) {
-                // Clean flat segmented filter tray (All / Books / Manga) — no outlined pills
+                // Editorial underline tab strip (All / Books / Manga) — zero pill clutter
                 val allLabel = t("All", "Todo")
                 val booksLabel = t("Books", "Libros")
                 val mangaLabel = t("Manga", "Manga")
-                CleanSegmentedTray(
-                    options = listOf("all", "books", "manga"),
-                    selected = filterMode,
-                    labelOf = {
-                        when (it) {
-                            "books" -> booksLabel
-                            "manga" -> mangaLabel
-                        else -> allLabel
-                    }
-                },
-                onSelect = { filterMode = it },
-                modifier = Modifier.width(260.dp),
-            )
+                DesktopUnderlineTabBar(
+                    tabs = listOf(
+                        DesktopUnderlineTab("all", allLabel),
+                        DesktopUnderlineTab("books", booksLabel),
+                        DesktopUnderlineTab("manga", mangaLabel),
+                    ),
+                    selectedKey = filterMode,
+                    onSelect = { filterMode = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
             Spacer(Modifier.height(20.dp))
 
@@ -725,7 +722,13 @@ fun DesktopServersView(
     onRemoveSuwayomi: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(initialTab) }
+    val normalizedInitialTab = remember(initialTab) {
+        when (initialTab) {
+            "Calibre-Web", "Shelfmark", "Suwayomi-Server" -> initialTab
+            else -> "Calibre-Web"
+        }
+    }
+    var tab by remember(normalizedInitialTab) { mutableStateOf(normalizedInitialTab) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -754,10 +757,13 @@ fun DesktopServersView(
                     color = Ink.Muted,
                 )
 
-            CleanSegmentedTray(
-                options = listOf("Calibre-Web", "Shelfmark", "Suwayomi-Server"),
-                selected = tab,
-                labelOf = { it },
+            DesktopUnderlineTabBar(
+                tabs = listOf(
+                    DesktopUnderlineTab("Calibre-Web", "Calibre-Web"),
+                    DesktopUnderlineTab("Shelfmark", "Shelfmark"),
+                    DesktopUnderlineTab("Suwayomi-Server", "Suwayomi-Server"),
+                ),
+                selectedKey = tab,
                 onSelect = { tab = it; statusMsg = null; errorMsg = null },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -795,6 +801,7 @@ fun DesktopServersView(
                             }
                         },
                         enabled = !busy && url.isNotBlank(),
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
 
@@ -892,6 +899,7 @@ fun DesktopServersView(
                             }
                         },
                         enabled = !busy && url.isNotBlank(),
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                     ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
 

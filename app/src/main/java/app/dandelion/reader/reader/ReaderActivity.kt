@@ -435,9 +435,13 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     "${activePages.first() + 1}–${activePages.last() + 1}/${progress.pageCount}"
                 else -> "${progress.page + 1}/${progress.pageCount}"
             }
+            val lightPage = effectiveMode == ReadingMode.CONTINUOUS &&
+                (preferences.pageTheme == PageTheme.ORIGINAL || preferences.pageTheme == PageTheme.SEPIA)
             ReaderMiniHud(
                 progressText = miniProgress,
                 visible = !controls && !searchOpen,
+                contentColor = if (lightPage) Color(0xBB262B29) else Color(0xD6EAECE6),
+                shadowColor = if (lightPage) Color(0x80FFFFFF) else Color(0xB3000000),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -583,10 +587,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             val prev = returnAnchor
             if (prev != null) {
                 Surface(
-                    color = Ink.Surface.copy(alpha = .95f),
-                    shape = RoundedCornerShape(24.dp),
+                    color = Ink.Surface.copy(alpha = .96f),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(.5.dp, Ink.Line),
-                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
                 ) {
                     Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
@@ -1074,7 +1078,7 @@ private fun DraggableSelectionActionPill(
     val pillDesc = t("Selected text actions. Drag to move.", "Acciones del texto seleccionado. Arrastra para mover.")
     Surface(
         color = Ink.Surface.copy(alpha = .97f),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(.75.dp, Ink.Line),
         shadowElevation = 6.dp,
         tonalElevation = 4.dp,
@@ -1178,7 +1182,7 @@ private fun HighlightEditActionPill(
 
     Surface(
         color = Ink.Surface.copy(alpha = .97f),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(.75.dp, Ink.Line),
         shadowElevation = 6.dp,
         tonalElevation = 4.dp,
@@ -1374,25 +1378,19 @@ private fun PdfContentsSheet(
                 },
                 style = MaterialTheme.typography.headlineMedium,
             )
-            Row(Modifier.padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val sheetTabs = buildList {
                 if (entries.isNotEmpty()) {
-                    FilterChip(
-                        selected = tab == "toc",
-                        onClick = { tab = "toc" },
-                        label = { Text(t("Contents", "Índice")) },
-                    )
+                    add(EditorialTab("toc", t("Contents", "Índice")))
                 }
-                FilterChip(
-                    selected = tab == "bookmarks",
-                    onClick = { tab = "bookmarks" },
-                    label = { Text(if (bookmarks.isEmpty()) t("Bookmarks", "Marcadores") else t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})")) },
-                )
-                FilterChip(
-                    selected = tab == "highlights",
-                    onClick = { tab = "highlights" },
-                    label = { Text(if (highlights.isEmpty()) t("Highlights", "Resaltados") else t("Highlights (${highlights.size})", "Resaltados (${highlights.size})")) },
-                )
+                add(EditorialTab("bookmarks", t("Bookmarks", "Marcadores"), count = bookmarks.size.takeIf { it > 0 }))
+                add(EditorialTab("highlights", t("Highlights", "Resaltados"), count = highlights.size.takeIf { it > 0 }))
             }
+            EditorialEqualTabBar(
+                tabs = sheetTabs,
+                selectedKey = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+            )
 
             if (tab == "toc" && entries.isNotEmpty()) {
                 val tocListState = rememberLazyListState(

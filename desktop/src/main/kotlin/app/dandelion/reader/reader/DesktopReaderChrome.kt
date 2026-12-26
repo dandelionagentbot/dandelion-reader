@@ -13,12 +13,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,66 +76,74 @@ fun BoxScope.DesktopReaderProgressBar(
         ReaderProgressBarPosition.BOTTOM,
         ReaderProgressBarPosition.TOP,
         -> {
-            val alignment = if (position == ReaderProgressBarPosition.TOP) Alignment.TopCenter else Alignment.BottomCenter
-            Surface(
-                color = Ink.Surface.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, Ink.Line.copy(alpha = 0.65f)),
+            val isTop = position == ReaderProgressBarPosition.TOP
+            val alignment = if (isTop) Alignment.TopCenter else Alignment.BottomCenter
+            Column(
                 modifier = Modifier
                     .align(alignment)
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-                    .widthIn(max = 620.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .background(Ink.Surface),
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    // Dedicated metadata row — fixed height so title presence/length NEVER resizes the bar.
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                if (!isTop) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.65f), thickness = 0.5.dp)
+                }
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 760.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = title?.takeIf { it.isNotBlank() }.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Ink.Muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        secondaryAction?.invoke(this)
-                        Text(
-                            text = counterTextOverride ?: "${currentPage + 1} / $pageCount · $percent%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = Ink.Text,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = if (onPageCounterClick != null) {
-                                Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(onClick = onPageCounterClick)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            } else {
-                                Modifier
+                        // Dedicated metadata row — fixed height so title presence/length NEVER resizes the bar.
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = title?.takeIf { it.isNotBlank() }.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            secondaryAction?.invoke(this)
+                            Text(
+                                text = counterTextOverride ?: "${currentPage + 1} / $pageCount · $percent%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = Ink.Text,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = if (onPageCounterClick != null) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(onClick = onPageCounterClick)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+
+                        // Full-width slim scrubber track (fixed width independent of title length)
+                        SlimHorizontalScrubber(
+                            fraction = fraction,
+                            enabled = pageCount > 1,
+                            rtl = rtl,
+                            onFractionChange = { f ->
+                                val target = (f * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
+                                onScrubToPage(target)
                             },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-
-                    // Full-width slim scrubber track (fixed width independent of title length)
-                    SlimHorizontalScrubber(
-                        fraction = fraction,
-                        enabled = pageCount > 1,
-                        rtl = rtl,
-                        onFractionChange = { f ->
-                            val target = (f * (pageCount - 1)).roundToInt().coerceIn(0, pageCount - 1)
-                            onScrubToPage(target)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                }
+                if (isTop) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.65f), thickness = 0.5.dp)
                 }
             }
         }
@@ -140,22 +151,22 @@ fun BoxScope.DesktopReaderProgressBar(
         ReaderProgressBarPosition.LEFT,
         ReaderProgressBarPosition.RIGHT,
         -> {
-            val alignment = if (position == ReaderProgressBarPosition.LEFT) Alignment.CenterStart else Alignment.CenterEnd
-            Surface(
-                color = Ink.Surface.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, Ink.Line.copy(alpha = 0.65f)),
+            val isLeft = position == ReaderProgressBarPosition.LEFT
+            val alignment = if (isLeft) Alignment.CenterStart else Alignment.CenterEnd
+            Row(
                 modifier = Modifier
                     .align(alignment)
-                    .padding(horizontal = 12.dp, vertical = 24.dp)
-                    .width(40.dp)
-                    .heightIn(min = 200.dp, max = 440.dp)
-                    .fillMaxHeight(0.6f),
+                    .fillMaxHeight()
+                    .width(38.dp)
+                    .background(Ink.Surface),
             ) {
+                if (!isLeft) {
+                    VerticalDivider(color = Ink.Line.copy(alpha = 0.65f), thickness = 0.5.dp)
+                }
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(vertical = 12.dp, horizontal = 6.dp),
+                    modifier = Modifier.weight(1f).fillMaxHeight().padding(vertical = 20.dp, horizontal = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         text = "${currentPage + 1}",
@@ -190,6 +201,9 @@ fun BoxScope.DesktopReaderProgressBar(
                         color = Ink.Muted,
                         maxLines = 1,
                     )
+                }
+                if (isLeft) {
+                    VerticalDivider(color = Ink.Line.copy(alpha = 0.65f), thickness = 0.5.dp)
                 }
             }
         }
@@ -912,7 +926,7 @@ internal fun DesktopReaderLeftPanelShell(
     }
 }
 
-/** Unified top-end return pill after TOC / internal link / search jumps. */
+/** Unified top-end return bar after TOC / internal link / search jumps. */
 @Composable
 internal fun BoxScope.DesktopReaderReturnPill(
     label: String,
@@ -920,28 +934,29 @@ internal fun BoxScope.DesktopReaderReturnPill(
     onDismiss: (() -> Unit)? = null,
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = Ink.Surface.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, Ink.Line),
+        shape = RoundedCornerShape(8.dp),
+        color = Ink.Surface.copy(alpha = 0.95f),
+        border = BorderStroke(0.75.dp, Ink.Line),
+        shadowElevation = 4.dp,
         modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(16.dp),
     ) {
         Row(
-            modifier = Modifier.padding(start = 12.dp, end = if (onDismiss != null) 6.dp else 14.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = 10.dp, end = if (onDismiss != null) 4.dp else 12.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(onClick = onReturn)
                     .padding(horizontal = 2.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Symbols.Back, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
+                Icon(Symbols.Back, null, tint = Ink.Accent, modifier = Modifier.size(14.dp))
                 Text(label, style = MaterialTheme.typography.labelMedium, color = Ink.Text)
             }
             if (onDismiss != null) {
@@ -953,21 +968,30 @@ internal fun BoxScope.DesktopReaderReturnPill(
     }
 }
 
-/** Unified top-start Mini-HUD overlay across PDF and EPUB readers. */
+/** Unified frameless top-start Mini-HUD typography across PDF, EPUB, and Manga readers (zero pill box). */
 @Composable
-internal fun BoxScope.DesktopReaderMiniHud(label: String) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFFEAECE6),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
+internal fun BoxScope.DesktopReaderMiniHud(
+    label: String,
+    lightBackground: Boolean = false,
+) {
+    Text(
+        text = label,
+        color = if (lightBackground) Color(0xBB262B29) else Color(0xD9EAECE6),
+        style = TextStyle(
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+            shadow = Shadow(
+                color = if (lightBackground) Color(0x80FFFFFF) else Color(0xB3000000),
+                offset = Offset(0f, 1f),
+                blurRadius = 3f,
+            ),
+        ),
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
 }
 
 /** Unified bottom-end toast notification across PDF and EPUB readers. */

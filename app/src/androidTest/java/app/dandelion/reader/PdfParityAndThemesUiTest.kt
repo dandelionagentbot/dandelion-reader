@@ -197,7 +197,9 @@ class PdfParityAndThemesUiTest {
             // 1. Inspect Book Settings -> Global settings & app themes
             device.findObject(By.desc("Settings")).click()
             assertNotNull("Settings sheet did not open", device.wait(Until.findObject(By.text("Settings")), 5000))
-            scrollSheetDown()
+            repeat(4) {
+                if (!device.hasObject(By.text("Light"))) scrollSheetDown()
+            }
             assertNotNull("Global settings section missing in Books", device.wait(Until.findObject(By.text("Global settings")), 5000))
             listOf("Green", "Purple", "OLED Black", "Dark", "Ocean Dark", "Light").forEach { label ->
                 assertTrue("Theme '$label' missing in Books settings", device.hasObject(By.text(label)))
@@ -250,6 +252,7 @@ class PdfParityAndThemesUiTest {
 
             // 3. Open PDF and verify all parity features!
             device.findObject(By.descStartsWith("Field Notes")).click()
+            device.wait(Until.findObject(By.textStartsWith("PDF ·")), 3000)?.click()
             waitFor("PDF reader did not open", 90_000) {
                 resumed<ReaderActivity>()?.let { pdfView(it)?.width?.let { w -> w > 0 } } == true
             }

@@ -219,6 +219,7 @@ fun DesktopBooksWorkspace(
                             Spacer(Modifier.height(6.dp))
                             Button(
                                 onClick = onImportPdf,
+                                shape = RoundedCornerShape(8.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                             ) {
                                 Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
@@ -348,25 +349,25 @@ private fun DesktopBookGridCard(
                 .border(1.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
         ) {
             DesktopCoverArtwork(book, Modifier.fillMaxSize())
-            // Downloaded / Progress pill in top-right
+            // Flush architectural corner badge in top-right (zero floating circular pill)
             if (downloaded || downloading) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xCC0D1011),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                DesktopCoverCornerTag(
+                    shape = RoundedCornerShape(topEnd = 6.dp, bottomStart = 6.dp),
+                    containerColor = Color(0xCC0D1011),
+                    modifier = Modifier.align(Alignment.TopEnd),
                 ) {
                     if (downloading) {
                         CircularProgressIndicator(
-                            strokeWidth = 2.dp,
+                            strokeWidth = 1.8.dp,
                             color = Ink.Accent,
-                            modifier = Modifier.padding(5.dp).size(12.dp),
+                            modifier = Modifier.padding(1.dp).size(11.dp),
                         )
                     } else {
                         Icon(
                             Symbols.Downloaded,
                             contentDescription = t("Downloaded", "Descargado"),
                             tint = Ink.Accent,
-                            modifier = Modifier.padding(5.dp).size(12.dp),
+                            modifier = Modifier.size(12.dp),
                         )
                     }
                 }
@@ -446,7 +447,7 @@ private fun DesktopBookListRow(
         if (item.download?.state == DownloadEntity.READY) {
             Icon(Symbols.Downloaded, t("Downloaded", "Descargado"), tint = Ink.Accent, modifier = Modifier.size(16.dp))
         }
-        OutlinedButton(onClick = onOpen, enabled = book.readable || item.download?.state == DownloadEntity.READY) {
+        OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(8.dp), enabled = book.readable || item.download?.state == DownloadEntity.READY) {
             Text(if (item.progress?.started == true) t("Continue", "Continuar") else t("Read", "Leer"))
         }
     }
@@ -498,27 +499,27 @@ private fun BookDetailInspectorPanel(
                     if (book.series.isNotBlank()) {
                         Text(book.series, style = MaterialTheme.typography.labelMedium, color = Ink.Warm)
                     }
-                    if (book.formats.isNotEmpty()) {
-                        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            book.formats.take(4).forEach { fmt ->
+                    val sizeBytes = activeFormat.bytes(book)
+                    if (book.formats.isNotEmpty() || sizeBytes > 0L) {
+                        Row(
+                            Modifier.padding(top = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            book.formats.take(4).forEachIndexed { idx, fmt ->
                                 val supported = fmt.equals("PDF", ignoreCase = true) || fmt.equals("EPUB", ignoreCase = true)
-                                Surface(
-                                    color = if (supported) Ink.Accent.copy(alpha = 0.16f) else Ink.Raised,
-                                    shape = RoundedCornerShape(5.dp),
-                                ) {
-                                    Text(
-                                        fmt,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (supported) Ink.Accent else Ink.Muted,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
+                                if (idx > 0) Text("·", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                Text(
+                                    fmt,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (supported) Ink.Accent else Ink.Muted,
+                                )
+                            }
+                            if (sizeBytes > 0L) {
+                                if (book.formats.isNotEmpty()) Text("·", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                Text(formatBytes(sizeBytes), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                             }
                         }
-                    }
-                    val sizeBytes = activeFormat.bytes(book)
-                    if (sizeBytes > 0L) {
-                        Text("${activeFormat.name} · ${formatBytes(sizeBytes)}", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                     }
                     if (book.isLocal) {
                         Text(
@@ -557,7 +558,7 @@ private fun BookDetailInspectorPanel(
                     val pct = if (dl.total > 0L) (dl.bytes.toFloat() / dl.total).coerceIn(0f, 1f) else null
                     if (pct != null) LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth(), color = Ink.Accent)
                     else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Ink.Accent)
-                    OutlinedButton(onClick = onCancelDownload, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onCancelDownload, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(t("Cancel download", "Cancelar descarga"))
                     }
                 }
@@ -1051,6 +1052,7 @@ fun DesktopShelfmarkWorkspace(
                         )
                         Button(
                             onClick = onOpenServers,
+                            shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                         ) {
                             Text(t("Configure Shelfmark Server", "Configurar servidor Shelfmark"))
@@ -1067,81 +1069,78 @@ fun DesktopShelfmarkWorkspace(
                     ) {
                         if (status.errorCount > 0) {
                             val primary = status.errors.first()
-                            Surface(
-                                color = Ink.Surface,
-                                border = BorderStroke(0.5.dp, Ink.Error.copy(alpha = 0.45f)),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(onClick = onOpenActivityPanel)
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Row(
-                                    Modifier.fillMaxWidth().clickable(onClick = onOpenActivityPanel).padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Box(Modifier.width(3.dp).height(36.dp).clip(RoundedCornerShape(2.dp)).background(Ink.Error))
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            if (status.errorCount == 1) t("Download failed · ${primary.title}", "Error de descarga · ${primary.title}")
-                                            else t("${status.errorCount} downloads failed · ${primary.title}", "${status.errorCount} descargas fallidas · ${primary.title}"),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Ink.Error,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            primary.statusMessage ?: t("Download failed. Try another source or provider.", "Error de descarga. Prueba con otra fuente o proveedor."),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Ink.Muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    TextButton(onClick = { onTryAnotherRelease(primary) }) {
-                                        Text(t("Try another release", "Probar otra versión"), color = Ink.Accent)
-                                    }
+                                Box(Modifier.width(2.5.dp).height(34.dp).clip(RoundedCornerShape(2.dp)).background(Ink.Error))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        if (status.errorCount == 1) t("Download failed · ${primary.title}", "Error de descarga · ${primary.title}")
+                                        else t("${status.errorCount} downloads failed · ${primary.title}", "${status.errorCount} descargas fallidas · ${primary.title}"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Ink.Error,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        primary.statusMessage ?: t("Download failed. Try another source or provider.", "Error de descarga. Prueba con otra fuente o proveedor."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Ink.Muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TextButton(onClick = { onTryAnotherRelease(primary) }) {
+                                    Text(t("Try another release", "Probar otra versión"), color = Ink.Accent)
                                 }
                             }
                         }
                         if (status.activeCount > 0) {
                             val current = status.active.first()
-                            Surface(
-                                color = Ink.Surface,
-                                border = BorderStroke(0.5.dp, Ink.Warm.copy(alpha = 0.45f)),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenActivityPanel),
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(onClick = onOpenActivityPanel)
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            if (status.activeCount == 1) "${current.bucket.localizedLabel()} · ${current.title}"
-                                            else t("${status.activeCount} downloading · ${current.title}", "${status.activeCount} descargando · ${current.title}"),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Ink.Text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        current.progress?.let { p ->
-                                            Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(t("Activity", "Actividad"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (status.activeCount == 1) "${current.bucket.localizedLabel()} · ${current.title}"
+                                        else t("${status.activeCount} downloading · ${current.title}", "${status.activeCount} descargando · ${current.title}"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Ink.Text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    current.progress?.let { p ->
+                                        Text("${(p * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
                                     }
-                                    val prog = current.progress
-                                    if (prog != null && prog > 0f) {
-                                        LinearProgressIndicator(
-                                            progress = { prog },
-                                            modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(1.dp)),
-                                            color = Ink.Warm,
-                                            trackColor = Ink.Line.copy(alpha = 0.5f),
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
-                                            modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(1.dp)),
-                                            color = Ink.Warm,
-                                            trackColor = Ink.Line.copy(alpha = 0.5f),
-                                        )
-                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(t("Activity", "Actividad"), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
+                                }
+                                val prog = current.progress
+                                if (prog != null && prog > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { prog },
+                                        modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
+                                        color = Ink.Warm,
+                                        trackColor = Ink.Line.copy(alpha = 0.5f),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().height(2.dp).clip(RoundedCornerShape(1.dp)),
+                                        color = Ink.Warm,
+                                        trackColor = Ink.Line.copy(alpha = 0.5f),
+                                    )
                                 }
                             }
                         } else if (showCompletedSummary) {
@@ -1170,33 +1169,35 @@ fun DesktopShelfmarkWorkspace(
                     }
                 }
 
-                // Sort options + result count once searched
+                // Sort underline tabs + result count once searched
                 if (searchUi.hasSearched) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).height(34.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(sortOptions, key = { it.value }) { option ->
-                                DesktopShelfmarkPillChip(
-                                    label = SharedLabels.shelfmarkSortOption(option.value, option.label, lang),
-                                    selected = searchUi.sort == option.value,
-                                    onSheet = false,
-                                    onClick = { onSelectSort(option.value) },
+                            DesktopUnderlineTabBar(
+                                tabs = sortOptions.map { option ->
+                                    DesktopUnderlineTab(
+                                        key = option.value,
+                                        label = SharedLabels.shelfmarkSortOption(option.value, option.label, lang),
+                                    )
+                                },
+                                selectedKey = searchUi.sort,
+                                onSelect = onSelectSort,
+                                showDivider = false,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!searchUi.loading && searchUi.totalFound > 0) {
+                                Text(
+                                    t("${searchUi.totalFound} found", "${searchUi.totalFound} encontrados"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ink.Muted,
                                 )
                             }
                         }
-                        if (!searchUi.loading && searchUi.totalFound > 0) {
-                            Text(
-                                t("${searchUi.totalFound} found", "${searchUi.totalFound} encontrados"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Ink.Muted,
-                            )
-                        }
+                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.55f), thickness = 0.5.dp)
                     }
                 }
 
@@ -1417,10 +1418,9 @@ private fun DesktopShelfmarkBookTile(
         ) {
             DesktopCoverArtwork(book, Modifier.fillMaxSize())
             if (inLibrary) {
-                Surface(
-                    color = Ink.Background.copy(alpha = 0.9f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                DesktopCoverCornerTag(
+                    shape = RoundedCornerShape(topStart = 6.dp, bottomEnd = 6.dp),
+                    modifier = Modifier.align(Alignment.TopStart),
                 ) {
                     Text(
                         t("In library", "En la biblioteca"),
@@ -1428,7 +1428,6 @@ private fun DesktopShelfmarkBookTile(
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -1444,14 +1443,11 @@ private fun DesktopShelfmarkBookTile(
                     downloadItem.bucket == ShelfmarkQueueBucket.COMPLETE -> Symbols.Check
                     else -> Symbols.Download
                 }
-                Surface(
-                    Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp),
-                    color = Ink.Background.copy(alpha = 0.9f),
-                    shape = CircleShape,
+                DesktopCoverCornerTag(
+                    shape = RoundedCornerShape(topEnd = 6.dp, bottomStart = 6.dp),
+                    modifier = Modifier.align(Alignment.TopEnd),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(icon, downloadItem.bucket.localizedLabel(), Modifier.size(13.dp), tint = badgeColor)
-                    }
+                    Icon(icon, downloadItem.bucket.localizedLabel(), Modifier.size(12.dp), tint = badgeColor)
                 }
             }
         }
@@ -1594,20 +1590,18 @@ private fun ShelfmarkReleasesInspectorPanel(
                             }
                             if (matchedLibraryBook != null) {
                                 Spacer(Modifier.height(4.dp))
-                                Surface(
-                                    onClick = { onOpenInLibrary(matchedLibraryBook) },
-                                    color = Ink.Accent.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(0.5.dp, Ink.Accent.copy(alpha = 0.45f)),
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable { onOpenInLibrary(matchedLibraryBook) }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(Symbols.Check, null, Modifier.size(12.dp), tint = Ink.Accent)
-                                        Text(t("In library · Open", "En la biblioteca · Abrir"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
-                                    }
+                                    Icon(Symbols.Check, null, Modifier.size(13.dp), tint = Ink.Accent)
+                                    Text(t("In library · Open", "En la biblioteca · Abrir"), color = Ink.Accent, style = MaterialTheme.typography.labelSmall)
+                                    Icon(Symbols.Forward, null, Modifier.size(12.dp), tint = Ink.Accent)
                                 }
                             }
                         }
@@ -1683,71 +1677,98 @@ private fun ShelfmarkReleasesInspectorPanel(
                             color = Ink.Error,
                         )
                     } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            items(sources, key = { it.name }) { source ->
-                                DesktopShelfmarkPillChip(
-                                    label = source.displayName,
-                                    selected = ui.selectedSource == source.name,
-                                    onSheet = true,
-                                    onClick = { onSelectSource(source.name) },
-                                )
-                            }
-                        }
+                        DesktopUnderlineTabBar(
+                            tabs = sources.map { DesktopUnderlineTab(it.name, it.displayName) },
+                            selectedKey = ui.selectedSource.orEmpty(),
+                            onSelect = onSelectSource,
+                            tabSpacing = 16.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
 
-            // Sort, Dynamic Format & Provider/Indexer filter chips
+            // Consolidated borderless inline filter toolbar (Sort / Format / Provider) — zero stacked pill rows
             if (!ui.loading && ui.releases.isNotEmpty()) {
                 item(key = "filters") {
-                    Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(DesktopShelfmarkReleaseSort.entries, key = { "sort_${it.name}" }) { sortOption ->
-                                DesktopShelfmarkFilterTag(
-                                    label = sortOption.localizedLabel(),
-                                    selected = ui.releaseSort == sortOption,
-                                    highlight = sortOption == DesktopShelfmarkReleaseSort.PDF_FIRST,
-                                    onClick = { onSelectSort(sortOption) },
+                    var sortMenuOpen by remember { mutableStateOf(false) }
+                    var formatMenuOpen by remember { mutableStateOf(false) }
+                    var providerMenuOpen by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DesktopInlineDropdownTrigger(
+                            label = ui.releaseSort.localizedLabel(),
+                            active = ui.releaseSort != DesktopShelfmarkReleaseSort.PDF_FIRST,
+                            expanded = sortMenuOpen,
+                            onExpand = { sortMenuOpen = true },
+                            onDismiss = { sortMenuOpen = false },
+                        ) {
+                            DesktopShelfmarkReleaseSort.entries.forEach { sortOption ->
+                                val active = ui.releaseSort == sortOption
+                                DropdownMenuItem(
+                                    text = { Text(sortOption.localizedLabel(), color = if (active) Ink.Accent else Ink.Text) },
+                                    trailingIcon = if (active) { { Icon(Symbols.Check, null, Modifier.size(15.dp), tint = Ink.Accent) } } else null,
+                                    onClick = { sortMenuOpen = false; onSelectSort(sortOption) },
                                 )
                             }
                         }
                         if (formats.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item(key = "fmt_all") {
-                                    DesktopShelfmarkFilterTag(
-                                        label = t("All (${ui.releases.size})", "Todos (${ui.releases.size})"),
-                                        selected = ui.formatFilter == DesktopShelfmarkReleasesUi.ALL_FILTER,
-                                        highlight = false,
-                                        onClick = { onSelectFormat(DesktopShelfmarkReleasesUi.ALL_FILTER) },
-                                    )
-                                }
-                                items(formats, key = { "fmt_$it" }) { fmt ->
+                            val fmtLabel = if (ui.formatFilter == DesktopShelfmarkReleasesUi.ALL_FILTER) {
+                                t("Format: All", "Formato: Todos")
+                            } else ui.formatFilter
+                            DesktopInlineDropdownTrigger(
+                                label = fmtLabel,
+                                active = ui.formatFilter != DesktopShelfmarkReleasesUi.ALL_FILTER,
+                                expanded = formatMenuOpen,
+                                onExpand = { formatMenuOpen = true },
+                                onDismiss = { formatMenuOpen = false },
+                            ) {
+                                val allActive = ui.formatFilter == DesktopShelfmarkReleasesUi.ALL_FILTER
+                                DropdownMenuItem(
+                                    text = { Text(t("All (${ui.releases.size})", "Todos (${ui.releases.size})"), color = if (allActive) Ink.Accent else Ink.Text) },
+                                    trailingIcon = if (allActive) { { Icon(Symbols.Check, null, Modifier.size(15.dp), tint = Ink.Accent) } } else null,
+                                    onClick = { formatMenuOpen = false; onSelectFormat(DesktopShelfmarkReleasesUi.ALL_FILTER) },
+                                )
+                                formats.forEach { fmt ->
                                     val count = ui.releases.count { it.displayFormat.ifBlank { "OTHER" } == fmt }
-                                    DesktopShelfmarkFilterTag(
-                                        label = "$fmt ($count)",
-                                        selected = ui.formatFilter == fmt,
-                                        highlight = fmt == "PDF",
-                                        onClick = { onSelectFormat(fmt) },
+                                    val active = ui.formatFilter == fmt
+                                    DropdownMenuItem(
+                                        text = { Text("$fmt ($count)", color = if (active) Ink.Accent else Ink.Text) },
+                                        trailingIcon = if (active) { { Icon(Symbols.Check, null, Modifier.size(15.dp), tint = Ink.Accent) } } else null,
+                                        onClick = { formatMenuOpen = false; onSelectFormat(fmt) },
                                     )
                                 }
                             }
                         }
                         if (indexers.size > 1) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item(key = "idx_all") {
-                                    DesktopShelfmarkFilterTag(
-                                        label = t("All providers", "Todos los proveedores"),
-                                        selected = ui.indexerFilter == DesktopShelfmarkReleasesUi.ALL_FILTER,
-                                        highlight = false,
-                                        onClick = { onSelectIndexer(DesktopShelfmarkReleasesUi.ALL_FILTER) },
-                                    )
-                                }
-                                items(indexers.take(15), key = { "idx_$it" }) { idx ->
-                                    DesktopShelfmarkFilterTag(
-                                        label = idx,
-                                        selected = ui.indexerFilter == idx,
-                                        highlight = false,
-                                        onClick = { onSelectIndexer(idx) },
+                            val idxLabel = if (ui.indexerFilter == DesktopShelfmarkReleasesUi.ALL_FILTER) {
+                                t("Provider: All", "Proveedor: Todos")
+                            } else ui.indexerFilter
+                            DesktopInlineDropdownTrigger(
+                                label = idxLabel,
+                                active = ui.indexerFilter != DesktopShelfmarkReleasesUi.ALL_FILTER,
+                                expanded = providerMenuOpen,
+                                onExpand = { providerMenuOpen = true },
+                                onDismiss = { providerMenuOpen = false },
+                            ) {
+                                val allActive = ui.indexerFilter == DesktopShelfmarkReleasesUi.ALL_FILTER
+                                DropdownMenuItem(
+                                    text = { Text(t("All providers", "Todos los proveedores"), color = if (allActive) Ink.Accent else Ink.Text) },
+                                    trailingIcon = if (allActive) { { Icon(Symbols.Check, null, Modifier.size(15.dp), tint = Ink.Accent) } } else null,
+                                    onClick = { providerMenuOpen = false; onSelectIndexer(DesktopShelfmarkReleasesUi.ALL_FILTER) },
+                                )
+                                indexers.take(15).forEach { idx ->
+                                    val active = ui.indexerFilter == idx
+                                    DropdownMenuItem(
+                                        text = { Text(idx, color = if (active) Ink.Accent else Ink.Text) },
+                                        trailingIcon = if (active) { { Icon(Symbols.Check, null, Modifier.size(15.dp), tint = Ink.Accent) } } else null,
+                                        onClick = { providerMenuOpen = false; onSelectIndexer(idx) },
                                     )
                                 }
                             }
@@ -2296,69 +2317,6 @@ private fun DesktopShelfmarkActivityRow(
         if (showDivider) {
             HorizontalDivider(thickness = 0.5.dp, color = Ink.Line.copy(alpha = 0.4f))
         }
-    }
-}
-
-@Composable
-private fun DesktopShelfmarkPillChip(
-    label: String,
-    selected: Boolean,
-    onSheet: Boolean,
-    onClick: () -> Unit,
-) {
-    val container = when {
-        selected -> Ink.Accent.copy(alpha = 0.18f)
-        onSheet -> Ink.Raised.copy(alpha = 0.55f)
-        else -> Ink.Surface
-    }
-    val border = if (selected) Ink.Accent.copy(alpha = 0.5f) else Ink.Line.copy(alpha = 0.6f)
-    Surface(
-        onClick = onClick,
-        color = container,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, border),
-        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-    ) {
-        Text(
-            label,
-            color = if (selected) Ink.Accent else Ink.Text,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-    }
-}
-
-@Composable
-private fun DesktopShelfmarkFilterTag(
-    label: String,
-    selected: Boolean,
-    highlight: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = if (selected) Ink.Accent.copy(alpha = 0.18f) else Ink.Raised.copy(alpha = 0.35f)
-    val border = when {
-        selected -> Ink.Accent.copy(alpha = 0.5f)
-        highlight -> Ink.Accent.copy(alpha = 0.4f)
-        else -> Ink.Line.copy(alpha = 0.55f)
-    }
-    val fg = if (selected || highlight) Ink.Accent else Ink.Muted
-    Surface(
-        onClick = onClick,
-        color = bg,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, border),
-        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-    ) {
-        Text(
-            label,
-            color = fg,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
     }
 }
 

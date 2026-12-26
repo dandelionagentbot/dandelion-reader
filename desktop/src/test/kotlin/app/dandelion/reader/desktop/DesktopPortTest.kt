@@ -1090,7 +1090,194 @@ class DesktopPortTest {
             }
         }
 
-        // 3. PDF Reader with pill-free Display settings & sleek fixed-width progress bar (no arrows)
+        // 3. Manga Browse Sources (underline tabs, inline Global search, kept language chips)
+        val srcEs = app.dandelion.reader.network.RemoteMangaSource(id = "s3", name = "Lectortmo", displayName = "Lectortmo", lang = "es", iconUrl = null, supportsLatest = true)
+        val srcMulti = app.dandelion.reader.network.RemoteMangaSource(id = "s4", name = "Comick", displayName = "Comick", lang = "all", iconUrl = null, supportsLatest = true)
+        val exts = listOf(
+            app.dandelion.reader.network.RemoteMangaExtension("eu.kanade.tachiyomi.extension.en.mangadex", "MangaDex", "en", "1.4.220", isInstalled = true, hasUpdate = true),
+            app.dandelion.reader.network.RemoteMangaExtension("eu.kanade.tachiyomi.extension.es.lectortmo", "Lectortmo", "es", "1.4.12", isInstalled = true),
+            app.dandelion.reader.network.RemoteMangaExtension("eu.kanade.tachiyomi.extension.all.comick", "Comick", "all", "1.4.8", isInstalled = false),
+        )
+        renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-manga-browse-sources.png") }) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    app.dandelion.reader.ui.ConfigurableLeftColumn(
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA, leftSidebarWidthDp = 260),
+                        destination = app.dandelion.reader.ui.DesktopDestination.MANGA_BROWSE,
+                        badges = app.dandelion.reader.ui.LeftColumnBadges(mangaTotal = 12),
+                        activeServerLabel = "Home Suwayomi",
+                        onSwitchMode = {},
+                        onSelectDestination = {},
+                        onTriggerAction = {},
+                        onToggleCollapsed = {},
+                        onOpenCustomizer = {},
+                        onResetPanelSizes = {},
+                    )
+                    app.dandelion.reader.ui.DesktopMangaWorkspace(
+                        destination = app.dandelion.reader.ui.DesktopDestination.MANGA_BROWSE,
+                        connected = true,
+                        categories = emptyList(),
+                        library = emptyList(),
+                        updates = emptyList(),
+                        filter = MangaLibraryFilter(),
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA, mangaPinnedSources = setOf("s1")),
+                        syncing = false,
+                        syncError = null,
+                        selectedSeriesId = null,
+                        selectedSeries = null,
+                        selectedChapters = emptyList(),
+                        sources = listOf(src1, src2, srcEs, srcMulti),
+                        extensions = exts,
+                        globalSearchQuery = "",
+                        globalSearchActive = false,
+                        globalSearchResults = emptyList(),
+                        sourceBrowse = null,
+                        showFilterInspector = false,
+                        downloadsDirLabel = "/tmp",
+                        onFilterChange = {},
+                        onUpdatePreferences = {},
+                        onSelectSeries = {},
+                        onCloseFilterInspector = {},
+                        onOpenChapter = { _, _, _ -> },
+                        onDownloadChapter = { _, _ -> },
+                        onMarkChapterRead = { _, _ -> },
+                        onToggleChapterBookmark = {},
+                        onSetSeriesReaderMode = { _, _ -> },
+                        onRefreshSeriesChapters = {},
+                        onToggleSeriesInLibrary = {},
+                        onRunGlobalSearch = {},
+                        onClearGlobalSearch = {},
+                        onOpenSource = { _, _ -> },
+                        onCloseSource = {},
+                        onSwitchSourceMode = { _, _ -> },
+                        onLoadMoreSourcePage = {},
+                        onTogglePinSource = {},
+                        onOpenRemoteSeries = {},
+                        onExtensionAction = { _, _, _, _ -> },
+                        onOpenServers = {},
+                    )
+                }
+            }
+        }
+
+        // 4. Manga Downloaded + Suwayomi Server Queue Inspector (replaces standalone pill card!)
+        val dlSeries = MangaSeriesEntity(
+            id = "suw:101", serverId = "suw", remoteId = 101, title = "Witch Hat Atelier",
+            author = "Kamome Shirahama", status = "ONGOING", sourceName = "MangaDex",
+            inLibrary = true, unreadCount = 6, downloadedCount = 3, totalChapters = 82,
+        )
+        val queueStatus = app.dandelion.reader.network.SuwayomiServerDownloadStatus(
+            state = "STARTED",
+            queue = listOf(
+                app.dandelion.reader.network.SuwayomiServerDownloadItem(80, 101, "Witch Hat Atelier", "Chapter 80 — Silverwood", "DOWNLOADING", 0.62f),
+                app.dandelion.reader.network.SuwayomiServerDownloadItem(81, 101, "Witch Hat Atelier", "Chapter 81 — Starlight", "QUEUED", 0f),
+            ),
+        )
+        renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-manga-downloaded-queue.png") }) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    app.dandelion.reader.ui.ConfigurableLeftColumn(
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA, leftSidebarWidthDp = 260),
+                        destination = app.dandelion.reader.ui.DesktopDestination.MANGA_DOWNLOADED,
+                        badges = app.dandelion.reader.ui.LeftColumnBadges(mangaTotal = 12, mangaDownloaded = 1),
+                        activeServerLabel = "Home Suwayomi",
+                        onSwitchMode = {},
+                        onSelectDestination = {},
+                        onTriggerAction = {},
+                        onToggleCollapsed = {},
+                        onOpenCustomizer = {},
+                        onResetPanelSizes = {},
+                    )
+                    app.dandelion.reader.ui.DesktopMangaWorkspace(
+                        destination = app.dandelion.reader.ui.DesktopDestination.MANGA_DOWNLOADED,
+                        connected = true,
+                        categories = emptyList(),
+                        library = listOf(MangaSeriesWithCategories(dlSeries, emptySet())),
+                        updates = emptyList(),
+                        filter = MangaLibraryFilter(),
+                        preferences = DesktopAppPreferences(appMode = AppMode.MANGA),
+                        syncing = false,
+                        syncError = null,
+                        selectedSeriesId = null,
+                        selectedSeries = null,
+                        selectedChapters = emptyList(),
+                        sources = emptyList(),
+                        extensions = emptyList(),
+                        globalSearchQuery = "",
+                        globalSearchActive = false,
+                        globalSearchResults = emptyList(),
+                        sourceBrowse = null,
+                        showFilterInspector = false,
+                        downloadsDirLabel = "/home/user/Documents/DandelionReader/Manga",
+                        onFilterChange = {},
+                        onUpdatePreferences = {},
+                        onSelectSeries = {},
+                        onCloseFilterInspector = {},
+                        onOpenChapter = { _, _, _ -> },
+                        onDownloadChapter = { _, _ -> },
+                        onMarkChapterRead = { _, _ -> },
+                        onToggleChapterBookmark = {},
+                        onSetSeriesReaderMode = { _, _ -> },
+                        onRefreshSeriesChapters = {},
+                        onToggleSeriesInLibrary = {},
+                        onRunGlobalSearch = {},
+                        onClearGlobalSearch = {},
+                        onOpenSource = { _, _ -> },
+                        onCloseSource = {},
+                        onSwitchSourceMode = { _, _ -> },
+                        onLoadMoreSourcePage = {},
+                        onTogglePinSource = {},
+                        onOpenRemoteSeries = {},
+                        onExtensionAction = { _, _, _, _ -> },
+                        onOpenServers = {},
+                        serverDownloadStatus = queueStatus,
+                        serverQueuePanelOpen = true,
+                        onToggleServerQueuePanel = {},
+                        onRefreshServerQueue = {},
+                        onControlServerQueue = {},
+                        onDequeueServerChapter = {},
+                    )
+                }
+            }
+        }
+
+        // 5. Servers View (underline tabs)
+        renderHeadlessCheck(1440, 900, previewDir?.let { File(it, "check-servers.png") }) {
+            app.dandelion.reader.ui.DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    app.dandelion.reader.ui.ConfigurableLeftColumn(
+                        preferences = DesktopAppPreferences(appMode = AppMode.BOOKS, leftSidebarWidthDp = 260),
+                        destination = app.dandelion.reader.ui.DesktopDestination.SERVERS,
+                        badges = app.dandelion.reader.ui.LeftColumnBadges(),
+                        activeServerLabel = "Home Calibre",
+                        onSwitchMode = {},
+                        onSelectDestination = {},
+                        onTriggerAction = {},
+                        onToggleCollapsed = {},
+                        onOpenCustomizer = {},
+                        onResetPanelSizes = {},
+                    )
+                    app.dandelion.reader.ui.DesktopServersView(
+                        initialTab = "Calibre-Web",
+                        calibreServers = listOf(Connection("https://library.dandelion.home/opds", "reader", "demo", false, name = "Home Calibre")),
+                        activeCalibre = Connection("https://library.dandelion.home/opds", "reader", "demo", false, name = "Home Calibre"),
+                        shelfmarkConnection = app.dandelion.reader.network.ShelfmarkConnection("https://shelfmark.dandelion.home", "key", false, "Home Shelfmark"),
+                        suwayomiServers = listOf(app.dandelion.reader.network.SuwayomiConnection("http://192.168.1.40:4567", app.dandelion.reader.network.SuwayomiAuthMode.NONE, allowHttp = true, id = "suw", name = "Home Suwayomi")),
+                        activeSuwayomi = app.dandelion.reader.network.SuwayomiConnection("http://192.168.1.40:4567", app.dandelion.reader.network.SuwayomiAuthMode.NONE, allowHttp = true, id = "suw", name = "Home Suwayomi"),
+                        onSaveCalibre = { _, _, _, _, _ -> Result.success(Unit) },
+                        onSelectCalibre = {},
+                        onRemoveCalibre = {},
+                        onSaveShelfmark = { _, _, _, _ -> Result.success(Unit) },
+                        onClearShelfmark = {},
+                        onSaveSuwayomi = { _, _, _, _, _, _, _ -> Result.success(Unit) },
+                        onSelectSuwayomi = {},
+                        onRemoveSuwayomi = {},
+                    )
+                }
+            }
+        }
+
+        // 6. PDF Reader with pill-free Display settings & sleek fixed-width progress bar (no arrows)
         val bookEntity = BookEntity(
             id = "render-check",
             libraryKey = LOCAL_LIBRARY_KEY,

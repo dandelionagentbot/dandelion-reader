@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -802,40 +803,52 @@ fun DesktopEpubReader(
                     }
 
                     ReaderLeftTab.BOOKMARKS, ReaderLeftTab.HIGHLIGHTS -> {
-                        Button(
-                            onClick = { toggleBookmark() },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Raised, contentColor = Ink.Accent),
-                            shape = RoundedCornerShape(10.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { toggleBookmark() }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Symbols.Bookmark, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                Symbols.Bookmark,
+                                null,
+                                tint = if (isBookmarked) Ink.Warm else Ink.Accent,
+                                modifier = Modifier.size(16.dp),
+                            )
                             Text(
                                 if (isBookmarked) {
                                     t("Remove bookmark (ch. ${sectionIndex + 1})", "Quitar marcador (cap. ${sectionIndex + 1})")
                                 } else {
                                     t("Bookmark chapter ${sectionIndex + 1}", "Marcar capítulo ${sectionIndex + 1}")
                                 },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = Ink.Accent,
                             )
                         }
-                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                        Spacer(Modifier.height(6.dp))
                         if (bookmarks.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(t("No bookmarks yet.", "Todavía no hay marcadores."), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
                             }
                         } else {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                itemsIndexed(bookmarks) { _, bm ->
+                            LazyColumn {
+                                itemsIndexed(bookmarks) { idx, bm ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Ink.Surface)
                                             .pointerHoverIcon(PointerIcon.Hand)
                                             .clickable { jumpToTarget(bm.page, recordReturn = true) }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            .padding(vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        Icon(Symbols.Bookmark, null, tint = Ink.Warm, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 bm.label.ifBlank { t("Chapter ${bm.page + 1}", "Capítulo ${bm.page + 1}") },
@@ -859,6 +872,9 @@ fun DesktopEpubReader(
                                         ) {
                                             Icon(Symbols.Delete, t("Remove", "Eliminar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
                                         }
+                                    }
+                                    if (idx < bookmarks.lastIndex) {
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                                     }
                                 }
                             }
@@ -903,20 +919,19 @@ fun DesktopEpubReader(
                             color = Ink.Muted,
                         )
                         Spacer(Modifier.height(8.dp))
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyColumn {
                             itemsIndexed(searchResults) { idx, hit ->
                                 val selected = idx == activeSearchIdx
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) Ink.Raised else Ink.Surface)
+                                        .background(if (selected) Ink.Raised.copy(alpha = 0.55f) else Color.Transparent)
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable {
                                             activeSearchIdx = idx
                                             jumpToTarget(hit.section, blockIdx = hit.blockIndex, recordReturn = true)
                                         }
-                                        .padding(10.dp),
+                                        .padding(horizontal = 4.dp, vertical = 9.dp),
                                 ) {
                                     Text(
                                         hit.chapterTitle,
@@ -933,6 +948,9 @@ fun DesktopEpubReader(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                }
+                                if (idx < searchResults.lastIndex) {
+                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                                 }
                             }
                         }
@@ -1012,11 +1030,9 @@ fun DesktopEpubReader(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Ink.Text,
                                     )
-                                    Surface(
-                                        color = Ink.Raised,
-                                        shape = RoundedCornerShape(7.dp),
+                                    Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
+                                            .clip(RoundedCornerShape(6.dp))
                                             .pointerHoverIcon(PointerIcon.Hand)
                                             .clickable {
                                                 scope.launch {
@@ -1041,21 +1057,18 @@ fun DesktopEpubReader(
                                                         toastMessage = lastError
                                                     }
                                                 }
-                                            },
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(Symbols.Add, null, tint = Ink.Accent, modifier = Modifier.size(13.dp))
-                                            Text(
-                                                t("Add .ttf", "Añadir .ttf"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Ink.Accent,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                        }
+                                        Icon(Symbols.Add, null, tint = Ink.Accent, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            t("Add .ttf", "Añadir .ttf"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Ink.Accent,
+                                            fontWeight = FontWeight.Medium,
+                                        )
                                     }
                                 }
                                 if (customFonts.isEmpty()) {
@@ -1117,22 +1130,28 @@ fun DesktopEpubReader(
                                     Text("${typography.clampedFontSizeSp.roundToInt()} pt", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
                                 }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp - 1f).coerceAtLeast(13f)) } },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp),
-                                    ) { Text("A−", style = MaterialTheme.typography.labelSmall) }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .clickable { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp - 1f).coerceAtLeast(13f)) } }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) { Text("A−", style = MaterialTheme.typography.labelMedium, color = Ink.Text) }
                                     ReaderSlimSlider(
                                         value = typography.clampedFontSizeSp,
                                         valueRange = 13f..32f,
                                         onValueChange = { v -> updateTypography { it.copy(fontSizeSp = v) } },
                                         modifier = Modifier.weight(1f),
                                     )
-                                    OutlinedButton(
-                                        onClick = { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp + 1f).coerceAtMost(32f)) } },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp),
-                                    ) { Text("A+", style = MaterialTheme.typography.labelSmall) }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .clickable { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp + 1f).coerceAtMost(32f)) } }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) { Text("A+", style = MaterialTheme.typography.labelMedium, color = Ink.Text) }
                                 }
                             }
 
@@ -1511,7 +1530,10 @@ fun DesktopEpubReader(
                     append(timeStr)
                     if (battery != null) append("  ·  $battery%")
                 }
-                DesktopReaderMiniHud(label)
+                DesktopReaderMiniHud(
+                    label = label,
+                    lightBackground = palette.backdrop.luminance() > 0.5f,
+                )
             }
 
             // Unified Toast notification

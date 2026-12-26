@@ -354,9 +354,12 @@ private fun MangaReaderScreen(
             } else {
                 "${state.currentPage + 1}/${totalPages.coerceAtLeast(1)}"
             }
+            val lightMangaBg = prefs.mangaReaderBackground == MangaBackground.INK && LocalAppPalette.current.isLight
             ReaderMiniHud(
                 progressText = progressLabel,
                 visible = !controls && state.currentChapter != null && totalPages > 0,
+                contentColor = if (lightMangaBg) Color(0xAA262B29) else Color(0xCCEAECE6),
+                shadowColor = if (lightMangaBg) Color(0x66FFFFFF) else Color(0x99000000),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -401,30 +404,22 @@ private fun MangaReaderScreen(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (prefs.mangaIncognito) {
-                                Surface(
-                                    color = Ink.Warm.copy(alpha = .18f),
-                                    shape = RoundedCornerShape(6.dp),
-                                ) {
-                                    Text(
-                                        t("Incognito", "Incógnito"),
-                                        color = Ink.Warm,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
+                                Text("·", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    t("Incognito", "Incógnito"),
+                                    color = Ink.Warm,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
                             }
                             if (state.offlineChapter) {
-                                Surface(
-                                    color = Ink.Accent.copy(alpha = .15f),
-                                    shape = RoundedCornerShape(6.dp),
-                                ) {
-                                    Text(
-                                        t("Offline", "Sin conexión"),
-                                        color = Ink.Accent,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
+                                Text("·", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    t("Offline", "Sin conexión"),
+                                    color = Ink.Accent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -2361,15 +2356,19 @@ private fun MangaReaderSettingsSheet(
                 Spacer(Modifier.height(18.dp))
                 Text(t("Webtoon side padding", "Márgenes laterales de Webtoon"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0 to t("None", "Ninguno"), 12 to t("Small", "Pequeño"), 24 to t("Medium", "Medio"), 36 to t("Wide", "Ancho")).forEach { (dpVal, label) ->
-                        FilterChip(
-                            selected = prefs.mangaWebtoonSidePadding == dpVal,
-                            onClick = { onSidePadding(dpVal) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
+                SegmentedRowPicker(
+                    options = listOf(0, 12, 24, 36),
+                    selected = prefs.mangaWebtoonSidePadding,
+                    labelOf = { dpVal ->
+                        when (dpVal) {
+                            0 -> t("None", "Ninguno")
+                            12 -> t("Small", "Pequeño")
+                            24 -> t("Medium", "Medio")
+                            else -> t("Wide", "Ancho")
+                        }
+                    },
+                    onSelect = onSidePadding,
+                )
             }
 
             Spacer(Modifier.height(18.dp))
@@ -2390,15 +2389,12 @@ private fun MangaReaderSettingsSheet(
             Spacer(Modifier.height(8.dp))
             Text(t("Preload pages ahead (${prefs.mangaPreloadPages})", "Precargar páginas siguientes (${prefs.mangaPreloadPages})"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1, 3, 5, 8).forEach { count ->
-                    FilterChip(
-                        selected = prefs.mangaPreloadPages == count,
-                        onClick = { onPreload(count) },
-                        label = { Text("$count") },
-                    )
-                }
-            }
+            SegmentedRowPicker(
+                options = listOf(1, 3, 5, 8),
+                selected = prefs.mangaPreloadPages,
+                labelOf = { "$it" },
+                onSelect = onPreload,
+            )
 
             Spacer(Modifier.height(12.dp))
             ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.mangaTapZones, onTapZones)

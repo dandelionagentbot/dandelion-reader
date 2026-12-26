@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -667,9 +668,12 @@ fun AndroidEpubReaderScreen(
             } else {
                 "$overallPercent% · ${pageInSection + 1}/${pages.size.coerceAtLeast(1)}"
             }
+            val lightPage = palette.pageBackground.luminance() > 0.5f
             ReaderMiniHud(
                 progressText = miniLabel,
                 visible = !controls && !showSearch,
+                contentColor = if (lightPage) Color(0xBB262B29) else Color(0xD6EAECE6),
+                shadowColor = if (lightPage) Color(0x80FFFFFF) else Color(0xB3000000),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -744,10 +748,10 @@ fun AndroidEpubReaderScreen(
             val prev = returnPosition
             if (prev != null) {
                 Surface(
-                    color = Ink.Surface.copy(alpha = .95f),
-                    shape = RoundedCornerShape(24.dp),
+                    color = Ink.Surface.copy(alpha = .96f),
+                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(.5.dp, Ink.Line),
-                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
                 ) {
                     Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
@@ -935,23 +939,15 @@ fun AndroidEpubReaderScreen(
                     if (contentsTab == 0) t("Contents", "Índice") else t("Bookmarks", "Marcadores"),
                     style = MaterialTheme.typography.headlineMedium,
                 )
-                Row(Modifier.padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = contentsTab == 0,
-                        onClick = { contentsTab = 0 },
-                        label = { Text(t("Contents", "Índice")) },
-                    )
-                    FilterChip(
-                        selected = contentsTab == 1,
-                        onClick = { contentsTab = 1 },
-                        label = {
-                            Text(
-                                if (bookmarks.isEmpty()) t("Bookmarks", "Marcadores")
-                                else t("Bookmarks (${bookmarks.size})", "Marcadores (${bookmarks.size})"),
-                            )
-                        },
-                    )
-                }
+                EditorialEqualTabBar(
+                    tabs = listOf(
+                        EditorialTab("0", t("Contents", "Índice")),
+                        EditorialTab("1", t("Bookmarks", "Marcadores"), count = bookmarks.size.takeIf { it > 0 }),
+                    ),
+                    selectedKey = contentsTab.toString(),
+                    onSelect = { contentsTab = it.toIntOrNull() ?: 0 },
+                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                )
                 if (contentsTab == 0) {
                     val entries = doc.epub.toc
                     if (entries.isEmpty()) {
@@ -1275,14 +1271,20 @@ fun AndroidEpubReaderScreen(
                     Text("${typography.clampedFontSizeSp.roundToInt()} pt", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp - 1f) }) { Text("A−") }
+                    TextButton(
+                        onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp - 1f) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) { Text("A−", color = Ink.Text, style = MaterialTheme.typography.titleMedium) }
                     Slider(
                         value = typography.clampedFontSizeSp,
                         onValueChange = { vm.setEpubFontSize(it) },
                         valueRange = 13f..32f,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp + 1f) }) { Text("A+") }
+                    TextButton(
+                        onClick = { vm.setEpubFontSize(typography.clampedFontSizeSp + 1f) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) { Text("A+", color = Ink.Text, style = MaterialTheme.typography.titleMedium) }
                 }
 
                 // Line spacing
