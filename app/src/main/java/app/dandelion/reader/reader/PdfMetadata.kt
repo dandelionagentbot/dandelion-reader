@@ -12,6 +12,8 @@ import app.dandelion.reader.data.PaperReadingLayout
 import app.dandelion.reader.data.PdfMetadataInput
 import app.dandelion.reader.data.TitleTextSpan
 import app.dandelion.reader.data.normalizeSearch
+import app.dandelion.reader.tts.PdfMathGlyphSpan
+import app.dandelion.reader.tts.PdfMathTextExtractorSupport
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -1046,5 +1048,66 @@ object PdfDocumentTools {
         }
         if (current != null) merged += current
         return merged
+    }
+
+    /**
+     * Extracts reading-order text from a single PDF page with superscript/subscript geometry
+     * preserved (`x^{2}`, `a_{i}`) for Read Aloud & LaTeX/math speech synthesis.
+     */
+    fun extractPageTextForReadAloud(
+        file: File,
+        pageIndex: Int,
+        password: String? = null,
+        context: Context? = null,
+    ): String {
+        ensureInitialized(context)
+        return runCatching {
+            val doc = if (!password.isNullOrEmpty()) {
+                PDDocument.load(file, password, memorySetting())
+            } else {
+                PDDocument.load(file, memorySetting())
+            }
+            doc.use { pdDoc ->
+                if (pageIndex !in 0 until pdDoc.numberOfPages) return@use ""
+                val pdPage = pdDoc.getPage(pageIndex)
+                val box = pdPage.cropBox ?: pdPage.mediaBox
+                val rotation = ((pdPage.rotation % 360) + 360) % 360
+                val rotated = rotation == 90 || rotation == 270
+                val pageW = (if (rotated) box.height else box.width).coerceAtLeast(1f)
+                val pageH = (if (rotated) box.width else box.height).coerceAtLeast(1f)
+                val spans = ArrayList<PdfMathGlyphSpan>()
+                val stripper = object : PDFTextStripper() {
+                    init {
+                        sortByPosition = true
+                        startPage = pageIndex + 1
+                        endPage = pageIndex + 1
+                    }
+
+                    override fun writeString(str: String, textPositions: MutableList<TextPosition>) {
+                        if (textPositions.isEmpty()) return
+                        for (tp in textPositions) {
+                            val ch = tp.unicode ?: continue
+                            if (ch.isEmpty()) continue
+                            val x0 = (tp.xDirAdj / pageW).coerceIn(0f, 1f)
+                            val x1 = ((tp.xDirAdj + tp.widthDirAdj) / pageW).coerceIn(x0, 1f)
+                            val yBase = (tp.yDirAdj / pageH).coerceIn(0f, 1f)
+                            val sz = tp.fontSizeInPt.takeIf { it > 0.5f } ?: tp.fontSize.coerceAtLeast(1f)
+                            val fontName = runCatching { tp.font?.name.orEmpty() }.getOrDefault("")
+                            spans += PdfMathGlyphSpan(
+                                text = ch,
+                                xLeft = x0,
+                                xRight = x1,
+                                yBaseline = yBase,
+                                fontSizePt = sz,
+                                fontName = fontName,
+                            )
+                        }
+                    }
+                }
+                stripper.getText(pdDoc)
+                val assembled = PdfMathTextExtractorSupport.assemblePageText(spans)
+                if (assembled.isNotBlank()) assembled else extractPlainPageText(pdDoc, pageIndex)
+            }
+        }.getOrDefault("")
     }
 }

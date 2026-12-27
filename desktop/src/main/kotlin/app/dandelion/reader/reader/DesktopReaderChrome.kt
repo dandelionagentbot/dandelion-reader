@@ -384,7 +384,7 @@ fun ReaderSettingsSectionHeader(
 }
 
 /**
- * Refined hairline-framed 2x2 segmented tray for ReadingMode.
+ * Unified borderless 2x2 segmented tray for ReadingMode matching AppLanguagePicker / AppThemePicker.
  */
 @Composable
 fun ReaderModeSegmentedGrid(
@@ -397,8 +397,7 @@ fun ReaderModeSegmentedGrid(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
-            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .background(Ink.Raised, RoundedCornerShape(10.dp))
             .padding(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -416,12 +415,7 @@ fun ReaderModeSegmentedGrid(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Surface else Color.Transparent)
-                            .border(
-                                width = if (active) 0.75.dp else 0.dp,
-                                color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
-                                shape = RoundedCornerShape(7.dp),
-                            )
+                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(mode) }
                             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -433,7 +427,7 @@ fun ReaderModeSegmentedGrid(
                         Text(
                             text = mode.localizedLabel(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Ink.Text else Ink.Muted,
+                            color = if (active) Ink.Accent else Ink.Muted,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -446,7 +440,7 @@ fun ReaderModeSegmentedGrid(
 }
 
 /**
- * Refined hairline-framed segmented swatch tray for PageTheme.
+ * Unified borderless segmented swatch tray for PageTheme matching AppThemePicker.
  */
 @Composable
 fun ReaderPageThemeTray(
@@ -457,8 +451,7 @@ fun ReaderPageThemeTray(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
-            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .background(Ink.Raised, RoundedCornerShape(10.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -470,12 +463,7 @@ fun ReaderPageThemeTray(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(if (active) Ink.Surface else Color.Transparent)
-                    .border(
-                        width = if (active) 0.75.dp else 0.dp,
-                        color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
-                        shape = RoundedCornerShape(7.dp),
-                    )
+                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { onSelect(theme) }
                     .padding(vertical = 8.dp, horizontal = 2.dp),
@@ -492,7 +480,7 @@ fun ReaderPageThemeTray(
                 Text(
                     text = theme.localizedLabel(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (active) Ink.Text else Ink.Muted,
+                    color = if (active) Ink.Accent else Ink.Muted,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -639,8 +627,7 @@ fun ReaderProgressBarPositionPicker(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
-            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .background(Ink.Raised, RoundedCornerShape(10.dp))
             .padding(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -659,12 +646,7 @@ fun ReaderProgressBarPositionPicker(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Surface else Color.Transparent)
-                            .border(
-                                width = if (active) 0.75.dp else 0.dp,
-                                color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
-                                shape = RoundedCornerShape(7.dp),
-                            )
+                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(pos) }
                             .padding(horizontal = 6.dp, vertical = 7.dp),
@@ -673,7 +655,7 @@ fun ReaderProgressBarPositionPicker(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Ink.Text else Ink.Muted,
+                            color = if (active) Ink.Accent else Ink.Muted,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false,

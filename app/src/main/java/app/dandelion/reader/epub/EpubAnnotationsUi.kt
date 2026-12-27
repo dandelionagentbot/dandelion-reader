@@ -300,16 +300,8 @@ fun EpubSelectionActionBar(
             IconButton(onClick = onTranslate, modifier = Modifier.size(32.dp)) {
                 Icon(Symbols.Translate, t("Translate", "Traducir"), Modifier.size(16.dp), tint = Ink.Accent)
             }
-            TextButton(
-                onClick = onCopy,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-            ) {
-                Icon(Symbols.Copy, null, Modifier.size(14.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(4.dp))
-                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(15.dp), tint = Ink.Muted)
+            IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Copy, t("Copy", "Copiar"), Modifier.size(15.dp), tint = Ink.Accent)
             }
             Box(Modifier.padding(horizontal = 2.dp).width(0.75.dp).height(18.dp).background(Ink.Line.copy(alpha = 0.7f)))
             Row(
@@ -328,6 +320,9 @@ fun EpubSelectionActionBar(
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                 )
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(15.dp), tint = Ink.Muted)
             }
         }
     }

@@ -13,6 +13,7 @@ import app.dandelion.reader.localmanga.MihonInjektBootstrap
 import app.dandelion.reader.reader.PdfDocumentTools
 import app.dandelion.reader.reader.PdfPrewarmer
 import app.dandelion.reader.reader.PdfRenderDiskCache
+import app.dandelion.reader.tts.SupertonicModelManager
 import eu.kanade.tachiyomi.network.NetworkHelper
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -94,6 +95,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
         MangaRepository(this, database.manga(), database.library(), suwayomiConnections, preferences, applicationScope, localMangaEngine)
     }
     val pdfPrewarmer by lazy { PdfPrewarmer(this) }
+    val ttsModelManager by lazy { SupertonicModelManager(File(filesDir, "tts/supertonic3")) }
     val appUpdater by lazy { AndroidAppUpdater(this, applicationScope) }
     val initialized = CompletableDeferred<Unit>()
     private val memoryTrimListeners = CopyOnWriteArrayList<(Int) -> Unit>()

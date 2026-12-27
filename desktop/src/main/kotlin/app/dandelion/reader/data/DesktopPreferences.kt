@@ -103,6 +103,9 @@ data class DesktopAppPreferences(
     val pdfDrawingStrokeWidth: Float = DrawingColors.DEFAULT_STROKE_WIDTH,
     val translateSourceLang: String = "auto",
     val translateTargetLang: String = "",
+    val ttsVoice: String = "M5",
+    val ttsLanguage: String = "auto",
+    val ttsSpeed: Float = 1.10f,
     val pdfTapZones: Boolean = true,
     val pdfDoublePageAutoWide: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
@@ -268,6 +271,9 @@ class DesktopPreferences(private val file: File) {
                 pdfDrawingStrokeWidth = DrawingColors.sanitizeStrokeWidth(j.optDouble("pdfDrawingStrokeWidth", DrawingColors.DEFAULT_STROKE_WIDTH.toDouble()).toFloat()),
                 translateSourceLang = j.optString("translateSourceLang", "auto").ifBlank { "auto" },
                 translateTargetLang = j.optString("translateTargetLang", ""),
+                ttsVoice = j.optString("ttsVoice", "M5").ifBlank { "M5" },
+                ttsLanguage = j.optString("ttsLanguage", "auto").ifBlank { "auto" },
+                ttsSpeed = j.optDouble("ttsSpeed", 1.10).toFloat().coerceIn(0.80f, 1.60f),
                 pdfTapZones = j.optBoolean("pdfTapZones", true),
                 pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", false),
                 pdfDoublePageRtl = j.optBoolean("pdfDoublePageRtl", false),
@@ -354,6 +360,9 @@ class DesktopPreferences(private val file: File) {
             .put("pdfDrawingStrokeWidth", p.pdfDrawingStrokeWidth.toDouble())
             .put("translateSourceLang", p.translateSourceLang)
             .put("translateTargetLang", p.translateTargetLang)
+            .put("ttsVoice", p.ttsVoice)
+            .put("ttsLanguage", p.ttsLanguage)
+            .put("ttsSpeed", p.ttsSpeed.toDouble())
             .put("pdfDoublePageAutoWide", p.pdfDoublePageAutoWide)
             .put("pdfTapZones", p.pdfTapZones)
             .put("pdfDoublePageRtl", p.pdfDoublePageRtl)

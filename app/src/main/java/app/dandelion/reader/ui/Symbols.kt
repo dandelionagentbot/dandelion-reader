@@ -134,4 +134,8 @@ object Symbols {
     }
     val Eraser by lazy { outline("Eraser", "M15.2 4.8 L20.2 9.8 Q21 10.6 20.2 11.4 L12.4 19.2 Q11.6 20 10.5 20 H6.5 L3.8 17.3 Q3 16.5 3.8 15.7 L13.6 4.8 Q14.4 4 15.2 4.8 Z M9 10.5 L14.5 16 M12.5 20 H20.5") }
     val Undo by lazy { outline("Undo", "M7 7 H14.5 A5.5 5.5 0 1 1 14.5 18 H9 M7 7 L10.5 3.5 M7 7 L10.5 10.5") }
+    val ReadAloud by lazy { outline("Read aloud", "M4 9.5 H8 L13.5 5 V19 L8 14.5 H4 Q3 14.5 3 13.5 V10.5 Q3 9.5 4 9.5 Z M16.8 8.8 A4.8 4.8 0 0 1 16.8 15.2 M19.4 6.2 A8.4 8.4 0 0 1 19.4 17.8") }
+    val Stop by lazy { outline("Stop", "M6.5 6.5 H17.5 Q18.5 6.5 18.5 7.5 V16.5 Q18.5 17.5 17.5 17.5 H6.5 Q5.5 17.5 5.5 16.5 V7.5 Q5.5 6.5 6.5 6.5 Z") }
+    val SkipPrevious by lazy { outline("Previous sentence", "M6 6 V18 M18 6 L9.5 12 L18 18 Z") }
+    val SkipNext by lazy { outline("Next sentence", "M6 6 L14.5 12 L6 18 Z M18 6 V18") }
 }

@@ -723,19 +723,17 @@ fun PageThemePicker(selected: PageTheme, onSelect: (PageTheme) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Ink.Raised.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            .border(0.5.dp, Ink.Line.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            .padding(3.5.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
+            .background(Ink.Raised, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         PageTheme.entries.forEach { theme ->
             val active = theme == selected
             Surface(
                 onClick = { onSelect(theme) },
-                modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { this.selected = active },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = active },
                 shape = RoundedCornerShape(9.dp),
-                color = if (active) Ink.Surface else Color.Transparent,
-                border = if (active) BorderStroke(0.85.dp, Ink.Accent.copy(alpha = 0.55f)) else null,
+                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
             ) {
                 Column(
                     Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
@@ -747,8 +745,7 @@ fun PageThemePicker(selected: PageTheme, onSelect: (PageTheme) -> Unit) {
                     Text(
                         theme.localizedLabel(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (active) Ink.Text else Ink.Muted,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) Ink.Accent else Ink.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1358,13 +1355,12 @@ fun ModePicker(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Ink.Raised.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            .border(0.5.dp, Ink.Line.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            .padding(3.5.dp),
-        verticalArrangement = Arrangement.spacedBy(3.5.dp),
+            .background(Ink.Raised, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         rows.forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 pair.forEach { mode ->
                     val active = mode == selected
                     val icon = when (mode) {
@@ -1377,11 +1373,10 @@ fun ModePicker(
                         onClick = { onSelect(mode) },
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 46.dp)
+                            .heightIn(min = 48.dp)
                             .semantics { this.selected = active },
                         shape = RoundedCornerShape(9.dp),
-                        color = if (active) Ink.Surface else Color.Transparent,
-                        border = if (active) BorderStroke(0.85.dp, Ink.Accent.copy(alpha = 0.55f)) else null,
+                        color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
                     ) {
                         Row(
                             Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1393,8 +1388,7 @@ fun ModePicker(
                             Text(
                                 mode.localizedLabel(),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (active) Ink.Text else Ink.Muted,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) Ink.Accent else Ink.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

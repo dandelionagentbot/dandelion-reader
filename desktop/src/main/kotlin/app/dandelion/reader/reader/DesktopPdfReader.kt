@@ -59,8 +59,15 @@ import app.dandelion.reader.ai.ReaderAiController
 import app.dandelion.reader.ai.ReaderAiConversationPanel
 import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.data.*
+import app.dandelion.reader.desktop.DesktopPaths
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
+import app.dandelion.reader.tts.ReadAloudController
+import app.dandelion.reader.tts.ReadAloudPanel
+import app.dandelion.reader.tts.ReadAloudState
+import app.dandelion.reader.tts.SupertonicModelManager
+import app.dandelion.reader.tts.SupertonicVoice
+import app.dandelion.reader.tts.TtsLanguageMode
 import app.dandelion.reader.translate.TranslationPanel
 import app.dandelion.reader.ui.DesktopActionRow
 import app.dandelion.reader.ui.DesktopOpenRouterConfigDialog
@@ -94,6 +101,7 @@ enum class ReaderLeftTab(val label: String) {
     HIGHLIGHTS("Highlights"),
     SEARCH("Search"),
     DISPLAY("Display"),
+    READ_ALOUD("Read aloud"),
     AI("AI Assistant"),
 }
 
@@ -104,6 +112,7 @@ internal fun ReaderLeftTab.localizedLabel(): String = when (this) {
     ReaderLeftTab.HIGHLIGHTS -> t("Highlights", "Resaltados")
     ReaderLeftTab.SEARCH -> t("Search", "Buscar")
     ReaderLeftTab.DISPLAY -> t("Display", "Visualización")
+    ReaderLeftTab.READ_ALOUD -> t("Read aloud", "Leer en voz alta")
     ReaderLeftTab.AI -> t("AI Assistant", "Asistente IA")
 }
 
@@ -123,6 +132,7 @@ fun DesktopPdfReader(
     onRecordSession: (ReadingSessionEntity) -> Unit,
     onToggleFullscreen: () -> Unit,
     onClose: () -> Unit,
+    ttsModelManager: SupertonicModelManager = remember { SupertonicModelManager(DesktopPaths.defaultAppDataDir().resolve("tts/supertonic3")) },
     initialLeftPanelTab: ReaderLeftTab? = null,
     initialLeftPanelOpen: Boolean? = null,
     initialSearchQuery: String = "",
@@ -138,6 +148,7 @@ fun DesktopPdfReader(
     initialExpandHighlighterSpectrum: Boolean = false,
     initialExpandDrawingSpectrum: Boolean = false,
     initialAiStateOverride: ReaderAiState? = null,
+    initialReadAloudStateOverride: ReadAloudState? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
 ) {
@@ -207,6 +218,28 @@ fun DesktopPdfReader(
     }
     val liveAiState by aiController.state.collectAsState()
     val aiState = initialAiStateOverride ?: liveAiState
+    val readAloudController = remember(book.id, pdfFile, ttsModelManager) {
+        ReadAloudController(
+            scope = scope,
+            modelManager = ttsModelManager,
+            audioSink = DesktopAudioSink(),
+            totalPagesProvider = { engine?.pageCount ?: (initialProgress?.pageCount ?: 0) },
+            pageTextProvider = { pageIdx -> engine?.extractPageTextForReadAloud(pageIdx).orEmpty() },
+            onPageOrSectionChanged = { targetPage ->
+                val maxP = (engine?.pageCount ?: 1) - 1
+                if (targetPage in 0..maxP) {
+                    currentPage = targetPage
+                    paperPart = 0
+                }
+            },
+            bookLanguageHint = book.language,
+            initialVoice = SupertonicVoice.fromStored(preferences.ttsVoice),
+            initialLanguageMode = TtsLanguageMode.fromStored(preferences.ttsLanguage),
+            initialSpeed = preferences.ttsSpeed,
+        )
+    }
+    val liveReadAloudState by readAloudController.state.collectAsState()
+    val readAloudState = initialReadAloudStateOverride ?: liveReadAloudState
     var activeHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
     var hoveredHighlight by remember { mutableStateOf<Pair<PdfHighlightEntity, Rect>?>(null) }
     var pointerOverHighlight by remember { mutableStateOf(false) }
@@ -298,6 +331,7 @@ fun DesktopPdfReader(
 
     DisposableEffect(book.id) {
         onDispose {
+            readAloudController.dispose()
             aiController.resetContext()
             WindowsPlatform.setKeepAwake(false)
             val eng = engine
@@ -776,6 +810,34 @@ fun DesktopPdfReader(
                     active = leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY,
                     onClick = { toggleLeftTab(ReaderLeftTab.DISPLAY) },
                 )
+                // Read Aloud (Supertonic 3) button — always shown on desktop left sidebar
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (leftPanelOpen && leftTab == ReaderLeftTab.READ_ALOUD) Ink.Raised else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { toggleLeftTab(ReaderLeftTab.READ_ALOUD) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.ReadAloud,
+                        contentDescription = t("Read aloud", "Leer en voz alta"),
+                        tint = if (leftPanelOpen && leftTab == ReaderLeftTab.READ_ALOUD || readAloudState.isActive) Ink.Accent else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    if (readAloudState.isActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Ink.Accent)
+                                .border(0.6.dp, Ink.Surface, CircleShape),
+                        )
+                    }
+                }
                 // AI Assistant conversation button — always shown on desktop left sidebar
                 Box(
                     modifier = Modifier
@@ -966,6 +1028,35 @@ fun DesktopPdfReader(
 
                     when (leftTab) {
                         ReaderLeftTab.AI -> {}
+                        ReaderLeftTab.READ_ALOUD -> {
+                            ReadAloudPanel(
+                                state = readAloudState,
+                                isEpub = false,
+                                currentVisiblePageOrSection = currentPage,
+                                totalPagesOrSections = pageCount,
+                                onStartDownload = readAloudController::startDownload,
+                                onCancelDownload = readAloudController::cancelDownload,
+                                onDeleteModel = readAloudController::deleteModel,
+                                onTogglePlayPause = { readAloudController.togglePlayPause(currentPage) },
+                                onStop = readAloudController::stop,
+                                onSkipPrevious = { readAloudController.skipPrevious(currentPage) },
+                                onSkipNext = { readAloudController.skipNext(currentPage) },
+                                onSelectVoice = { v ->
+                                    readAloudController.setVoice(v)
+                                    onUpdatePreferences { it.copy(ttsVoice = v.id) }
+                                },
+                                onSelectLanguage = { lm ->
+                                    readAloudController.setLanguageMode(lm)
+                                    onUpdatePreferences { it.copy(ttsLanguage = lm.code) }
+                                },
+                                onSpeedChange = { sp ->
+                                    readAloudController.setSpeed(sp)
+                                    onUpdatePreferences { it.copy(ttsSpeed = sp) }
+                                },
+                                compact = true,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                         ReaderLeftTab.TOC -> {
                             if (toc.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1856,23 +1947,16 @@ fun DesktopPdfReader(
                             Spacer(Modifier.width(4.dp))
                             Text(t("Translate", "Traducir"))
                         }
-                        TextButton(
+                        IconButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(selectedText!!))
                                 toastMessage = tr("Copied to clipboard", "Copiado al portapapeles")
                                 selectedText = null
                                 selectedBounds = null
                             },
+                            modifier = Modifier.size(30.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
-                            Icon(Symbols.Copy, null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(t("Copy", "Copiar"))
-                        }
-                        IconButton(
-                            onClick = { selectedText = null; selectedBounds = null },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(Symbols.Close, t("Clear selection", "Quitar selección"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                            Icon(Symbols.Copy, t("Copy", "Copiar"), tint = Ink.Accent, modifier = Modifier.size(15.dp))
                         }
                         Box(
                             modifier = Modifier
@@ -1906,6 +1990,12 @@ fun DesktopPdfReader(
                                 color = Ink.Accent,
                                 maxLines = 1,
                             )
+                        }
+                        IconButton(
+                            onClick = { selectedText = null; selectedBounds = null },
+                            modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(Symbols.Close, t("Clear selection", "Quitar selección"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
                         }
                     }
                 }

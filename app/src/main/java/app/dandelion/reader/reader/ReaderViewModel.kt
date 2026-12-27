@@ -18,6 +18,11 @@ import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.data.*
 import app.dandelion.reader.epub.EpubBook
 import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.tts.EpubReadAloudExtractor
+import app.dandelion.reader.tts.ReadAloudController
+import app.dandelion.reader.tts.ReadAloudState
+import app.dandelion.reader.tts.SupertonicVoice
+import app.dandelion.reader.tts.TtsLanguageMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -67,6 +72,24 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         .flatMapLatest { it.state }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ReaderAiState())
     val aiController: ReaderAiController get() = aiControllerFlow.value
+    private val readAloudAudioSink = AndroidAudioSink()
+    private val _readAloudPageRequest = MutableStateFlow<Int?>(null)
+    val readAloudPageRequest: StateFlow<Int?> = _readAloudPageRequest.asStateFlow()
+    private val readAloudControllerFlow = MutableStateFlow(
+        ReadAloudController(
+            scope = viewModelScope,
+            modelManager = app.ttsModelManager,
+            audioSink = readAloudAudioSink,
+            totalPagesProvider = { progress.value.pageCount },
+            pageTextProvider = { extractPageTextForReadAloud(it) },
+            onPageOrSectionChanged = { _readAloudPageRequest.value = it },
+        ),
+    )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val readAloudState: StateFlow<ReadAloudState> = readAloudControllerFlow
+        .flatMapLatest { it.state }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ReadAloudState(modelState = app.ttsModelManager.refreshState()))
+    val readAloudController: ReadAloudController get() = readAloudControllerFlow.value
     private var currentPdfFile: File? = null
     private var currentPdfPassword: String? = null
     private var clock = 0L
@@ -164,6 +187,10 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                     )
                     epubDocument.value = EpubReaderDocument(book, epub)
                     openedEpub = null
+                    recreateReadAloudController(
+                        bookLanguageHint = book.language,
+                        prefs = prefs,
+                    )
                     startSessionIfNeeded(clampedSection)
                     persist()
                     return@launch
@@ -204,6 +231,10 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
                 )
                 document.value = ReaderDocument(book, engine)
                 opened = null
+                recreateReadAloudController(
+                    bookLanguageHint = book.language,
+                    prefs = app.preferences.values.first(),
+                )
                 startSessionIfNeeded(clampedPage)
                 persist()
                 // Load cached TOC from disk immediately (~0.5ms), and defer any heavy PDFBox parsing
@@ -610,6 +641,62 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         viewModelScope.launch { app.preferences.epubJustify(justify) }
     }
 
+    fun setTtsVoice(voice: SupertonicVoice) {
+        readAloudController.setVoice(voice)
+        viewModelScope.launch { app.preferences.ttsVoice(voice.id) }
+    }
+
+    fun setTtsLanguage(mode: TtsLanguageMode) {
+        readAloudController.setLanguageMode(mode)
+        viewModelScope.launch { app.preferences.ttsLanguage(mode.code) }
+    }
+
+    fun setTtsSpeed(speed: Float) {
+        readAloudController.setSpeed(speed)
+        viewModelScope.launch { app.preferences.ttsSpeed(speed) }
+    }
+
+    fun consumeReadAloudPageRequest() {
+        _readAloudPageRequest.value = null
+    }
+
+    private fun recreateReadAloudController(
+        bookLanguageHint: String,
+        prefs: AppPreferences,
+    ) {
+        readAloudControllerFlow.value.stop()
+        readAloudControllerFlow.value = ReadAloudController(
+            scope = viewModelScope,
+            modelManager = app.ttsModelManager,
+            audioSink = readAloudAudioSink,
+            totalPagesProvider = {
+                epubDocument.value?.epub?.sectionCount
+                    ?: document.value?.engine?.pages?.size
+                    ?: progress.value.pageCount
+            },
+            pageTextProvider = { pageOrSection -> extractPageTextForReadAloud(pageOrSection) },
+            onPageOrSectionChanged = { target -> _readAloudPageRequest.value = target },
+            bookLanguageHint = bookLanguageHint,
+            initialVoice = SupertonicVoice.fromStored(prefs.ttsVoice),
+            initialLanguageMode = TtsLanguageMode.fromStored(prefs.ttsLanguage),
+            initialSpeed = prefs.ttsSpeed,
+        )
+    }
+
+    private fun extractPageTextForReadAloud(pageOrSection: Int): String {
+        val epubDoc = epubDocument.value
+        if (epubDoc != null) {
+            return EpubReadAloudExtractor.extractSectionText(epubDoc.epub, pageOrSection)
+        }
+        val file = currentPdfFile ?: return ""
+        return PdfDocumentTools.extractPageTextForReadAloud(
+            file = file,
+            pageIndex = pageOrSection,
+            password = currentPdfPassword,
+            context = app,
+        )
+    }
+
     fun toggleBookmark(visiblePages: List<Int> = listOf(progress.value.page)) {
         val pages = visiblePages.ifEmpty { listOf(progress.value.page) }.distinct()
         val currentBookmarked = bookmarks.value.mapTo(HashSet()) { it.page }
@@ -766,6 +853,7 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
     }
 
     override fun onCleared() {
+        readAloudControllerFlow.value.dispose()
         aiControllerFlow.value.resetContext()
         unregisterMemoryListener?.invoke()
         unregisterMemoryListener = null

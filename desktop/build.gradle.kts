@@ -23,6 +23,7 @@ val syncSharedSources by tasks.registering(Sync::class) {
         include("app/dandelion/reader/network/**")
         include("app/dandelion/reader/ai/**")
         include("app/dandelion/reader/translate/**")
+        include("app/dandelion/reader/tts/**")
         include("app/dandelion/reader/epub/**")
         include("app/dandelion/reader/localmanga/**")
         exclude("app/dandelion/reader/localmanga/AndroidExtensionLoader.kt")
@@ -164,6 +165,7 @@ dependencies {
     implementation("net.java.dev.jna:jna-platform:5.19.1")
     implementation("com.dylibso.chicory:runtime:1.7.5")
     implementation("com.dylibso.chicory:wasi:1.7.5")
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.23.2")
 
     // Windows x64 runtime classpath for cross-platform Windows portable packaging
     windowsRuntimeOnly(compose.desktop.windows_x64)
@@ -192,6 +194,7 @@ dependencies {
     windowsRuntimeOnly("net.java.dev.jna:jna-platform:5.19.1")
     windowsRuntimeOnly("com.dylibso.chicory:runtime:1.7.5")
     windowsRuntimeOnly("com.dylibso.chicory:wasi:1.7.5")
+    windowsRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.23.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
@@ -250,6 +253,7 @@ tasks.register<Sync>("stageWindowsLibs") {
             "native/windows-x64/pdfium.dll",
             "ai/micropython-wasi.wasm",
             "com/dylibso/chicory/runtime/Instance.class",
+            "ai/onnxruntime/OrtEnvironment.class",
             "eu/kanade/tachiyomi/source/Source.class",
             "com/googlecode/d2j/dex/Dex2jar.class",
             "dandelion-reader.svg",
@@ -300,7 +304,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.11.1"
+            packageVersion = "3.12.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs/EPUBs, Shelfmark) and Manga (Local Mihon Extensions & Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

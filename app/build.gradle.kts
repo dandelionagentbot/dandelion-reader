@@ -42,8 +42,8 @@ android {
         applicationId = "app.dandelion.reader"
         minSdk = 28
         targetSdk = 36
-        versionCode = 47
-        versionName = "3.11.1"
+        versionCode = 48
+        versionName = "3.12.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     val hasReleaseKey = releaseSigningProperties?.getProperty("storeFile")?.let { file(it).isFile } == true
@@ -125,6 +125,7 @@ dependencies {
     }
     implementation("com.dylibso.chicory:runtime:1.7.5")
     implementation("com.dylibso.chicory:wasi:1.7.5")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")

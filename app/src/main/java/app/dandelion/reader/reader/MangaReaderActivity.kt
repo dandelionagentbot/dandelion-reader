@@ -483,19 +483,17 @@ private fun MangaReaderScreen(
                         }
                         Spacer(Modifier.weight(1f))
                         Box {
-                            TextButton({ showModeMenu = true }) {
+                            IconButton(onClick = { showModeMenu = true }) {
                                 Icon(
                                     when (effectiveMode) {
                                         MangaReaderMode.WEBTOON -> Symbols.Webtoon
                                         MangaReaderMode.DOUBLE_PAGE -> Symbols.DoublePage
                                         else -> Symbols.Book
                                     },
-                                    null,
-                                    Modifier.size(17.dp),
+                                    contentDescription = t("Reading mode: ${effectiveMode.localizedLabel()}", "Modo de lectura: ${effectiveMode.localizedLabel()}"),
+                                    modifier = Modifier.size(20.dp),
                                     tint = Ink.Accent,
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text(effectiveMode.localizedLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                             }
                             DropdownMenu(
                                 expanded = showModeMenu,

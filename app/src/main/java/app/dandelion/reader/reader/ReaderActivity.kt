@@ -97,6 +97,7 @@ import app.dandelion.reader.data.PdfDrawingEntity
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.translate.TranslationPanel
+import app.dandelion.reader.tts.ReadAloudPanel
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -177,6 +178,8 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val jumpMatch by vm.jumpMatch.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
     val returnAnchor by vm.returnAnchor.collectAsStateWithLifecycle()
+    val readAloudState by vm.readAloudState.collectAsStateWithLifecycle()
+    val readAloudPageReq by vm.readAloudPageRequest.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -187,6 +190,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var showContents by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showReadAloud by rememberSaveable { mutableStateOf(false) }
     var showAiChat by rememberSaveable { mutableStateOf(false) }
     var showOpenRouterSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
@@ -275,6 +279,14 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             vm.jumpMatch.value = null
         }
     }
+    LaunchedEffect(readAloudPageReq) {
+        val target = readAloudPageReq ?: return@LaunchedEffect
+        vm.consumeReadAloudPageRequest()
+        val cur = reference.view?.position()?.page
+        if (cur != target && target in 0 until progress.pageCount) {
+            reference.view?.jumpTo(target)
+        }
+    }
     LaunchedEffect(effectiveMode, effectiveRtl) {
         if (!hasInitializedMode) {
             hasInitializedMode = true
@@ -326,7 +338,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
     }
     val modalActive = error != null || passwordRequired || showSettings || showContents ||
-        showJump || searchOpen || pendingExternalUri != null || showModeMenu || showAiChat || showOpenRouterSettings || translateText != null
+        showJump || searchOpen || pendingExternalUri != null || showModeMenu || showAiChat || showOpenRouterSettings || showReadAloud || translateText != null
     SideEffect {
         activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && document != null && !modalActive
         activity.keyboardNavEnabled = document != null && !modalActive
@@ -675,24 +687,6 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     vm.clearSelection()
                     coroutineScope.launch { snackbar.showSnackbar(tr("Copied to clipboard", "Copiado al portapapeles")) }
                 },
-                onShare = { selectedText ->
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, selectedText)
-                    }
-                    vm.clearSelection()
-                    runCatching { context.startActivity(Intent.createChooser(send, tr("Share text", "Compartir texto"))) }
-                        .onFailure { coroutineScope.launch { snackbar.showSnackbar(tr("No app found to share text", "No se ha encontrado ninguna aplicación para compartir texto")) } }
-                },
-                onSearch = { selectedText ->
-                    val query = selectedText.replace(Regex("\\s+"), " ").trim().take(120)
-                    vm.clearSelection()
-                    if (query.isNotEmpty()) {
-                        searchOpen = true
-                        controls = false
-                        vm.search(query)
-                    }
-                },
                 onAskAi = { sel ->
                     vm.aiController.seedFromSelection(sel.text, pageOneBased = sel.page + 1)
                     vm.clearSelection()
@@ -871,8 +865,29 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                     )
                                 }
                             }
+                            IconButton(
+                                onClick = { showReadAloud = true },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Symbols.ReadAloud,
+                                        t("Read aloud", "Leer en voz alta"),
+                                        tint = if (readAloudState.isActive) Ink.Accent else Ink.Text,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    if (readAloudState.isActive) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Ink.Accent),
+                                        )
+                                    }
+                                }
+                            }
                             Box {
-                                TextButton({ showModeMenu = true }) {
+                                IconButton({ showModeMenu = true }) {
                                     Icon(
                                         when (effectiveMode) {
                                             ReadingMode.CONTINUOUS -> Symbols.Continuous
@@ -880,12 +895,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                                             ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
                                             else -> Symbols.Book
                                         },
-                                        null,
-                                        Modifier.size(17.dp),
+                                        t("Reading mode: ${effectiveMode.localizedLabel()}", "Modo de lectura: ${effectiveMode.localizedLabel()}"),
+                                        Modifier.size(20.dp),
                                         tint = Ink.Accent,
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(effectiveMode.localizedLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                                 }
                                 DropdownMenu(
                                     expanded = showModeMenu,
@@ -1142,6 +1155,36 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         )
     }
 
+    if (showReadAloud) {
+        ReaderSheet(dismiss = { showReadAloud = false }) {
+            Text(
+                t("Read aloud", "Leer en voz alta"),
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp),
+            )
+            ReadAloudPanel(
+                state = readAloudState,
+                isEpub = false,
+                currentVisiblePageOrSection = progress.page,
+                totalPagesOrSections = progress.pageCount,
+                onStartDownload = vm.readAloudController::startDownload,
+                onCancelDownload = vm.readAloudController::cancelDownload,
+                onDeleteModel = vm.readAloudController::deleteModel,
+                onTogglePlayPause = { vm.readAloudController.togglePlayPause(progress.page) },
+                onStop = vm.readAloudController::stop,
+                onSkipPrevious = { vm.readAloudController.skipPrevious(progress.page) },
+                onSkipNext = { vm.readAloudController.skipNext(progress.page) },
+                onSelectVoice = vm::setTtsVoice,
+                onSelectLanguage = vm::setTtsLanguage,
+                onSpeedChange = vm::setTtsSpeed,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp),
+            )
+        }
+    }
+
     if (showAiChat) {
         ReaderSheet(dismiss = { showAiChat = false }, fixedHeight = true) {
             ReaderAiConversationPanel(
@@ -1307,8 +1350,6 @@ private fun DraggableSelectionActionPill(
     onHighlightWithComment: (PdfSelection) -> Unit,
     onTranslate: (String) -> Unit,
     onCopy: (String) -> Unit,
-    onShare: (String) -> Unit,
-    onSearch: (String) -> Unit,
     onAskAi: (PdfSelection) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1406,22 +1447,8 @@ private fun DraggableSelectionActionPill(
             IconButton(onClick = { onTranslate(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
                 Icon(Symbols.Translate, t("Translate", "Traducir"), Modifier.size(16.dp), tint = Ink.Accent)
             }
-            TextButton(
-                onClick = { onCopy(currentSelection.text) },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-            ) {
-                Icon(Symbols.Copy, null, Modifier.size(14.dp), tint = Ink.Accent)
-                Spacer(Modifier.width(4.dp))
-                Text(t("Copy", "Copiar"), color = Ink.Text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-            }
-            IconButton(onClick = { onShare(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
-                Icon(Symbols.Share, t("Share", "Compartir"), Modifier.size(15.dp), tint = Ink.Accent)
-            }
-            IconButton(onClick = { onSearch(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
-                Icon(Symbols.Search, t("Find", "Buscar"), Modifier.size(15.dp), tint = Ink.Accent)
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(15.dp), tint = Ink.Muted)
+            IconButton(onClick = { onCopy(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Copy, t("Copy", "Copiar"), Modifier.size(15.dp), tint = Ink.Accent)
             }
             Spacer(Modifier.width(2.dp))
             Box(
@@ -1450,6 +1477,9 @@ private fun DraggableSelectionActionPill(
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                 )
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Close, t("Clear selection", "Quitar selección"), Modifier.size(15.dp), tint = Ink.Muted)
             }
         }
     }

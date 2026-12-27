@@ -23,6 +23,12 @@ import app.dandelion.reader.reader.DesktopPdfReader
 import app.dandelion.reader.reader.PdfWord
 import app.dandelion.reader.reader.ReaderLeftTab
 import app.dandelion.reader.reader.ReaderZoomPreset
+import app.dandelion.reader.tts.ReadAloudState
+import app.dandelion.reader.tts.ReadAloudStatus
+import app.dandelion.reader.tts.SupertonicModelManifest
+import app.dandelion.reader.tts.SupertonicVoice
+import app.dandelion.reader.tts.TtsLanguageMode
+import app.dandelion.reader.tts.TtsModelDownloadState
 import app.dandelion.reader.ui.DesktopDestination
 import app.dandelion.reader.ui.DesktopDandelionTheme
 import kotlinx.coroutines.delay
@@ -705,7 +711,84 @@ fun main(args: Array<String>) {
             }
         }
 
-        println("Rendered 27 desktop screenshots into ${outDir.absolutePath}")
+        // 28. Desktop PDF Reader — Left-Sidebar Read Aloud Optional Supertonic 3 Download Prompt
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.BOOK,
+                pageTheme = PageTheme.ORIGINAL,
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "28-pdf-read-aloud-download.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = fieldBook.book,
+                    pdfFile = samplePdf,
+                    initialProgress = ReadingProgress("book:field-notes", page = 0, pageCount = 6, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.READ_ALOUD,
+                    initialLeftPanelOpen = true,
+                    initialReadAloudStateOverride = ReadAloudState(
+                        modelState = TtsModelDownloadState.NotInstalled,
+                        status = ReadAloudStatus.IDLE,
+                    ),
+                )
+            }
+        }
+
+        // 29. Desktop EPUB Reader — Left-Sidebar Read Aloud Active Player (Supertonic 3, 10 Voices, EN/ES)
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.DOUBLE_PAGE,
+                pageTheme = PageTheme.SEPIA,
+                epubFontFamily = "SERIF",
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "29-epub-read-aloud-playing.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopEpubReader(
+                    book = epubBook.book,
+                    epubFile = sampleEpub,
+                    initialProgress = ReadingProgress("book:botanical-essays", page = 0, pageCount = 3, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    fontsDir = paths.fontsDir,
+                    initialLeftPanelTab = ReaderLeftTab.READ_ALOUD,
+                    initialLeftPanelOpen = true,
+                    initialReadAloudStateOverride = ReadAloudState(
+                        modelState = TtsModelDownloadState.Installed(SupertonicModelManifest.TOTAL_BYTES),
+                        status = ReadAloudStatus.PLAYING,
+                        voice = SupertonicVoice.M5,
+                        languageMode = TtsLanguageMode.AUTO,
+                        detectedLanguage = "en",
+                        speed = 1.10f,
+                        currentPageOrSection = 0,
+                        totalPagesOrSections = 3,
+                        currentChunkIndex = 1,
+                        totalChunksInPage = 8,
+                        currentSentenceText = "Rain tapped gently against the conservatory glass as Clara noted how f(x) = x² + 1 describes the stem curvature.",
+                    ),
+                )
+            }
+        }
+
+        println("Rendered 29 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()

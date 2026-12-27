@@ -18,6 +18,7 @@ import app.dandelion.reader.localmanga.LocalMangaEngine
 import app.dandelion.reader.localmanga.MihonInjektBootstrap
 import app.dandelion.reader.network.*
 import app.dandelion.reader.reader.*
+import app.dandelion.reader.tts.SupertonicModelManager
 import app.dandelion.reader.ui.*
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.*
@@ -42,6 +43,7 @@ class DesktopAppContainer(
     val libraryRepo: DesktopLibraryRepository
     val shelfmarkRepo: DesktopShelfmarkRepository
     val mangaRepo: DesktopMangaRepository
+    val ttsModelManager: SupertonicModelManager
     val appUpdater: DesktopAppUpdater
 
     init {
@@ -69,6 +71,7 @@ class DesktopAppContainer(
         }
         mangaRepo = DesktopMangaRepository(paths, db, suwayomiStore, preferences, scope, covers, localMangaEngine)
         mangaRepo.ensureLocalReady()
+        ttsModelManager = SupertonicModelManager(File(paths.ttsModelsDir, "supertonic3"))
         appUpdater = DesktopAppUpdater(paths, scope)
         libraryRepo.reconcileDownloads()
         mangaRepo.startPeriodicUpdateChecker()
@@ -523,6 +526,7 @@ fun DandelionDesktopApp(
                     onRecordSession = container.libraryRepo::recordSession,
                     onToggleFullscreen = onToggleFullscreen,
                     onClose = { activeReader = null },
+                    ttsModelManager = container.ttsModelManager,
                 )
                 is ActiveReaderSession.Epub -> DesktopEpubReader(
                     book = reader.book,
@@ -539,6 +543,7 @@ fun DandelionDesktopApp(
                     onToggleFullscreen = onToggleFullscreen,
                     onClose = { activeReader = null },
                     fontsDir = container.paths.fontsDir,
+                    ttsModelManager = container.ttsModelManager,
                 )
                 is ActiveReaderSession.Manga -> DesktopMangaReader(
                     series = reader.series,
