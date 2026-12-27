@@ -887,7 +887,8 @@ class MangaViewModel(
                 message.value = successMessage
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                message.value = LibraryRepository.userMessage(e)
+                val loadError = e.message?.takeIf { e is java.io.IOException && it.startsWith("Could not load") }
+                message.value = loadError ?: LibraryRepository.userMessage(e)
             } finally {
                 extensionBusyPkgs.update { it - pkgName }
             }

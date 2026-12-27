@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.StringFormat
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,10 +35,11 @@ import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.InjektModule
 import uy.kohesive.injekt.api.InjektRegistrar
-import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.api.TypeReference
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.lang.reflect.Type
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -134,6 +136,8 @@ object LocalExtensionInstantiator {
 object MihonInjektBootstrap {
     private val initialized = AtomicBoolean(false)
 
+    private class ExplicitTypeReference<T : Any>(override val type: Type) : TypeReference<T>
+
     @OptIn(ExperimentalSerializationApi::class)
     fun ensureInitialized(application: Application, context: Context, networkHelper: NetworkHelper) {
         if (!initialized.compareAndSet(false, true)) return
@@ -145,11 +149,14 @@ object MihonInjektBootstrap {
         val jsEngine = JavaScriptEngine(context)
         Injekt.importModule(object : InjektModule {
             override fun InjektRegistrar.registerInjectables() {
-                addSingleton(application)
-                addSingleton(context)
-                addSingleton(networkHelper)
-                addSingleton(json)
-                addSingleton(jsEngine)
+                // Explicit Class-backed TypeReferences avoid genericSuperclass reflection,
+                // staying immune to R8 full-mode horizontal merging and Signature stripping.
+                addSingleton(ExplicitTypeReference(Application::class.java), application)
+                addSingleton(ExplicitTypeReference(Context::class.java), context)
+                addSingleton(ExplicitTypeReference(NetworkHelper::class.java), networkHelper)
+                addSingleton(ExplicitTypeReference(Json::class.java), json)
+                addSingleton(ExplicitTypeReference(StringFormat::class.java), json)
+                addSingleton(ExplicitTypeReference(JavaScriptEngine::class.java), jsEngine)
             }
         })
     }

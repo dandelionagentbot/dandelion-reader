@@ -1,4 +1,4 @@
--keepattributes Signature,InnerClasses,EnclosingMethod
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,Exceptions
 # PDFBox optional JPEG2000 codec and BouncyCastle encryption handlers
 # (rendering uses Android's platform PdfRenderer).
 -dontwarn com.gemalto.jp2.JP2Decoder
@@ -20,12 +20,22 @@
 -keep class tachiyomi.core.common.** { *; }
 -keep class mihon.core.common.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
+-keep class * extends uy.kohesive.injekt.api.FullTypeReference { *; }
+-keep class * implements uy.kohesive.injekt.api.TypeReference { *; }
 -keep class rx.** { *; }
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
 -keep class org.jsoup.** { *; }
+-keep class org.mozilla.javascript.** { *; }
 -keep class kotlinx.serialization.** { *; }
 -keep class androidx.preference.** { *; }
+# Extensions are compiled Kotlin and link against the host's Kotlin stdlib and coroutines at runtime,
+# so these must keep their original names and public signatures (matches Mihon's own keep rules).
+-keep class kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class kotlin.Metadata { *; }
+-dontwarn kotlin.**
+-dontwarn kotlinx.coroutines.**
 -dontwarn rx.**
 -dontwarn org.mozilla.javascript.**
 -dontwarn uy.kohesive.injekt.**
