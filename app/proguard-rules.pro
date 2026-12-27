@@ -45,3 +45,7 @@
 -dontwarn org.openjsse.**
 -dontwarn com.github.luben.zstd.**
 
+# ONNX Runtime Android JNI bindings for on-device Supertonic 3 Read Aloud
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+

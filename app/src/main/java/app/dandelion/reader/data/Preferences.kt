@@ -39,6 +39,9 @@ data class AppPreferences(
     val pdfDrawingStrokeWidth: Float = DrawingColors.DEFAULT_STROKE_WIDTH,
     val translateSourceLang: String = "auto",
     val translateTargetLang: String = "",
+    val ttsVoice: String = "M5",
+    val ttsLanguage: String = "auto",
+    val ttsSpeed: Float = 1.10f,
     val pdfDoublePageLandscape: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
     val epubFontFamily: String = "SERIF",
@@ -101,6 +104,9 @@ class Preferences(context: Context) {
             pdfDrawingStrokeWidth = DrawingColors.sanitizeStrokeWidth(it[PDF_DRAWING_STROKE_WIDTH] ?: DrawingColors.DEFAULT_STROKE_WIDTH),
             translateSourceLang = it[TRANSLATE_SOURCE_LANG].orEmpty().ifBlank { "auto" },
             translateTargetLang = it[TRANSLATE_TARGET_LANG].orEmpty(),
+            ttsVoice = it[TTS_VOICE].orEmpty().ifBlank { "M5" },
+            ttsLanguage = it[TTS_LANGUAGE].orEmpty().ifBlank { "auto" },
+            ttsSpeed = (it[TTS_SPEED] ?: 1.10f).coerceIn(0.80f, 1.60f),
             pdfDoublePageLandscape = it[PDF_DOUBLE_PAGE_LANDSCAPE] ?: false,
             pdfDoublePageRtl = it[PDF_DOUBLE_PAGE_RTL] ?: false,
             epubFontFamily = it[EPUB_FONT_FAMILY].orEmpty().ifBlank { "SERIF" },
@@ -167,6 +173,9 @@ class Preferences(context: Context) {
     suspend fun pdfDrawingStrokeWidth(width: Float) { store.edit { it[PDF_DRAWING_STROKE_WIDTH] = DrawingColors.sanitizeStrokeWidth(width) } }
     suspend fun translateSourceLang(code: String) { store.edit { it[TRANSLATE_SOURCE_LANG] = code.trim().ifBlank { "auto" } } }
     suspend fun translateTargetLang(code: String) { store.edit { it[TRANSLATE_TARGET_LANG] = code.trim() } }
+    suspend fun ttsVoice(voiceId: String) { store.edit { it[TTS_VOICE] = voiceId.trim().ifBlank { "M5" } } }
+    suspend fun ttsLanguage(langCode: String) { store.edit { it[TTS_LANGUAGE] = langCode.trim().ifBlank { "auto" } } }
+    suspend fun ttsSpeed(speed: Float) { store.edit { it[TTS_SPEED] = speed.coerceIn(0.80f, 1.60f) } }
     suspend fun pdfDoublePageLandscape(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_LANDSCAPE] = value } }
     suspend fun pdfDoublePageRtl(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_RTL] = value } }
     suspend fun epubFontFamily(value: String) { store.edit { it[EPUB_FONT_FAMILY] = value } }
@@ -261,6 +270,9 @@ class Preferences(context: Context) {
         private val PDF_DRAWING_STROKE_WIDTH = floatPreferencesKey("pdf_drawing_stroke_width")
         private val TRANSLATE_SOURCE_LANG = stringPreferencesKey("translate_source_lang")
         private val TRANSLATE_TARGET_LANG = stringPreferencesKey("translate_target_lang")
+        private val TTS_VOICE = stringPreferencesKey("tts_voice")
+        private val TTS_LANGUAGE = stringPreferencesKey("tts_language")
+        private val TTS_SPEED = floatPreferencesKey("tts_speed")
         private val PDF_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("pdf_double_page_landscape")
         private val PDF_DOUBLE_PAGE_RTL = booleanPreferencesKey("pdf_double_page_rtl")
         private val EPUB_FONT_FAMILY = stringPreferencesKey("epub_font_family")

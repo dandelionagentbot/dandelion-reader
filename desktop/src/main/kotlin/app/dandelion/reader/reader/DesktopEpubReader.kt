@@ -60,6 +60,13 @@ import app.dandelion.reader.i18n.SharedLabels
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.translate.TranslationPanel
+import app.dandelion.reader.tts.EpubReadAloudExtractor
+import app.dandelion.reader.tts.ReadAloudController
+import app.dandelion.reader.tts.ReadAloudPanel
+import app.dandelion.reader.tts.ReadAloudState
+import app.dandelion.reader.tts.SupertonicModelManager
+import app.dandelion.reader.tts.SupertonicVoice
+import app.dandelion.reader.tts.TtsLanguageMode
 import app.dandelion.reader.ui.DesktopActionRow
 import app.dandelion.reader.ui.DesktopOpenRouterConfigDialog
 import app.dandelion.reader.ui.DesktopSearchBar
@@ -108,6 +115,7 @@ fun DesktopEpubReader(
     onToggleFullscreen: () -> Unit,
     onClose: () -> Unit,
     fontsDir: File = DesktopPaths.defaultAppDataDir().resolve("fonts"),
+    ttsModelManager: SupertonicModelManager = remember { SupertonicModelManager(DesktopPaths.defaultAppDataDir().resolve("tts/supertonic3")) },
     initialLeftPanelTab: ReaderLeftTab? = null,
     initialLeftPanelOpen: Boolean? = null,
     initialSearchQuery: String = "",
@@ -115,6 +123,7 @@ fun DesktopEpubReader(
     initialSelectedText: String? = null,
     initialDrawingToolActive: Boolean = false,
     initialAiStateOverride: ReaderAiState? = null,
+    initialReadAloudStateOverride: ReadAloudState? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
 ) {
@@ -217,6 +226,35 @@ fun DesktopEpubReader(
     }
     val liveAiState by aiController.state.collectAsState()
     val aiState = initialAiStateOverride ?: liveAiState
+    val readAloudController = remember(book.id, epubFile, ttsModelManager) {
+        ReadAloudController(
+            scope = scope,
+            modelManager = ttsModelManager,
+            audioSink = DesktopAudioSink(),
+            totalPagesProvider = { epubBook?.sectionCount ?: (initialProgress?.pageCount ?: 0) },
+            pageTextProvider = { secIdx ->
+                val loaded = epubBook ?: return@ReadAloudController ""
+                EpubReadAloudExtractor.extractSectionText(loaded, secIdx)
+            },
+            onPageOrSectionChanged = { targetSec ->
+                val count = epubBook?.sectionCount ?: 0
+                if (targetSec in 0 until count) {
+                    sectionIndex = targetSec
+                    targetSectionFraction = 0f
+                    pageInSection = 0
+                    pendingAnchorId = null
+                    pendingBlockIndex = null
+                    pendingStartAtEnd = false
+                }
+            },
+            bookLanguageHint = book.language,
+            initialVoice = SupertonicVoice.fromStored(preferences.ttsVoice),
+            initialLanguageMode = TtsLanguageMode.fromStored(preferences.ttsLanguage),
+            initialSpeed = preferences.ttsSpeed,
+        )
+    }
+    val liveReadAloudState by readAloudController.state.collectAsState()
+    val readAloudState = initialReadAloudStateOverride ?: liveReadAloudState
 
     var searchQuery by remember { mutableStateOf(initialSearchQuery) }
     var searchResults by remember { mutableStateOf<List<EpubSearchMatch>>(emptyList()) }
@@ -453,6 +491,7 @@ fun DesktopEpubReader(
 
     DisposableEffect(book.id, epubFile) {
         onDispose {
+            readAloudController.dispose()
             aiController.resetContext()
             WindowsPlatform.setKeepAwake(false)
             saveCurrentProgress()
@@ -837,6 +876,34 @@ fun DesktopEpubReader(
                     active = leftPanelOpen && leftTab == ReaderLeftTab.DISPLAY,
                     onClick = { toggleLeftTab(ReaderLeftTab.DISPLAY) },
                 )
+                // Read Aloud (Supertonic 3) button — always shown on desktop left sidebar
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (leftPanelOpen && leftTab == ReaderLeftTab.READ_ALOUD) Ink.Raised else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { toggleLeftTab(ReaderLeftTab.READ_ALOUD) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.ReadAloud,
+                        contentDescription = t("Read aloud", "Leer en voz alta"),
+                        tint = if (leftPanelOpen && leftTab == ReaderLeftTab.READ_ALOUD || readAloudState.isActive) Ink.Accent else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    if (readAloudState.isActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Ink.Accent)
+                                .border(0.6.dp, Ink.Surface, CircleShape),
+                        )
+                    }
+                }
                 // AI Assistant conversation button — always shown on desktop left sidebar
                 Box(
                     modifier = Modifier
@@ -1021,6 +1088,35 @@ fun DesktopEpubReader(
             ) {
                 when (leftTab) {
                     ReaderLeftTab.AI -> {}
+                    ReaderLeftTab.READ_ALOUD -> {
+                        ReadAloudPanel(
+                            state = readAloudState,
+                            isEpub = true,
+                            currentVisiblePageOrSection = sectionIndex,
+                            totalPagesOrSections = loadedBook?.sectionCount ?: 0,
+                            onStartDownload = readAloudController::startDownload,
+                            onCancelDownload = readAloudController::cancelDownload,
+                            onDeleteModel = readAloudController::deleteModel,
+                            onTogglePlayPause = { readAloudController.togglePlayPause(sectionIndex) },
+                            onStop = readAloudController::stop,
+                            onSkipPrevious = { readAloudController.skipPrevious(sectionIndex) },
+                            onSkipNext = { readAloudController.skipNext(sectionIndex) },
+                            onSelectVoice = { v ->
+                                readAloudController.setVoice(v)
+                                onUpdatePreferences { it.copy(ttsVoice = v.id) }
+                            },
+                            onSelectLanguage = { lm ->
+                                readAloudController.setLanguageMode(lm)
+                                onUpdatePreferences { it.copy(ttsLanguage = lm.code) }
+                            },
+                            onSpeedChange = { sp ->
+                                readAloudController.setSpeed(sp)
+                                onUpdatePreferences { it.copy(ttsSpeed = sp) }
+                            },
+                            compact = true,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     ReaderLeftTab.TOC -> {
                         val entries = loadedBook?.toc.orEmpty()
                         if (entries.isEmpty()) {
@@ -1364,12 +1460,11 @@ fun DesktopEpubReader(
                             HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
 
                             ReaderSettingsSectionHeader(t("Typography", "Tipografía"))
-                            // Built-in font family segmented tray
+                            // Built-in font family segmented tray (unified with AppLanguagePicker / AppThemePicker)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
-                                    .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .background(Ink.Raised, RoundedCornerShape(10.dp))
                                     .padding(3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
@@ -1379,12 +1474,7 @@ fun DesktopEpubReader(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(7.dp))
-                                            .background(if (active) Ink.Surface else Color.Transparent)
-                                            .border(
-                                                width = if (active) 0.75.dp else 0.dp,
-                                                color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
-                                                shape = RoundedCornerShape(7.dp),
-                                            )
+                                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
                                             .pointerHoverIcon(PointerIcon.Hand)
                                             .clickable { selectBuiltInFont(fam) }
                                             .padding(vertical = 8.dp),
@@ -1394,7 +1484,7 @@ fun DesktopEpubReader(
                                             text = fam.label,
                                             fontFamily = fam.composeFamily,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) Ink.Text else Ink.Muted,
+                                            color = if (active) Ink.Accent else Ink.Muted,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -1559,8 +1649,7 @@ fun DesktopEpubReader(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
-                                        .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                        .background(Ink.Raised, RoundedCornerShape(10.dp))
                                         .padding(3.dp),
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
@@ -1574,12 +1663,7 @@ fun DesktopEpubReader(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(7.dp))
-                                                .background(if (active) Ink.Surface else Color.Transparent)
-                                                .border(
-                                                    width = if (active) 0.75.dp else 0.dp,
-                                                    color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
-                                                    shape = RoundedCornerShape(7.dp),
-                                                )
+                                                .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
                                                 .pointerHoverIcon(PointerIcon.Hand)
                                                 .clickable { updateTypography { it.copy(marginLevel = lvl) } }
                                                 .padding(vertical = 7.dp),
@@ -1588,7 +1672,7 @@ fun DesktopEpubReader(
                                             Text(
                                                 label,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (active) Ink.Text else Ink.Muted,
+                                                color = if (active) Ink.Accent else Ink.Muted,
                                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             )
                                         }

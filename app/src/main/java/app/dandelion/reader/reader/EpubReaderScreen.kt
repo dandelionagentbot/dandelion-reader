@@ -91,6 +91,7 @@ import app.dandelion.reader.epub.*
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.translate.TranslationPanel
+import app.dandelion.reader.tts.ReadAloudPanel
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -165,6 +166,8 @@ fun AndroidEpubReaderScreen(
     val drawings by vm.drawings.collectAsStateWithLifecycle()
     val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
     val aiState by vm.aiState.collectAsStateWithLifecycle()
+    val readAloudState by vm.readAloudState.collectAsStateWithLifecycle()
+    val readAloudPageReq by vm.readAloudPageRequest.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -217,6 +220,7 @@ fun AndroidEpubReaderScreen(
     var showContents by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showReadAloud by rememberSaveable { mutableStateOf(false) }
     var showAiChat by rememberSaveable { mutableStateOf(false) }
     var showOpenRouterSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
@@ -279,7 +283,7 @@ fun AndroidEpubReaderScreen(
     val nativeView = LocalView.current
     val bars = remember(activity, nativeView) { WindowCompat.getInsetsController(activity.window, nativeView) }
 
-    val modalActive = showSettings || showContents || showSearch || showJump || showModeMenu || activeFootnote != null || showAiChat || showOpenRouterSettings || translateText != null || editingCommentHighlight != null
+    val modalActive = showSettings || showContents || showSearch || showJump || showModeMenu || activeFootnote != null || showAiChat || showOpenRouterSettings || showReadAloud || translateText != null || editingCommentHighlight != null
     SideEffect {
         activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && !modalActive
         activity.keyboardNavEnabled = !modalActive
@@ -296,6 +300,19 @@ fun AndroidEpubReaderScreen(
     LaunchedEffect(preferences.keepAwake) {
         if (preferences.keepAwake) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    LaunchedEffect(readAloudPageReq) {
+        val target = readAloudPageReq ?: return@LaunchedEffect
+        vm.consumeReadAloudPageRequest()
+        if (target != sectionIndex && target in 0 until doc.epub.sectionCount) {
+            sectionIndex = target
+            targetFraction = 0f
+            pageInSection = 0
+            pendingAnchor = null
+            pendingBlockIndex = null
+            pendingStartAtEnd = false
+        }
     }
 
     LaunchedEffect(doc.epub, sectionIndex) {
@@ -1132,20 +1149,39 @@ fun AndroidEpubReaderScreen(
                                     )
                                 }
                             }
+                            IconButton(
+                                onClick = { showReadAloud = true },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Symbols.ReadAloud,
+                                        t("Read aloud", "Leer en voz alta"),
+                                        tint = if (readAloudState.isActive) Ink.Accent else Ink.Text,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    if (readAloudState.isActive) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Ink.Accent),
+                                        )
+                                    }
+                                }
+                            }
                             Box {
-                                TextButton({ showModeMenu = true }) {
+                                IconButton({ showModeMenu = true }) {
                                     Icon(
                                         when (effectiveMode) {
                                             ReadingMode.CONTINUOUS -> Symbols.Continuous
                                             ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
                                             else -> Symbols.Book
                                         },
-                                        null,
-                                        Modifier.size(17.dp),
+                                        t("Reading mode: ${effectiveMode.localizedLabel()}", "Modo de lectura: ${effectiveMode.localizedLabel()}"),
+                                        Modifier.size(20.dp),
                                         tint = Ink.Accent,
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(effectiveMode.localizedLabel(), color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
                                 }
                                 DropdownMenu(
                                     expanded = showModeMenu,
@@ -1888,6 +1924,36 @@ fun AndroidEpubReaderScreen(
                 TextButton(onClick = { editingCommentHighlight = null }) { Text(t("Cancel", "Cancelar"), color = Ink.Muted) }
             },
         )
+    }
+
+    if (showReadAloud) {
+        ReaderSheet(dismiss = { showReadAloud = false }) {
+            Text(
+                t("Read aloud", "Leer en voz alta"),
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp),
+            )
+            ReadAloudPanel(
+                state = readAloudState,
+                isEpub = true,
+                currentVisiblePageOrSection = sectionIndex,
+                totalPagesOrSections = doc.epub.sectionCount,
+                onStartDownload = vm.readAloudController::startDownload,
+                onCancelDownload = vm.readAloudController::cancelDownload,
+                onDeleteModel = vm.readAloudController::deleteModel,
+                onTogglePlayPause = { vm.readAloudController.togglePlayPause(sectionIndex) },
+                onStop = vm.readAloudController::stop,
+                onSkipPrevious = { vm.readAloudController.skipPrevious(sectionIndex) },
+                onSkipNext = { vm.readAloudController.skipNext(sectionIndex) },
+                onSelectVoice = vm::setTtsVoice,
+                onSelectLanguage = vm::setTtsLanguage,
+                onSpeedChange = vm::setTtsSpeed,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 24.dp),
+            )
+        }
     }
 
     translateText?.let { initialQuery ->
