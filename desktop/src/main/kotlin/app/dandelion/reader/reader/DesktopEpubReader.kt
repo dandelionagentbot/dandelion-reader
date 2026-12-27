@@ -1,14 +1,17 @@
 package app.dandelion.reader.reader
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,6 +34,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -55,10 +59,15 @@ import app.dandelion.reader.epub.*
 import app.dandelion.reader.i18n.SharedLabels
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.translate.TranslationPanel
 import app.dandelion.reader.ui.DesktopActionRow
 import app.dandelion.reader.ui.DesktopOpenRouterConfigDialog
 import app.dandelion.reader.ui.DesktopSearchBar
+import app.dandelion.reader.ui.DrawingColorPicker
+import app.dandelion.reader.ui.ExportAnnotationsChoiceDialog
+import app.dandelion.reader.ui.HighlighterColorPicker
 import app.dandelion.reader.ui.Ink
+import app.dandelion.reader.ui.ReaderDrawingBar
 import app.dandelion.reader.ui.ResizablePanelDivider
 import app.dandelion.reader.ui.Symbols
 import kotlinx.coroutines.Dispatchers
@@ -103,11 +112,14 @@ fun DesktopEpubReader(
     initialLeftPanelOpen: Boolean? = null,
     initialSearchQuery: String = "",
     initialZoomPreset: ReaderZoomPreset = ReaderZoomPreset.ACTUAL_100,
+    initialSelectedText: String? = null,
+    initialDrawingToolActive: Boolean = false,
     initialAiStateOverride: ReaderAiState? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val focusRequester = remember { FocusRequester() }
@@ -116,6 +128,8 @@ fun DesktopEpubReader(
     var loadError by remember(epubFile) { mutableStateOf<String?>(null) }
     var currentSection by remember(epubFile) { mutableStateOf<EpubSection?>(null) }
     var bookmarks by remember(book.id) { mutableStateOf(db?.queryBookmarks(book.id).orEmpty()) }
+    var highlights by remember(book.id) { mutableStateOf(db?.queryHighlights(book.id).orEmpty()) }
+    var drawings by remember(book.id) { mutableStateOf(db?.queryDrawings(book.id).orEmpty()) }
 
     val epubModes = remember { listOf(ReadingMode.CONTINUOUS, ReadingMode.BOOK, ReadingMode.DOUBLE_PAGE) }
     var mode by remember {
@@ -123,6 +137,24 @@ fun DesktopEpubReader(
     }
     var pageTheme by remember { mutableStateOf(preferences.pageTheme) }
     var dimming by remember { mutableStateOf(preferences.pdfDimming) }
+    var highlightColor by remember { mutableStateOf(preferences.pdfHighlightColor) }
+    var drawingColor by remember { mutableStateOf(preferences.pdfDrawingColor) }
+    var drawingStrokeWidth by remember { mutableStateOf(preferences.pdfDrawingStrokeWidth) }
+    var drawingToolActive by remember { mutableStateOf(initialDrawingToolActive) }
+    var drawingEraserActive by remember { mutableStateOf(false) }
+    var translateSourceLang by remember { mutableStateOf(preferences.translateSourceLang) }
+    var translateTargetLang by remember { mutableStateOf(preferences.translateTargetLang) }
+    var translateText by remember { mutableStateOf<String?>(null) }
+    var epubSelection by remember {
+        mutableStateOf<EpubTextSelection?>(
+            initialSelectedText?.takeIf { it.isNotBlank() }?.let {
+                EpubTextSelection(0, "", 0, it.lastIndex, it)
+            },
+        )
+    }
+    var activeHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
+    var editingCommentHighlight by remember { mutableStateOf<PdfHighlightEntity?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var doublePageRtl by remember { mutableStateOf(preferences.pdfDoublePageRtl) }
     var miniHud by remember { mutableStateOf(preferences.readerMiniHud) }
     var progressBarPosition by remember { mutableStateOf(preferences.readerProgressBarPosition) }
@@ -549,7 +581,115 @@ fun DesktopEpubReader(
         }
     }
 
+    fun saveEpubHighlight(text: String, colorArgb: Int = highlightColor, comment: String = ""): PdfHighlightEntity? {
+        val clean = text.replace(Regex("\\s+"), " ").trim().take(1200)
+        if (clean.isEmpty()) return null
+        val entity = PdfHighlightEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = book.id,
+            page = sectionIndex,
+            colorArgb = PdfHighlightColors.sanitizeColor(colorArgb),
+            text = clean,
+            comment = comment.trim().take(2000),
+            rectsJson = "[]",
+            createdAt = System.currentTimeMillis(),
+        )
+        if (db != null) {
+            db.putHighlight(entity)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = (highlights + entity).sortedWith(compareBy<PdfHighlightEntity> { it.page }.thenBy { it.createdAt })
+        }
+        epubSelection = null
+        activeHighlight = null
+        return entity
+    }
+
+    fun recolorEpubHighlight(hl: PdfHighlightEntity, newColorArgb: Int) {
+        val clean = PdfHighlightColors.sanitizeColor(newColorArgb)
+        if (db != null) {
+            db.updateHighlightColor(hl.id, clean)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = highlights.map { if (it.id == hl.id) it.copy(colorArgb = clean) else it }
+        }
+        activeHighlight = activeHighlight?.takeIf { it.id == hl.id }?.copy(colorArgb = clean)
+    }
+
+    fun updateEpubHighlightComment(hl: PdfHighlightEntity, newComment: String) {
+        val clean = newComment.trim().take(2000)
+        if (db != null) {
+            db.updateHighlightComment(hl.id, clean)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = highlights.map { if (it.id == hl.id) it.copy(comment = clean) else it }
+        }
+        activeHighlight = activeHighlight?.takeIf { it.id == hl.id }?.copy(comment = clean)
+    }
+
+    fun removeEpubHighlight(hlId: String) {
+        if (db != null) {
+            db.deleteHighlight(hlId)
+            highlights = db.queryHighlights(book.id)
+        } else {
+            highlights = highlights.filterNot { it.id == hlId }
+        }
+        if (activeHighlight?.id == hlId) activeHighlight = null
+        if (editingCommentHighlight?.id == hlId) editingCommentHighlight = null
+    }
+
+    fun saveEpubDrawing(points: List<DrawingPoint>) {
+        if (points.isEmpty()) return
+        val encoded = DrawingCodec.encodePoints(points)
+        if (encoded == "[]") return
+        val entity = PdfDrawingEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = book.id,
+            page = sectionIndex,
+            colorArgb = DrawingColors.sanitizeColor(drawingColor),
+            strokeWidth = DrawingColors.sanitizeStrokeWidth(drawingStrokeWidth),
+            pointsJson = encoded,
+            anchorFraction = currentSectionFraction.coerceIn(0f, 1f),
+            createdAt = System.currentTimeMillis(),
+        )
+        if (db != null) {
+            db.putDrawing(entity)
+            drawings = db.queryDrawings(book.id)
+        } else {
+            drawings = (drawings + entity).sortedWith(compareBy<PdfDrawingEntity> { it.page }.thenBy { it.createdAt })
+        }
+    }
+
+    fun removeEpubDrawing(drawingId: String) {
+        if (db != null) {
+            db.deleteDrawing(drawingId)
+            drawings = db.queryDrawings(book.id)
+        } else {
+            drawings = drawings.filterNot { it.id == drawingId }
+        }
+    }
+
+    fun undoLastEpubDrawing() {
+        val target = drawings.lastOrNull { it.page == sectionIndex } ?: drawings.lastOrNull()
+        if (target != null) removeEpubDrawing(target.id)
+    }
+
     val isBookmarked = bookmarks.any { it.page == sectionIndex }
+    val sectionHighlights = remember(highlights, sectionIndex) { highlights.filter { it.page == sectionIndex } }
+    val darkPage = pageTheme == PageTheme.DARK || pageTheme == PageTheme.NIGHT
+    val pageFractionTolerance = remember(mode, pages.size, paired) {
+        if (mode == ReadingMode.CONTINUOUS || pages.size <= 1) 1f
+        else (if (paired) 1.05f else 0.51f) / (pages.size - 1).coerceAtLeast(1)
+    }
+    var lastSelectionPage by remember { mutableStateOf(sectionIndex to pageInSection) }
+    LaunchedEffect(sectionIndex, pageInSection) {
+        val current = sectionIndex to pageInSection
+        if (current != lastSelectionPage) {
+            lastSelectionPage = current
+            epubSelection = null
+            activeHighlight = null
+        }
+    }
     val loadedBook = epubBook
     val chapterTitle = remember(loadedBook, sectionIndex) {
         loadedBook?.chapterTitleFor(sectionIndex) ?: book.title
@@ -581,7 +721,7 @@ fun DesktopEpubReader(
         }
     }
 
-    val textInputActive = showOpenRouterDialog || showJumpDialog ||
+    val textInputActive = showOpenRouterDialog || showJumpDialog || translateText != null || showExportDialog || editingCommentHighlight != null ||
         (leftPanelOpen && (leftTab == ReaderLeftTab.AI || leftTab == ReaderLeftTab.SEARCH))
     Box(modifier = Modifier.fillMaxSize()) {
     Row(
@@ -595,8 +735,22 @@ fun DesktopEpubReader(
                 when {
                     ev.key == Key.Escape -> {
                         if (showOpenRouterDialog) showOpenRouterDialog = false
+                        else if (showExportDialog) showExportDialog = false
+                        else if (translateText != null) translateText = null
+                        else if (editingCommentHighlight != null) editingCommentHighlight = null
+                        else if (drawingToolActive) { drawingToolActive = false; drawingEraserActive = false }
+                        else if (epubSelection != null || activeHighlight != null) { epubSelection = null; activeHighlight = null }
                         else if (activeFootnote != null) activeFootnote = null
                         else onClose()
+                        true
+                    }
+                    ev.isCtrlPressed && ev.key == Key.C && epubSelection != null && !textInputActive -> {
+                        clipboard.setText(AnnotatedString(epubSelection!!.text))
+                        toastMessage = tr("Copied selection", "Selección copiada")
+                        true
+                    }
+                    ev.isCtrlPressed && ev.key == Key.H && epubSelection != null -> {
+                        saveEpubHighlight(epubSelection!!.text)
                         true
                     }
                     ev.key == Key.F11 -> { onToggleFullscreen(); true }
@@ -665,6 +819,12 @@ fun DesktopEpubReader(
                     onClick = { toggleLeftTab(ReaderLeftTab.BOOKMARKS) },
                 )
                 ReaderRailIconButton(
+                    icon = Symbols.Highlighter,
+                    tooltip = t("Highlights", "Resaltados"),
+                    active = leftPanelOpen && leftTab == ReaderLeftTab.HIGHLIGHTS,
+                    onClick = { toggleLeftTab(ReaderLeftTab.HIGHLIGHTS) },
+                )
+                ReaderRailIconButton(
                     icon = Symbols.Search,
                     tooltip = t("Search in book (Ctrl+F)", "Buscar en el libro (Ctrl+F)"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.SEARCH,
@@ -706,6 +866,50 @@ fun DesktopEpubReader(
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
+
+                // Quick drawing pen toggle with active ink color dot
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (drawingToolActive) Color(drawingColor).copy(alpha = 0.20f) else Color.Transparent)
+                        .border(
+                            width = if (drawingToolActive) 1.dp else 0.dp,
+                            color = if (drawingToolActive) Color(drawingColor).copy(alpha = 0.75f) else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable {
+                            drawingToolActive = !drawingToolActive
+                            drawingEraserActive = false
+                            if (drawingToolActive) {
+                                epubSelection = null
+                                activeHighlight = null
+                            }
+                            toastMessage = if (drawingToolActive) {
+                                tr("Draw mode: On", "Modo dibujo: Activado")
+                            } else {
+                                tr("Draw mode: Off", "Modo dibujo: Desactivado")
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.Draw,
+                        contentDescription = t("Toggle drawing tool", "Activar herramienta de dibujo"),
+                        tint = if (drawingToolActive) Color(drawingColor) else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(DrawingColors.sanitizeColor(drawingColor)))
+                            .border(0.6.dp, Ink.Surface, CircleShape),
+                    )
+                }
 
                 val modeIcon = when (mode) {
                     ReadingMode.CONTINUOUS -> Symbols.Continuous
@@ -760,7 +964,11 @@ fun DesktopEpubReader(
                     },
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
-                ReaderRailIconButton(Symbols.Export, t("Reveal EPUB in Explorer", "Mostrar EPUB en el explorador"), onClick = { WindowsPlatform.openInFileManager(epubFile) })
+                ReaderRailIconButton(
+                    Symbols.Export,
+                    t("Export EPUB (annotated or raw)", "Exportar EPUB (con anotaciones u original)"),
+                    onClick = { showExportDialog = true },
+                )
             }
         }
         VerticalDivider(color = Ink.Line)
@@ -895,7 +1103,7 @@ fun DesktopEpubReader(
                         }
                     }
 
-                    ReaderLeftTab.BOOKMARKS, ReaderLeftTab.HIGHLIGHTS -> {
+                    ReaderLeftTab.BOOKMARKS -> {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -967,6 +1175,87 @@ fun DesktopEpubReader(
                                         }
                                     }
                                     if (idx < bookmarks.lastIndex) {
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ReaderLeftTab.HIGHLIGHTS -> {
+                        if (highlights.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    t(
+                                        "No highlights yet. Drag across text and click Highlight to save passages locally.",
+                                        "Todavía no hay resaltados. Arrastra sobre el texto y pulsa Resaltar para guardar pasajes localmente.",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ink.Muted,
+                                )
+                            }
+                        } else {
+                            LazyColumn {
+                                itemsIndexed(highlights, key = { _, it -> it.id }) { idx, hl ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .clickable { jumpToTarget(hl.page, recordReturn = true) }
+                                            .padding(vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(34.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(Color(PdfHighlightColors.sanitizeColor(hl.colorArgb))),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                hl.text.ifBlank { t("Highlighted passage", "Pasaje resaltado") },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Ink.Text,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (hl.comment.isNotBlank()) {
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    hl.comment,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Ink.Text.copy(alpha = 0.85f),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Text(
+                                                t("Chapter ${hl.page + 1}", "Capítulo ${hl.page + 1}"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Ink.Muted,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { editingCommentHighlight = hl },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(
+                                                Symbols.Comment,
+                                                if (hl.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"),
+                                                tint = if (hl.comment.isNotBlank()) Ink.Accent else Ink.Muted,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { removeEpubHighlight(hl.id) },
+                                            modifier = Modifier.size(26.dp),
+                                        ) {
+                                            Icon(Symbols.Delete, t("Remove", "Eliminar"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    if (idx < highlights.lastIndex) {
                                         HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
                                     }
                                 }
@@ -1306,6 +1595,32 @@ fun DesktopEpubReader(
 
                             HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
+                            Text(t("Highlighter color", "Color del resaltador"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                            HighlighterColorPicker(
+                                selectedArgb = highlightColor,
+                                onColorSelected = { argb ->
+                                    highlightColor = argb
+                                    onUpdatePreferences { it.copy(pdfHighlightColor = argb) }
+                                },
+                                paletteHeight = 96.dp,
+                                compact = true,
+                            )
+
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                            Text(t("Drawing pen color", "Color del lápiz"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                            DrawingColorPicker(
+                                selectedArgb = drawingColor,
+                                onColorSelected = { argb ->
+                                    drawingColor = argb
+                                    onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
+                                },
+                                paletteHeight = 96.dp,
+                                compact = true,
+                            )
+
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
                             Text(t("Progress bar position", "Posición de la barra de progreso"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                             ReaderProgressBarPositionPicker(
                                 selected = progressBarPosition,
@@ -1400,6 +1715,7 @@ fun DesktopEpubReader(
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Ink.Accent)
             } else {
                 val sec = currentSection!!
+                val selectionBgColor = Ink.Accent.copy(alpha = 0.30f)
 
                 if (mode == ReadingMode.CONTINUOUS) {
                     // Foliate Scrolled Mode
@@ -1419,12 +1735,19 @@ fun DesktopEpubReader(
                                 .fillMaxWidth()
                                 .fillMaxHeight(),
                         ) {
-                            SelectionContainer {
+                            Box(Modifier.fillMaxSize()) {
                                 LazyColumn(
                                     state = continuousListState,
                                     contentPadding = PaddingValues(horizontal = marginHorizontalDp, vertical = 32.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            detectTapGestures {
+                                                epubSelection = null
+                                                activeHighlight = null
+                                            }
+                                        },
                                 ) {
                                     if (sectionIndex > 0) {
                                         item(key = "prev_chap") {
@@ -1441,11 +1764,22 @@ fun DesktopEpubReader(
                                     itemsIndexed(sec.blocks, key = { idx, _ -> "blk_${sec.index}_$idx" }) { idx, block ->
                                         DesktopEpubBlockView(
                                             block = block,
+                                            textKey = "c_${sec.index}_$idx",
+                                            sectionIndex = sectionIndex,
                                             book = loadedBook,
                                             imageCache = imageCache,
                                             typography = typography,
                                             palette = palette,
                                             searchQuery = searchQuery,
+                                            savedHighlights = sectionHighlights,
+                                            darkPage = darkPage,
+                                            activeSelection = epubSelection,
+                                            selectionBg = selectionBgColor,
+                                            onSelectText = { sel -> activeHighlight = null; epubSelection = sel },
+                                            onHighlightTap = { hlId ->
+                                                epubSelection = null
+                                                activeHighlight = sectionHighlights.firstOrNull { it.id == hlId }
+                                            },
                                             onLinkClick = ::handleLinkClick,
                                         )
                                     }
@@ -1464,6 +1798,20 @@ fun DesktopEpubReader(
                                         }
                                     }
                                 }
+                                EpubDrawingOverlay(
+                                    drawings = drawings,
+                                    sectionIndex = sectionIndex,
+                                    sectionFraction = currentSectionFraction,
+                                    pageFractionTolerance = pageFractionTolerance,
+                                    darkPage = darkPage,
+                                    drawingMode = drawingToolActive,
+                                    eraserActive = drawingEraserActive,
+                                    penColorArgb = drawingColor,
+                                    penStrokeWidth = drawingStrokeWidth,
+                                    onStrokeFinished = { pts -> saveEpubDrawing(pts) },
+                                    onEraseStroke = { id -> removeEpubDrawing(id) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
                     }
@@ -1475,6 +1823,11 @@ fun DesktopEpubReader(
                             .padding(start = startInset, end = endInset, top = topInset, bottom = bottomInset)
                             .pointerInput(isRtl, pages.size, sectionIndex) {
                                 detectTapGestures { offset ->
+                                    if (epubSelection != null || activeHighlight != null) {
+                                        epubSelection = null
+                                        activeHighlight = null
+                                        return@detectTapGestures
+                                    }
                                     if (size.width <= 0) return@detectTapGestures
                                     val xFrac = offset.x / size.width
                                     if (xFrac < 0.14f) stepPage(if (isRtl) 1 else -1)
@@ -1495,73 +1848,113 @@ fun DesktopEpubReader(
                                 .fillMaxHeight()
                                 .then(if (zoomPreset == ReaderZoomPreset.ACTUAL_100) Modifier.shadow(6.dp, sheetShape) else Modifier),
                         ) {
-                            if (paired) {
-                                val firstPage = pages.getOrNull(pageInSection)
-                                val secondPage = pages.getOrNull(pageInSection + 1)
-                                val leftPage = if (isRtl) secondPage else firstPage
-                                val rightPage = if (isRtl) firstPage else secondPage
-                                val leftIdx = if (isRtl) pageInSection + 1 else pageInSection
-                                val rightIdx = if (isRtl) pageInSection else pageInSection + 1
-                                Row(Modifier.fillMaxSize()) {
-                                    // Left page of book spread
-                                    DesktopEpubPageColumn(
-                                        page = leftPage,
-                                        headerText = book.title,
-                                        footerText = if (leftPage != null) "${leftIdx + 1} / ${pages.size}" else "",
-                                        horizontalPadding = marginHorizontalDp,
-                                        book = loadedBook,
-                                        imageCache = imageCache,
-                                        typography = typography,
-                                        palette = palette,
-                                        searchQuery = searchQuery,
-                                        onLinkClick = ::handleLinkClick,
-                                        onContentAreaMeasured = { measuredColumnSize = it },
-                                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                                    )
-                                    // Subtle Foliate book-fold center spine shadow
-                                    Box(
-                                        modifier = Modifier
-                                            .width(14.dp)
-                                            .fillMaxHeight()
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(
-                                                        Color.Transparent,
-                                                        Color.Black.copy(alpha = if (pageTheme == PageTheme.DARK || pageTheme == PageTheme.NIGHT) 0.28f else 0.07f),
-                                                        Color.Transparent,
+                            Box(Modifier.fillMaxSize()) {
+                                if (paired) {
+                                    val firstPage = pages.getOrNull(pageInSection)
+                                    val secondPage = pages.getOrNull(pageInSection + 1)
+                                    val leftPage = if (isRtl) secondPage else firstPage
+                                    val rightPage = if (isRtl) firstPage else secondPage
+                                    val leftIdx = if (isRtl) pageInSection + 1 else pageInSection
+                                    val rightIdx = if (isRtl) pageInSection else pageInSection + 1
+                                    Row(Modifier.fillMaxSize()) {
+                                        // Left page of book spread
+                                        DesktopEpubPageColumn(
+                                            page = leftPage,
+                                            columnKey = "L_${sectionIndex}_$leftIdx",
+                                            sectionIndex = sectionIndex,
+                                            headerText = book.title,
+                                            footerText = if (leftPage != null) "${leftIdx + 1} / ${pages.size}" else "",
+                                            horizontalPadding = marginHorizontalDp,
+                                            book = loadedBook,
+                                            imageCache = imageCache,
+                                            typography = typography,
+                                            palette = palette,
+                                            searchQuery = searchQuery,
+                                            savedHighlights = sectionHighlights,
+                                            darkPage = darkPage,
+                                            activeSelection = epubSelection,
+                                            selectionBg = selectionBgColor,
+                                            onSelectText = { sel -> activeHighlight = null; epubSelection = sel },
+                                            onHighlightTap = { hlId -> epubSelection = null; activeHighlight = sectionHighlights.firstOrNull { it.id == hlId } },
+                                            onLinkClick = ::handleLinkClick,
+                                            onContentAreaMeasured = { measuredColumnSize = it },
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        )
+                                        // Subtle Foliate book-fold center spine shadow
+                                        Box(
+                                            modifier = Modifier
+                                                .width(14.dp)
+                                                .fillMaxHeight()
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        listOf(
+                                                            Color.Transparent,
+                                                            Color.Black.copy(alpha = if (pageTheme == PageTheme.DARK || pageTheme == PageTheme.NIGHT) 0.28f else 0.07f),
+                                                            Color.Transparent,
+                                                        ),
                                                     ),
                                                 ),
-                                            ),
-                                    )
-                                    // Right page of book spread
+                                        )
+                                        // Right page of book spread
+                                        DesktopEpubPageColumn(
+                                            page = rightPage,
+                                            columnKey = "R_${sectionIndex}_$rightIdx",
+                                            sectionIndex = sectionIndex,
+                                            headerText = chapterTitle,
+                                            footerText = if (rightPage != null) "${rightIdx + 1} / ${pages.size} · $overallPercent%" else "$overallPercent%",
+                                            horizontalPadding = marginHorizontalDp,
+                                            book = loadedBook,
+                                            imageCache = imageCache,
+                                            typography = typography,
+                                            palette = palette,
+                                            searchQuery = searchQuery,
+                                            savedHighlights = sectionHighlights,
+                                            darkPage = darkPage,
+                                            activeSelection = epubSelection,
+                                            selectionBg = selectionBgColor,
+                                            onSelectText = { sel -> activeHighlight = null; epubSelection = sel },
+                                            onHighlightTap = { hlId -> epubSelection = null; activeHighlight = sectionHighlights.firstOrNull { it.id == hlId } },
+                                            onLinkClick = ::handleLinkClick,
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        )
+                                    }
+                                } else {
+                                    val currentPage = pages.getOrNull(pageInSection)
                                     DesktopEpubPageColumn(
-                                        page = rightPage,
+                                        page = currentPage,
+                                        columnKey = "S_${sectionIndex}_$pageInSection",
+                                        sectionIndex = sectionIndex,
                                         headerText = chapterTitle,
-                                        footerText = if (rightPage != null) "${rightIdx + 1} / ${pages.size} · $overallPercent%" else "$overallPercent%",
+                                        footerText = "${pageInSection + 1} / ${pages.size.coerceAtLeast(1)} · $overallPercent%",
                                         horizontalPadding = marginHorizontalDp,
                                         book = loadedBook,
                                         imageCache = imageCache,
                                         typography = typography,
                                         palette = palette,
                                         searchQuery = searchQuery,
+                                        savedHighlights = sectionHighlights,
+                                        darkPage = darkPage,
+                                        activeSelection = epubSelection,
+                                        selectionBg = selectionBgColor,
+                                        onSelectText = { sel -> activeHighlight = null; epubSelection = sel },
+                                        onHighlightTap = { hlId -> epubSelection = null; activeHighlight = sectionHighlights.firstOrNull { it.id == hlId } },
                                         onLinkClick = ::handleLinkClick,
-                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        onContentAreaMeasured = { measuredColumnSize = it },
+                                        modifier = Modifier.fillMaxSize(),
                                     )
                                 }
-                            } else {
-                                val currentPage = pages.getOrNull(pageInSection)
-                                DesktopEpubPageColumn(
-                                    page = currentPage,
-                                    headerText = chapterTitle,
-                                    footerText = "${pageInSection + 1} / ${pages.size.coerceAtLeast(1)} · $overallPercent%",
-                                    horizontalPadding = marginHorizontalDp,
-                                    book = loadedBook,
-                                    imageCache = imageCache,
-                                    typography = typography,
-                                    palette = palette,
-                                    searchQuery = searchQuery,
-                                    onLinkClick = ::handleLinkClick,
-                                    onContentAreaMeasured = { measuredColumnSize = it },
+                                EpubDrawingOverlay(
+                                    drawings = drawings,
+                                    sectionIndex = sectionIndex,
+                                    sectionFraction = currentSectionFraction,
+                                    pageFractionTolerance = pageFractionTolerance,
+                                    darkPage = darkPage,
+                                    drawingMode = drawingToolActive,
+                                    eraserActive = drawingEraserActive,
+                                    penColorArgb = drawingColor,
+                                    penStrokeWidth = drawingStrokeWidth,
+                                    onStrokeFinished = { pts -> saveEpubDrawing(pts) },
+                                    onEraseStroke = { id -> removeEpubDrawing(id) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -1573,6 +1966,93 @@ fun DesktopEpubReader(
             // Brightness dimming overlay (placed BEFORE chrome overlays so it only dims page content)
             if (dimming > 0.01f) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimming)))
+            }
+
+            // Minimal floating drawing toolbar shown only while Drawing Mode is active
+            if (drawingToolActive) {
+                ReaderDrawingBar(
+                    colorArgb = drawingColor,
+                    strokeWidth = drawingStrokeWidth,
+                    eraserActive = drawingEraserActive,
+                    canUndo = drawings.isNotEmpty(),
+                    onSelectPen = { drawingEraserActive = false },
+                    onSelectEraser = { drawingEraserActive = true },
+                    onSelectColor = { argb ->
+                        drawingColor = argb
+                        onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
+                    },
+                    onSelectStrokeWidth = { w ->
+                        drawingStrokeWidth = w
+                        onUpdatePreferences { it.copy(pdfDrawingStrokeWidth = w) }
+                    },
+                    onUndo = { undoLastEpubDrawing() },
+                    onDone = {
+                        drawingToolActive = false
+                        drawingEraserActive = false
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (progressBarPosition == ReaderProgressBarPosition.TOP) 68.dp else 14.dp),
+                )
+            }
+
+            // EPUB text selection action bar (Highlight, Comment, Translate, Copy, Close | Ask AI)
+            epubSelection?.let { sel ->
+                EpubSelectionActionBar(
+                    selectedText = sel.text,
+                    highlightColorArgb = highlightColor,
+                    compact = false,
+                    onHighlight = { saveEpubHighlight(sel.text) },
+                    onHighlightWithComment = {
+                        val created = saveEpubHighlight(sel.text)
+                        if (created != null) editingCommentHighlight = created
+                    },
+                    onTranslate = {
+                        val query = sel.text.trim()
+                        epubSelection = null
+                        if (query.isNotEmpty()) translateText = query
+                    },
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(sel.text))
+                        toastMessage = tr("Copied to clipboard", "Copiado al portapapeles")
+                        epubSelection = null
+                    },
+                    onAskAi = {
+                        val text = sel.text
+                        epubSelection = null
+                        aiController.seedFromSelection(text, pageOneBased = sectionIndex + 1)
+                        leftPanelOpen = true
+                        leftTab = ReaderLeftTab.AI
+                        onUpdatePreferences { it.copy(readerLeftPanelOpen = true) }
+                    },
+                    onDismiss = { epubSelection = null },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (progressBarPosition == ReaderProgressBarPosition.TOP) 68.dp else 14.dp),
+                )
+            }
+
+            // Saved EPUB highlight edit bar
+            activeHighlight?.let { hl ->
+                EpubHighlightActionBar(
+                    highlight = hl,
+                    activePaletteColor = highlightColor,
+                    onRecolor = { newColor -> recolorEpubHighlight(hl, newColor) },
+                    onEditComment = {
+                        activeHighlight = null
+                        editingCommentHighlight = hl
+                    },
+                    onCopy = {
+                        clipboard.setText(AnnotatedString(hl.text))
+                        toastMessage = tr("Copied to clipboard", "Copiado al portapapeles")
+                        activeHighlight = null
+                    },
+                    onDelete = { removeEpubHighlight(hl.id) },
+                    onDismiss = { activeHighlight = null },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (progressBarPosition == ReaderProgressBarPosition.TOP) 68.dp else 14.dp),
+                )
             }
 
             // Return pill after following a TOC / Link / Search jump (unified TopEnd matching PDF)
@@ -1713,12 +2193,130 @@ fun DesktopEpubReader(
             initialModelsOverride = initialOpenRouterModelsOverride,
         )
     }
+
+    editingCommentHighlight?.let { hl ->
+        var draft by remember(hl.id) { mutableStateOf(hl.comment) }
+        AlertDialog(
+            onDismissRequest = { editingCommentHighlight = null; focusRequester.requestFocus() },
+            containerColor = Ink.Surface,
+            title = { Text(if (hl.comment.isNotBlank()) t("Edit comment", "Editar comentario") else t("Add comment", "Añadir comentario"), color = Ink.Text) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 2000) draft = it },
+                    placeholder = { Text(t("Write a comment or note…", "Escribe un comentario o nota…"), color = Ink.Muted) },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        updateEpubHighlightComment(hl, draft)
+                        editingCommentHighlight = null
+                        focusRequester.requestFocus()
+                    },
+                ) { Text(t("Save", "Guardar"), color = Ink.Accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCommentHighlight = null; focusRequester.requestFocus() }) {
+                    Text(t("Cancel", "Cancelar"), color = Ink.Muted)
+                }
+            },
+        )
+    }
+
+    translateText?.let { initialQuery ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.36f))
+                .clickable { translateText = null; focusRequester.requestFocus() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Ink.Surface,
+                border = BorderStroke(0.75.dp, Ink.Line),
+                shadowElevation = 18.dp,
+                modifier = Modifier
+                    .widthIn(min = 500.dp, max = 660.dp)
+                    .fillMaxWidth(0.72f)
+                    .clickable(enabled = false) {},
+            ) {
+                TranslationPanel(
+                    initialText = initialQuery,
+                    sourceLang = translateSourceLang,
+                    targetLang = translateTargetLang,
+                    onSourceLangChange = { code ->
+                        translateSourceLang = code
+                        onUpdatePreferences { it.copy(translateSourceLang = code) }
+                    },
+                    onTargetLangChange = { code ->
+                        translateTargetLang = code
+                        onUpdatePreferences { it.copy(translateTargetLang = code) }
+                    },
+                    onClose = { translateText = null; focusRequester.requestFocus() },
+                    minBoxHeight = 200.dp,
+                    maxBoxHeight = 340.dp,
+                    onCopied = { toastMessage = tr("Translation copied", "Traducción copiada") },
+                    modifier = Modifier.padding(18.dp),
+                )
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        val summary = remember(highlights, drawings) {
+            BookAnnotationSummary(
+                highlightCount = highlights.size,
+                commentCount = highlights.count { it.comment.isNotBlank() },
+                drawingCount = drawings.size,
+            )
+        }
+        fun exportEpubChoice(includeAnnotations: Boolean) {
+            showExportDialog = false
+            scope.launch(Dispatchers.IO) {
+                val defaultName = sanitizeFileName(book.title, maxLen = 100, fallback = "book") + ".epub"
+                val dest = WindowsPlatform.pickExportBookFile(
+                    defaultName = defaultName,
+                    format = BookFormat.EPUB,
+                    initialDir = epubFile.parentFile ?: File(System.getProperty("user.home", ".")),
+                ) ?: return@launch
+                runCatching {
+                    DesktopPdfAnnotationExporter.exportBook(
+                        bookId = book.id,
+                        sourceFile = epubFile,
+                        destinationFile = dest,
+                        includeAnnotations = includeAnnotations,
+                        db = db,
+                    )
+                }.onSuccess {
+                    toastMessage = tr("Exported ${dest.name}", "Exportado ${dest.name}")
+                }.onFailure { err ->
+                    toastMessage = err.message ?: tr("Could not export EPUB.", "No se pudo exportar el EPUB.")
+                }
+            }
+        }
+        ExportAnnotationsChoiceDialog(
+            isShare = false,
+            format = BookFormat.EPUB,
+            bookTitle = book.title,
+            summary = summary,
+            onChooseWithAnnotations = { exportEpubChoice(true) },
+            onChooseRawFile = { exportEpubChoice(false) },
+            onDismiss = { showExportDialog = false; focusRequester.requestFocus() },
+        )
+    }
     }
 }
 
 @Composable
 private fun DesktopEpubPageColumn(
     page: EpubPage?,
+    columnKey: String,
+    sectionIndex: Int,
     headerText: String,
     footerText: String,
     horizontalPadding: Dp,
@@ -1727,6 +2325,12 @@ private fun DesktopEpubPageColumn(
     typography: EpubTypography,
     palette: EpubThemePalette,
     searchQuery: String,
+    savedHighlights: List<PdfHighlightEntity>,
+    darkPage: Boolean,
+    activeSelection: EpubTextSelection?,
+    selectionBg: Color,
+    onSelectText: (EpubTextSelection) -> Unit,
+    onHighlightTap: (String) -> Unit,
     onLinkClick: (href: String, isNoteRef: Boolean, label: String) -> Unit,
     onContentAreaMeasured: ((IntSize) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -1752,22 +2356,28 @@ private fun DesktopEpubPageColumn(
                 .onSizeChanged { if (it.width > 0 && it.height > 0) onContentAreaMeasured?.invoke(it) },
         ) {
             if (page != null) {
-                SelectionContainer {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy((typography.clampedFontSizeSp * 0.56f).dp),
-                    ) {
-                        page.slices.forEach { slice ->
-                            DesktopEpubSliceView(
-                                slice = slice,
-                                book = book,
-                                imageCache = imageCache,
-                                typography = typography,
-                                palette = palette,
-                                searchQuery = searchQuery,
-                                onLinkClick = onLinkClick,
-                            )
-                        }
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy((typography.clampedFontSizeSp * 0.56f).dp),
+                ) {
+                    page.slices.forEachIndexed { sIdx, slice ->
+                        DesktopEpubSliceView(
+                            slice = slice,
+                            textKey = "${columnKey}_$sIdx",
+                            sectionIndex = sectionIndex,
+                            book = book,
+                            imageCache = imageCache,
+                            typography = typography,
+                            palette = palette,
+                            searchQuery = searchQuery,
+                            savedHighlights = savedHighlights,
+                            darkPage = darkPage,
+                            activeSelection = activeSelection,
+                            selectionBg = selectionBg,
+                            onSelectText = onSelectText,
+                            onHighlightTap = onHighlightTap,
+                            onLinkClick = onLinkClick,
+                        )
                     }
                 }
             }
@@ -1788,26 +2398,51 @@ private fun DesktopEpubPageColumn(
 @Composable
 private fun DesktopEpubSliceView(
     slice: EpubPageSlice,
+    textKey: String,
+    sectionIndex: Int,
     book: EpubBook,
     imageCache: MutableMap<String, ImageBitmap>,
     typography: EpubTypography,
     palette: EpubThemePalette,
     searchQuery: String,
+    savedHighlights: List<PdfHighlightEntity>,
+    darkPage: Boolean,
+    activeSelection: EpubTextSelection?,
+    selectionBg: Color,
+    onSelectText: (EpubTextSelection) -> Unit,
+    onHighlightTap: (String) -> Unit,
     onLinkClick: (href: String, isNoteRef: Boolean, label: String) -> Unit,
 ) {
+    val activeRange = activeSelection?.takeIf { it.textKey == textKey }?.let { it.start..it.end }
     when (slice) {
         is EpubPageSlice.Heading -> {
             EpubInteractiveText(
-                text = EpubPaginator.applyLinkAndSearchStyling(slice.text, palette.link, searchQuery, palette.highlight),
+                text = EpubPaginator.applyLinkAndSearchStyling(
+                    slice.text, palette.link, searchQuery, palette.highlight,
+                    savedHighlights = savedHighlights, darkPage = darkPage,
+                    selectionRange = activeRange, selectionBg = selectionBg,
+                ),
+                textKey = textKey,
+                sectionIndex = sectionIndex,
                 style = EpubPaginator.textStyleForHeading(slice.level, typography, palette.text),
+                onSelectText = onSelectText,
+                onHighlightTap = onHighlightTap,
                 onLinkClick = onLinkClick,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
             )
         }
         is EpubPageSlice.Paragraph -> {
             EpubInteractiveText(
-                text = EpubPaginator.applyLinkAndSearchStyling(slice.text, palette.link, searchQuery, palette.highlight),
+                text = EpubPaginator.applyLinkAndSearchStyling(
+                    slice.text, palette.link, searchQuery, palette.highlight,
+                    savedHighlights = savedHighlights, darkPage = darkPage,
+                    selectionRange = activeRange, selectionBg = selectionBg,
+                ),
+                textKey = textKey,
+                sectionIndex = sectionIndex,
                 style = EpubPaginator.textStyleForBody(typography, palette.text, slice.align, indentFirstLine = slice.indent),
+                onSelectText = onSelectText,
+                onHighlightTap = onHighlightTap,
                 onLinkClick = onLinkClick,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1817,8 +2452,16 @@ private fun DesktopEpubSliceView(
                 Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(palette.quoteBar))
                 Spacer(Modifier.width(12.dp))
                 EpubInteractiveText(
-                    text = EpubPaginator.applyLinkAndSearchStyling(slice.text, palette.link, searchQuery, palette.highlight),
+                    text = EpubPaginator.applyLinkAndSearchStyling(
+                        slice.text, palette.link, searchQuery, palette.highlight,
+                        savedHighlights = savedHighlights, darkPage = darkPage,
+                        selectionRange = activeRange, selectionBg = selectionBg,
+                    ),
+                    textKey = textKey,
+                    sectionIndex = sectionIndex,
                     style = EpubPaginator.textStyleForBody(typography, palette.mutedText, EpubTextAlign.START, indentFirstLine = false, italic = true),
+                    onSelectText = onSelectText,
+                    onHighlightTap = onHighlightTap,
                     onLinkClick = onLinkClick,
                     modifier = Modifier.weight(1f),
                 )
@@ -1835,8 +2478,16 @@ private fun DesktopEpubSliceView(
                     modifier = Modifier.widthIn(min = 16.dp),
                 )
                 EpubInteractiveText(
-                    text = EpubPaginator.applyLinkAndSearchStyling(slice.text, palette.link, searchQuery, palette.highlight),
+                    text = EpubPaginator.applyLinkAndSearchStyling(
+                        slice.text, palette.link, searchQuery, palette.highlight,
+                        savedHighlights = savedHighlights, darkPage = darkPage,
+                        selectionRange = activeRange, selectionBg = selectionBg,
+                    ),
+                    textKey = textKey,
+                    sectionIndex = sectionIndex,
                     style = EpubPaginator.textStyleForBody(typography, palette.text, EpubTextAlign.START),
+                    onSelectText = onSelectText,
+                    onHighlightTap = onHighlightTap,
                     onLinkClick = onLinkClick,
                     modifier = Modifier.weight(1f),
                 )
@@ -1871,19 +2522,27 @@ private fun DesktopEpubSliceView(
 @Composable
 private fun DesktopEpubBlockView(
     block: EpubBlock,
+    textKey: String,
+    sectionIndex: Int,
     book: EpubBook,
     imageCache: MutableMap<String, ImageBitmap>,
     typography: EpubTypography,
     palette: EpubThemePalette,
     searchQuery: String,
+    savedHighlights: List<PdfHighlightEntity>,
+    darkPage: Boolean,
+    activeSelection: EpubTextSelection?,
+    selectionBg: Color,
+    onSelectText: (EpubTextSelection) -> Unit,
+    onHighlightTap: (String) -> Unit,
     onLinkClick: (href: String, isNoteRef: Boolean, label: String) -> Unit,
 ) {
     when (block) {
-        is EpubBlock.Heading -> DesktopEpubSliceView(EpubPageSlice.Heading(0, block.level, block.text), book, imageCache, typography, palette, searchQuery, onLinkClick)
-        is EpubBlock.Paragraph -> DesktopEpubSliceView(EpubPageSlice.Paragraph(0, block.text, block.indent, block.align, false), book, imageCache, typography, palette, searchQuery, onLinkClick)
-        is EpubBlock.Blockquote -> DesktopEpubSliceView(EpubPageSlice.Blockquote(0, block.text, false), book, imageCache, typography, palette, searchQuery, onLinkClick)
-        is EpubBlock.ListItem -> DesktopEpubSliceView(EpubPageSlice.ListItem(0, block.marker, block.depth, block.text, false), book, imageCache, typography, palette, searchQuery, onLinkClick)
-        is EpubBlock.CodeBlock -> DesktopEpubSliceView(EpubPageSlice.CodeBlock(0, block.text), book, imageCache, typography, palette, searchQuery, onLinkClick)
+        is EpubBlock.Heading -> DesktopEpubSliceView(EpubPageSlice.Heading(0, block.level, block.text), textKey, sectionIndex, book, imageCache, typography, palette, searchQuery, savedHighlights, darkPage, activeSelection, selectionBg, onSelectText, onHighlightTap, onLinkClick)
+        is EpubBlock.Paragraph -> DesktopEpubSliceView(EpubPageSlice.Paragraph(0, block.text, block.indent, block.align, false), textKey, sectionIndex, book, imageCache, typography, palette, searchQuery, savedHighlights, darkPage, activeSelection, selectionBg, onSelectText, onHighlightTap, onLinkClick)
+        is EpubBlock.Blockquote -> DesktopEpubSliceView(EpubPageSlice.Blockquote(0, block.text, false), textKey, sectionIndex, book, imageCache, typography, palette, searchQuery, savedHighlights, darkPage, activeSelection, selectionBg, onSelectText, onHighlightTap, onLinkClick)
+        is EpubBlock.ListItem -> DesktopEpubSliceView(EpubPageSlice.ListItem(0, block.marker, block.depth, block.text, false), textKey, sectionIndex, book, imageCache, typography, palette, searchQuery, savedHighlights, darkPage, activeSelection, selectionBg, onSelectText, onHighlightTap, onLinkClick)
+        is EpubBlock.CodeBlock -> DesktopEpubSliceView(EpubPageSlice.CodeBlock(0, block.text), textKey, sectionIndex, book, imageCache, typography, palette, searchQuery, savedHighlights, darkPage, activeSelection, selectionBg, onSelectText, onHighlightTap, onLinkClick)
         is EpubBlock.Image -> DesktopEpubImageBlock(book, imageCache, block.resourcePath, block.alt, block.caption, 420.dp, palette)
         is EpubBlock.Table -> DesktopEpubTableBlock(block.rows, block.hasHeader, typography, palette)
         is EpubBlock.HorizontalRule -> HorizontalDivider(Modifier.padding(vertical = 10.dp), color = palette.rule)
@@ -1893,32 +2552,94 @@ private fun DesktopEpubBlockView(
 @Composable
 private fun EpubInteractiveText(
     text: AnnotatedString,
+    textKey: String,
+    sectionIndex: Int,
     style: androidx.compose.ui.text.TextStyle,
+    onSelectText: (EpubTextSelection) -> Unit,
+    onHighlightTap: (String) -> Unit,
     onLinkClick: (href: String, isNoteRef: Boolean, label: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val hasLinks = remember(text) { text.getStringAnnotations(EpubBook.TAG_EPUB_HREF, 0, text.length).isNotEmpty() }
+    var dragAnchorOffset by remember { mutableStateOf(-1) }
+    val latestOnSelect by rememberUpdatedState(onSelectText)
+    val latestOnHighlightTap by rememberUpdatedState(onHighlightTap)
+    val latestOnLinkClick by rememberUpdatedState(onLinkClick)
+    val hasLinksOrHighlights = remember(text) {
+        text.getStringAnnotations(EpubBook.TAG_EPUB_HREF, 0, text.length).isNotEmpty() ||
+            text.getStringAnnotations(EpubPaginator.TAG_EPUB_HIGHLIGHT, 0, text.length).isNotEmpty()
+    }
     Text(
         text = text,
         style = style,
         onTextLayout = { layoutResult = it },
-        modifier = modifier.then(
-            if (hasLinks) {
-                Modifier.pointerInput(text) {
-                    detectTapGestures { pos ->
-                        val layout = layoutResult ?: return@detectTapGestures
-                        val offset = layout.getOffsetForPosition(pos)
-                        val href = text.getStringAnnotations(EpubBook.TAG_EPUB_HREF, offset, offset).firstOrNull()
-                        if (href != null) {
-                            val isNote = text.getStringAnnotations(EpubBook.TAG_EPUB_NOTEREF, offset, offset).isNotEmpty()
-                            val label = text.text.substring(href.start, href.end).trim()
-                            onLinkClick(href.item, isNote, label)
+        modifier = modifier
+            .pointerInput(textKey, text.text) {
+                detectDragGestures(
+                    onDragStart = { start ->
+                        val layout = layoutResult ?: return@detectDragGestures
+                        dragAnchorOffset = layout.getOffsetForPosition(start)
+                    },
+                    onDrag = { change, _ ->
+                        val layout = layoutResult ?: return@detectDragGestures
+                        if (dragAnchorOffset < 0) return@detectDragGestures
+                        change.consume()
+                        val cur = layout.getOffsetForPosition(change.position)
+                        val range = EpubSelectionMath.rangeBetween(text.text, dragAnchorOffset, cur) ?: return@detectDragGestures
+                        val picked = text.text.substring(range.first, range.last + 1).trim()
+                        if (picked.isNotEmpty()) {
+                            latestOnSelect(EpubTextSelection(sectionIndex, textKey, range.first, range.last, picked))
                         }
+                    },
+                    onDragEnd = { dragAnchorOffset = -1 },
+                    onDragCancel = { dragAnchorOffset = -1 },
+                )
+            }
+            .pointerInput(textKey, text) {
+                var lastTapAtMs = 0L
+                var lastTapPos = androidx.compose.ui.geometry.Offset.Unspecified
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                    if (up.isConsumed) return@awaitEachGesture
+                    val layout = layoutResult ?: return@awaitEachGesture
+                    val now = System.currentTimeMillis()
+                    val isDouble = lastTapPos != androidx.compose.ui.geometry.Offset.Unspecified &&
+                        (now - lastTapAtMs) <= 320L &&
+                        (up.position - lastTapPos).getDistance() <= 18f
+                    if (isDouble) {
+                        lastTapAtMs = 0L
+                        lastTapPos = androidx.compose.ui.geometry.Offset.Unspecified
+                        val offset = layout.getOffsetForPosition(up.position)
+                        val word = EpubSelectionMath.wordBoundsAt(text.text, offset)
+                        if (word != null) {
+                            val picked = text.text.substring(word.first, word.last + 1).trim()
+                            if (picked.isNotEmpty()) {
+                                up.consume()
+                                latestOnSelect(EpubTextSelection(sectionIndex, textKey, word.first, word.last, picked))
+                            }
+                        }
+                        return@awaitEachGesture
+                    }
+                    lastTapAtMs = now
+                    lastTapPos = up.position
+                    if (!hasLinksOrHighlights) return@awaitEachGesture
+                    val offset = layout.getOffsetForPosition(up.position)
+                    val href = text.getStringAnnotations(EpubBook.TAG_EPUB_HREF, offset, offset).firstOrNull()
+                    if (href != null) {
+                        up.consume()
+                        val isNote = text.getStringAnnotations(EpubBook.TAG_EPUB_NOTEREF, offset, offset).isNotEmpty()
+                        val label = text.text.substring(href.start, href.end).trim()
+                        latestOnLinkClick(href.item, isNote, label)
+                        return@awaitEachGesture
+                    }
+                    val hl = text.getStringAnnotations(EpubPaginator.TAG_EPUB_HIGHLIGHT, offset, offset).firstOrNull()
+                    if (hl != null) {
+                        up.consume()
+                        latestOnHighlightTap(hl.item)
                     }
                 }
-            } else Modifier,
-        ),
+            },
     )
 }
 

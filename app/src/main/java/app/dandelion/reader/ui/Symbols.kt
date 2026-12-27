@@ -110,4 +110,9 @@ object Symbols {
     val Send by lazy { outline("Send", "M12 19 V5 M6 11 L12 5 L18 11") }
     val Attach by lazy { outline("Attach pages", "M20 11.2 L11.5 19.7 A4.6 4.6 0 0 1 5 13.2 L13.6 4.6 A3 3 0 0 1 17.8 8.8 L9.5 17.1 A1.4 1.4 0 0 1 7.5 15.1 L15 7.6") }
     val Terminal by lazy { outline("Python code", "M4 6 Q4 4 6 4 H18 Q20 4 20 6 V18 Q20 20 18 20 H6 Q4 20 4 18 Z M8 10 L11 12.5 L8 15 M13 15 H16.5") }
+    val Translate by lazy { outline("Translate", "M4 6 H14 M9 4 V6 M12 6 C11 10 8.5 13.5 5 15.5 M6.5 9.5 C8 11.5 10.2 13.5 13 15 M13.5 20 L17 11 L20.5 20 M14.8 17 H19.2") }
+    val Swap by lazy { outline("Swap languages", "M5 8 H19 M15.5 4.5 L19 8 L15.5 11.5 M19 16 H5 M8.5 12.5 L5 16 L8.5 19.5") }
+    val Draw by lazy { outline("Draw", "M16.5 3.5 L20.5 7.5 L9.5 18.5 L4.5 19.5 L5.5 14.5 Z M14 6 L18 10 M3.5 21 C6 19.5 8.5 22 11 20.5 C13.5 19 16 22 20 20") }
+    val Eraser by lazy { outline("Eraser", "M15.2 4.8 L20.2 9.8 Q21 10.6 20.2 11.4 L12.4 19.2 Q11.6 20 10.5 20 H6.5 L3.8 17.3 Q3 16.5 3.8 15.7 L13.6 4.8 Q14.4 4 15.2 4.8 Z M9 10.5 L14.5 16 M12.5 20 H20.5") }
+    val Undo by lazy { outline("Undo", "M7 7 H14.5 A5.5 5.5 0 1 1 14.5 18 H9 M7 7 L10.5 3.5 M7 7 L10.5 10.5") }
 }

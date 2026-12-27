@@ -585,7 +585,126 @@ fun main(args: Array<String>) {
             )
         }
 
-        println("Rendered 23 desktop screenshots into ${outDir.absolutePath}")
+        // 24. Desktop PDF Reader — Google-Translate-style Split Translation Panel over Selected Text
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.BOOK,
+                pageTheme = PageTheme.ORIGINAL,
+                translateSourceLang = "auto",
+                translateTargetLang = "es",
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "24-pdf-translate-panel.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelOpen = false,
+                    initialTranslateText = "Dividing dense two-column manuscripts into four sequential column quadrants increases legibility on compact displays.",
+                    initialTranslateResultOverride = "Dividir manuscritos densos de dos columnas en cuatro cuadrantes secuenciales aumenta la legibilidad en pantallas compactas.",
+                    initialTranslateDetectedLangOverride = "en",
+                )
+            }
+        }
+
+        // 25. Desktop PDF Reader — Freehand Drawing Mode + Display Panel Drawing Pen Color Picker
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.BOOK,
+                pageTheme = PageTheme.ORIGINAL,
+                pdfDrawingColor = DrawingColors.PRESETS[0].argb,
+                pdfDrawingStrokeWidth = DrawingColors.STROKE_PRESETS[1],
+                cropMargins = true,
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "25-pdf-drawing-mode.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.DISPLAY,
+                    initialLeftPanelOpen = true,
+                    initialDrawingToolActive = true,
+                )
+            }
+        }
+
+        // 26. Export PDF Choice Dialog — With Annotations (Comments, Highlights & Drawings) vs Raw Unedited File
+        renderPng(File(outDir, "26-export-annotations-prompt.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = paperBook.book,
+                    pdfFile = samplePaperPdf,
+                    initialProgress = ReadingProgress("book:two-column-paper", page = 0, pageCount = 2, mode = ReadingMode.BOOK),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelOpen = false,
+                    initialShowExportDialog = true,
+                )
+            }
+        }
+
+        // 27. Desktop EPUB Reader — Saved Highlights, Freehand Margin Drawing, and Text Selection Bar (Highlight, Comment, Translate, Copy, AI)
+        container.preferences.update {
+            it.copy(
+                appTheme = AppTheme.GREEN,
+                mode = ReadingMode.DOUBLE_PAGE,
+                pageTheme = PageTheme.SEPIA,
+                epubFontFamily = "SERIF",
+                readerMiniHud = false,
+            )
+        }
+        renderPng(File(outDir, "27-epub-annotations-and-drawings.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 400L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopEpubReader(
+                    book = epubBook.book,
+                    epubFile = sampleEpub,
+                    initialProgress = ReadingProgress("book:botanical-essays", page = 0, pageCount = 3, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    openRouterConfig = demoOrConfig,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    fontsDir = paths.fontsDir,
+                    initialLeftPanelTab = ReaderLeftTab.HIGHLIGHTS,
+                    initialLeftPanelOpen = true,
+                    initialSelectedText = "meadow light changes every hour across the northern slope",
+                )
+            }
+        }
+
+        println("Rendered 27 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
@@ -814,6 +933,76 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sa
                 lineRectsForColumnLines(0f, 0.50f, setOf("Persistent", "themes,")),
             ),
             createdAt = now - 10_000L,
+        ),
+    )
+    // Sample curved drawings on the showcase two-column paper (hand-drawn underline & margin bracket)
+    container.db.putDrawing(
+        PdfDrawingEntity(
+            id = "dr-demo-1",
+            bookId = "book:two-column-paper",
+            page = 0,
+            colorArgb = DrawingColors.PRESETS[0].argb,
+            strokeWidth = 0.0040f,
+            pointsJson = DrawingCodec.encodePoints(
+                listOf(
+                    DrawingPoint(0.54f, 0.445f),
+                    DrawingPoint(0.61f, 0.449f),
+                    DrawingPoint(0.68f, 0.444f),
+                    DrawingPoint(0.75f, 0.448f),
+                    DrawingPoint(0.82f, 0.445f),
+                ),
+            ),
+            createdAt = now - 8_000L,
+        ),
+    )
+    container.db.putDrawing(
+        PdfDrawingEntity(
+            id = "dr-demo-2",
+            bookId = "book:two-column-paper",
+            page = 0,
+            colorArgb = DrawingColors.PRESETS[1].argb,
+            strokeWidth = 0.0042f,
+            pointsJson = DrawingCodec.encodePoints(
+                listOf(
+                    DrawingPoint(0.515f, 0.53f),
+                    DrawingPoint(0.507f, 0.57f),
+                    DrawingPoint(0.507f, 0.62f),
+                    DrawingPoint(0.515f, 0.66f),
+                ),
+            ),
+            createdAt = now - 7_000L,
+        ),
+    )
+    // Sample EPUB highlight & drawing for Botanical Essays
+    container.db.putHighlight(
+        PdfHighlightEntity(
+            id = "hl-epub-1",
+            bookId = "book:botanical-essays",
+            page = 0,
+            colorArgb = PdfHighlightColors.PRESETS[0].argb,
+            text = "Every leaf holds a bead of cool dew that catches the first amber light",
+            comment = "Opening motif of the collection.",
+            rectsJson = "[]",
+            createdAt = now - 6_000L,
+        ),
+    )
+    container.db.putDrawing(
+        PdfDrawingEntity(
+            id = "dr-epub-1",
+            bookId = "book:botanical-essays",
+            page = 0,
+            colorArgb = DrawingColors.PRESETS[0].argb,
+            strokeWidth = 0.0038f,
+            pointsJson = DrawingCodec.encodePoints(
+                listOf(
+                    DrawingPoint(0.56f, 0.34f),
+                    DrawingPoint(0.64f, 0.345f),
+                    DrawingPoint(0.73f, 0.339f),
+                    DrawingPoint(0.82f, 0.344f),
+                ),
+            ),
+            anchorFraction = 0f,
+            createdAt = now - 5_000L,
         ),
     )
     container.db.putDownload(DownloadEntity("book:botanical-essays", DownloadEntity.READY, sampleEpub.length(), sampleEpub.length(), sampleEpub.absolutePath))

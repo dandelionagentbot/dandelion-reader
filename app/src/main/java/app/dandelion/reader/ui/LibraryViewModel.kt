@@ -22,6 +22,7 @@ import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.network.RouteDraft
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import java.io.File
 
 enum class Destination(val label: String) {
     LIBRARY("Library"),
@@ -615,34 +616,45 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             }
         }
     }
-    fun sharePdf(item: LibraryBook) {
+    suspend fun annotationSummary(bookId: String): BookAnnotationSummary =
+        repository.annotationSummary(bookId)
+
+    fun sharePdf(item: LibraryBook, includeAnnotations: Boolean = false) {
         viewModelScope.launch {
+            var tempAnnotated: File? = null
             try {
                 val file = repository.localPdf(item.book.id) ?: run {
-                    message.value = tr("Download this PDF first to share it.", "Descarga este PDF primero para compartirlo.")
+                    message.value = tr("Download this book first to share it.", "Descarga este libro primero para compartirlo.")
                     return@launch
                 }
+                val prepared = repository.prepareBookForExport(item.book.id, file, includeAnnotations)
+                if (prepared != file) tempAnnotated = prepared
                 val staged = withContext(Dispatchers.IO) {
-                    PdfExport.stageForShare(getApplication(), file, item.book.title, item.book.id)
+                    PdfExport.stageForShare(getApplication(), prepared, item.book.title, item.book.id)
                 }
                 shareIntent.value = PdfExport.shareIntent(getApplication(), staged, item.book.title)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                message.value = tr("Could not prepare PDF for sharing.", "No se pudo preparar el PDF para compartirlo.")
+                message.value = tr("Could not prepare file for sharing.", "No se pudo preparar el archivo para compartirlo.")
+            } finally {
+                tempAnnotated?.delete()
             }
         }
     }
-    fun exportPdfToDownloads(item: LibraryBook) {
+    fun exportPdfToDownloads(item: LibraryBook, includeAnnotations: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         viewModelScope.launch {
+            var tempAnnotated: File? = null
             try {
                 val file = repository.localPdf(item.book.id) ?: run {
-                    message.value = tr("Download this PDF first to export it.", "Descarga este PDF primero para exportarlo.")
+                    message.value = tr("Download this book first to export it.", "Descarga este libro primero para exportarlo.")
                     return@launch
                 }
+                val prepared = repository.prepareBookForExport(item.book.id, file, includeAnnotations)
+                if (prepared != file) tempAnnotated = prepared
                 val result = withContext(Dispatchers.IO) {
-                    PdfExport.exportToDownloads(getApplication(), file, item.book.title)
+                    PdfExport.exportToDownloads(getApplication(), prepared, item.book.title)
                 }
                 message.value = tr("Saved to ${result.folderLabel}", "Guardado en ${result.folderLabel}")
             } catch (e: CancellationException) {
@@ -651,30 +663,37 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                 message.value = if (e is InsufficientStorageException) {
                     LibraryRepository.userMessage(e)
                 } else {
-                    tr("Could not save PDF to Downloads.", "No se pudo guardar el PDF en Descargas.")
+                    tr("Could not save file to Downloads.", "No se pudo guardar el archivo en Descargas.")
                 }
+            } finally {
+                tempAnnotated?.delete()
             }
         }
     }
-    fun exportPdfToUri(item: LibraryBook, destinationUri: Uri) {
+    fun exportPdfToUri(item: LibraryBook, destinationUri: Uri, includeAnnotations: Boolean = false) {
         viewModelScope.launch {
+            var tempAnnotated: File? = null
             try {
                 val file = repository.localPdf(item.book.id) ?: run {
-                    message.value = tr("Download this PDF first to export it.", "Descarga este PDF primero para exportarlo.")
+                    message.value = tr("Download this book first to export it.", "Descarga este libro primero para exportarlo.")
                     return@launch
                 }
+                val prepared = repository.prepareBookForExport(item.book.id, file, includeAnnotations)
+                if (prepared != file) tempAnnotated = prepared
                 withContext(Dispatchers.IO) {
-                    PdfExport.exportToUri(getApplication(), file, destinationUri)
+                    PdfExport.exportToUri(getApplication(), prepared, destinationUri)
                 }
-                message.value = tr("Saved PDF", "PDF guardado")
+                message.value = tr("File saved", "Archivo guardado")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 message.value = if (e is InsufficientStorageException) {
                     LibraryRepository.userMessage(e)
                 } else {
-                    tr("Could not save PDF.", "No se pudo guardar el PDF.")
+                    tr("Could not save file.", "No se pudo guardar el archivo.")
                 }
+            } finally {
+                tempAnnotated?.delete()
             }
         }
     }

@@ -167,6 +167,8 @@ class LibraryRepository(
             book.coverPath?.let { File(it).delete() }
             markUnread(book.id)
             dao.deleteBookmarksForBook(book.id)
+            dao.deleteHighlightsForBook(book.id)
+            dao.deleteDrawingsForBook(book.id)
         }
         dao.deleteBooksForLibrary(serverId)
         preferences.clearValidator(serverId)
@@ -749,7 +751,60 @@ class LibraryRepository(
         markUnread(id)
         dao.deleteBookmarksForBook(id)
         dao.deleteHighlightsForBook(id)
+        dao.deleteDrawingsForBook(id)
         dao.deleteBook(id)
+    }
+
+    suspend fun annotationSummary(bookId: String): BookAnnotationSummary = withContext(Dispatchers.IO) {
+        val highlights = dao.highlights(bookId)
+        val drawings = dao.drawings(bookId)
+        BookAnnotationSummary(
+            highlightCount = highlights.size,
+            commentCount = highlights.count { it.comment.isNotBlank() },
+            drawingCount = drawings.size,
+        )
+    }
+
+    /**
+     * Prepares a temporary annotated copy of [source] (PDF or EPUB) with comments, highlights,
+     * and drawings embedded, or returns [source] directly when [includeAnnotations] is false
+     * or the book has no saved annotations. Caller should delete the returned file if it differs
+     * from [source].
+     */
+    suspend fun prepareBookForExport(
+        bookId: String,
+        source: File,
+        includeAnnotations: Boolean,
+    ): File = withContext(Dispatchers.IO) {
+        if (!includeAnnotations) return@withContext source
+        val highlights = dao.highlights(bookId)
+        val drawings = dao.drawings(bookId)
+        if (highlights.isEmpty() && drawings.isEmpty()) return@withContext source
+        val format = BookFormat.fromPath(source.path)
+        val exportCache = File(context.cacheDir, "annotated-export").apply { mkdirs() }
+        val tmpOut = File(exportCache, "${stableHash(bookId).take(12)}-${System.nanoTime()}.${format.extension}")
+        try {
+            if (format == BookFormat.EPUB) {
+                app.dandelion.reader.epub.EpubAnnotationExporter.exportAnnotated(
+                    sourceEpub = source,
+                    outputFile = tmpOut,
+                    highlights = highlights,
+                    drawings = drawings,
+                )
+            } else {
+                PdfAnnotationExporter.exportAnnotated(
+                    context = context,
+                    sourcePdf = source,
+                    outputFile = tmpOut,
+                    highlights = highlights,
+                    drawings = drawings,
+                )
+            }
+            tmpOut
+        } catch (e: Throwable) {
+            tmpOut.delete()
+            throw e
+        }
     }
 
     private fun resolveDisplayName(uri: Uri): String {

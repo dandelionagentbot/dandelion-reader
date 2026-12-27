@@ -55,6 +55,8 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val highlights = app.repository.dao.observeHighlights(id)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val drawings = app.repository.dao.observeDrawings(id)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     val openRouterConfig = app.openRouterStore.config
     private val aiControllerFlow = MutableStateFlow(
@@ -441,6 +443,86 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     fun setHighlightColor(argb: Int) {
         viewModelScope.launch { app.preferences.pdfHighlightColor(argb) }
+    }
+
+    fun setDrawingColor(argb: Int) {
+        viewModelScope.launch { app.preferences.pdfDrawingColor(argb) }
+    }
+
+    fun setDrawingStrokeWidth(width: Float) {
+        viewModelScope.launch { app.preferences.pdfDrawingStrokeWidth(width) }
+    }
+
+    fun setTranslateSourceLang(code: String) {
+        viewModelScope.launch { app.preferences.translateSourceLang(code) }
+    }
+
+    fun setTranslateTargetLang(code: String) {
+        viewModelScope.launch { app.preferences.translateTargetLang(code) }
+    }
+
+    fun addDrawing(
+        page: Int,
+        points: List<DrawingPoint>,
+        colorArgb: Int = preferences.value.pdfDrawingColor,
+        strokeWidth: Float = preferences.value.pdfDrawingStrokeWidth,
+        anchorFraction: Float = 0f,
+    ): PdfDrawingEntity? {
+        if (points.isEmpty()) return null
+        val encoded = DrawingCodec.encodePoints(points)
+        if (encoded == "[]") return null
+        val entity = PdfDrawingEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = id,
+            page = page.coerceAtLeast(0),
+            colorArgb = DrawingColors.sanitizeColor(colorArgb),
+            strokeWidth = DrawingColors.sanitizeStrokeWidth(strokeWidth),
+            pointsJson = encoded,
+            anchorFraction = anchorFraction.coerceIn(0f, 1f),
+            createdAt = System.currentTimeMillis(),
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.putDrawing(entity)
+        }
+        return entity
+    }
+
+    fun removeDrawing(drawingId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.deleteDrawing(drawingId)
+        }
+    }
+
+    fun undoLastDrawing(page: Int? = null) {
+        val list = drawings.value
+        val target = if (page != null) list.lastOrNull { it.page == page } ?: list.lastOrNull() else list.lastOrNull()
+        if (target != null) {
+            removeDrawing(target.id)
+        }
+    }
+
+    fun addEpubHighlight(
+        sectionIndex: Int,
+        selectedText: String,
+        colorArgb: Int = preferences.value.pdfHighlightColor,
+        comment: String = "",
+    ): PdfHighlightEntity? {
+        val cleanText = selectedText.replace(Regex("\\s+"), " ").trim().take(1200)
+        if (cleanText.isEmpty()) return null
+        val entity = PdfHighlightEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = id,
+            page = sectionIndex.coerceAtLeast(0),
+            colorArgb = PdfHighlightColors.sanitizeColor(colorArgb),
+            text = cleanText,
+            comment = comment.trim().take(2000),
+            rectsJson = "[]",
+            createdAt = System.currentTimeMillis(),
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            app.repository.dao.putHighlight(entity)
+        }
+        return entity
     }
 
     fun addHighlight(

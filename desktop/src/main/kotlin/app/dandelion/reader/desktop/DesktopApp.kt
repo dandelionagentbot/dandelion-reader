@@ -103,6 +103,7 @@ fun DandelionDesktopApp(
     initialSelectedBookId: String? = null,
     initialSelectedSeriesId: String? = null,
     initialActiveReader: ActiveReaderSession? = null,
+    initialExportDialogBookId: String? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
     updateStateOverride: AppUpdateState? = null,
@@ -153,6 +154,15 @@ fun DandelionDesktopApp(
     // Books state
     var bookFilter by remember { mutableStateOf(DesktopBookFilter()) }
     var selectedBookId by remember { mutableStateOf<String?>(initialSelectedBookId) }
+    var pendingExportBook by remember(initialExportDialogBookId) {
+        mutableStateOf<Pair<LibraryBook, BookAnnotationSummary>?>(
+            initialExportDialogBookId?.let { id ->
+                container.db.getLibraryBook(id)?.let { lb ->
+                    lb to container.db.queryAnnotationSummary(id)
+                }
+            },
+        )
+    }
 
     // Shelfmark state (Android parity: config, enabled ebook sources, sort, pagination, releases cache, activity)
     var shelfmarkQuery by remember { mutableStateOf("") }
@@ -681,6 +691,12 @@ fun DandelionDesktopApp(
                                 container.libraryRepo.enqueueDownload(item.book, item.book.defaultFormat)
                             }
                         },
+                        onExportBook = { item ->
+                            scope.launch {
+                                val summary = withContext(Dispatchers.IO) { container.db.queryAnnotationSummary(item.book.id) }
+                                pendingExportBook = item to summary
+                            }
+                        },
                         onDownloadBook = { book, format -> container.libraryRepo.enqueueDownload(book, format) },
                         onSwitchFormat = { book, format ->
                             scope.launch {
@@ -1107,6 +1123,44 @@ fun DandelionDesktopApp(
                 preferences = prefs,
                 onUpdatePreferences = container.preferences::update,
                 onDismiss = { showLeftCustomizer = false },
+            )
+        }
+
+        pendingExportBook?.let { (item, summary) ->
+            val sourcePath = item.download?.path
+            val sourceFile = sourcePath?.let(::File)?.takeIf { it.isFile }
+            val format = if (sourceFile != null) BookFormat.fromPath(sourceFile.path) else item.format
+            fun runDesktopExport(includeAnnotations: Boolean) {
+                pendingExportBook = null
+                val src = sourceFile ?: return
+                scope.launch(Dispatchers.IO) {
+                    val defaultName = sanitizeFileName(item.book.title, maxLen = 100, fallback = "book") + ".${format.extension}"
+                    val dest = WindowsPlatform.pickExportBookFile(
+                        defaultName = defaultName,
+                        format = format,
+                        initialDir = container.paths.booksDownloadDir,
+                    ) ?: return@launch
+                    runCatching {
+                        DesktopPdfAnnotationExporter.exportBook(
+                            bookId = item.book.id,
+                            sourceFile = src,
+                            destinationFile = dest,
+                            includeAnnotations = includeAnnotations,
+                            db = container.db,
+                        )
+                    }.onSuccess {
+                        WindowsPlatform.openInFileManager(dest)
+                    }
+                }
+            }
+            ExportAnnotationsChoiceDialog(
+                isShare = false,
+                format = format,
+                bookTitle = item.book.title,
+                summary = summary,
+                onChooseWithAnnotations = { runDesktopExport(true) },
+                onChooseRawFile = { runDesktopExport(false) },
+                onDismiss = { pendingExportBook = null },
             )
         }
     }

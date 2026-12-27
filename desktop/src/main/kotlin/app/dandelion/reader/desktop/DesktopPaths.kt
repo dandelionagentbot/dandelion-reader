@@ -286,27 +286,37 @@ object WindowsPlatform {
         }.getOrDefault(emptyList())
     }
 
-    fun pickExportPdfFile(defaultName: String, initialDir: File, parent: Frame? = null): File? {
+    fun pickExportPdfFile(defaultName: String, initialDir: File, parent: Frame? = null): File? =
+        pickExportBookFile(defaultName, BookFormat.PDF, initialDir, parent)
+
+    fun pickExportBookFile(
+        defaultName: String,
+        format: BookFormat,
+        initialDir: File,
+        parent: Frame? = null,
+    ): File? {
         if (DesktopPaths.isLinux) {
-            val (handled, picked) = tryLinuxExternalSavePdfPicker(defaultName, initialDir)
+            val (handled, picked) = tryLinuxExternalSaveBookPicker(defaultName, format, initialDir)
             if (handled) return picked
-            return pickExportPdfWithSwing(defaultName, initialDir, parent)
+            return pickExportBookWithSwing(defaultName, format, initialDir, parent)
         }
         return runCatching {
-            val dialog = FileDialog(parent, "Save PDF Copy", FileDialog.SAVE).apply {
+            val dialog = FileDialog(parent, "Save ${format.name} Copy", FileDialog.SAVE).apply {
                 directory = initialDir.absolutePath
                 file = defaultName
                 isVisible = true
             }
             val dir = dialog.directory ?: return@runCatching null
             val name = dialog.file ?: return@runCatching null
-            ensurePdfExtension(File(dir, name))
+            ensureBookExtension(File(dir, name), format)
         }.getOrNull()
     }
 
-    private fun ensurePdfExtension(file: File): File =
-        if (file.name.endsWith(".pdf", ignoreCase = true)) file
-        else File(file.parentFile, "${file.name}.pdf")
+    private fun ensureBookExtension(file: File, format: BookFormat): File {
+        val ext = ".${format.extension}"
+        return if (file.name.endsWith(ext, ignoreCase = true)) file
+        else File(file.parentFile, "${file.name}$ext")
+    }
 
     private fun tryLinuxExternalOpenPdfPicker(): List<File>? {
         val homeDir = File(System.getProperty("user.home", ".")).absolutePath
@@ -418,29 +428,32 @@ object WindowsPlatform {
         return result
     }
 
-    private fun tryLinuxExternalSavePdfPicker(defaultName: String, initialDir: File): Pair<Boolean, File?> {
+    private fun tryLinuxExternalSaveBookPicker(defaultName: String, format: BookFormat, initialDir: File): Pair<Boolean, File?> {
         val initialPath = File(initialDir, defaultName).absolutePath
+        val ext = format.extension
+        val filterLabel = if (format == BookFormat.EPUB) "EPUB books (*.epub) | *.epub" else "PDF documents (*.pdf) | *.pdf"
+        val title = "Save ${format.name} Copy"
         val candidates = listOf(
             "zenity" to listOf(
                 "--file-selection",
                 "--save",
                 "--confirm-overwrite",
-                "--title=Save PDF Copy",
+                "--title=$title",
                 "--filename=$initialPath",
-                "--file-filter=PDF documents (*.pdf) | *.pdf",
+                "--file-filter=$filterLabel",
             ),
             "kdialog" to listOf(
-                "--title", "Save PDF Copy",
+                "--title", title,
                 "--getsavefilename", initialPath,
-                "*.pdf",
+                "*.$ext",
             ),
             "qarma" to listOf(
                 "--file-selection",
                 "--save",
                 "--confirm-overwrite",
-                "--title=Save PDF Copy",
+                "--title=$title",
                 "--filename=$initialPath",
-                "--file-filter=PDF documents (*.pdf) | *.pdf",
+                "--file-filter=$filterLabel",
             ),
         )
         for ((tool, args) in candidates) {
@@ -449,7 +462,7 @@ object WindowsPlatform {
             val (exitCode, stdout) = result
             if (exitCode == 0) {
                 val chosen = parsePickerOutputPaths(stdout).firstOrNull()
-                return true to chosen?.let(::ensurePdfExtension)
+                return true to chosen?.let { ensureBookExtension(it, format) }
             }
             if (exitCode == 1 || exitCode == 5) {
                 return true to null
@@ -503,17 +516,21 @@ object WindowsPlatform {
         return result
     }
 
-    private fun pickExportPdfWithSwing(defaultName: String, initialDir: File, parent: Frame?): File? {
+    private fun pickExportBookWithSwing(defaultName: String, format: BookFormat, initialDir: File, parent: Frame?): File? {
         var result: File? = null
         val task = Runnable {
             runCatching {
                 val chooser = JFileChooser(initialDir).apply {
-                    dialogTitle = "Save PDF Copy"
+                    dialogTitle = "Save ${format.name} Copy"
                     selectedFile = File(initialDir, defaultName)
-                    fileFilter = FileNameExtensionFilter("Books (*.pdf, *.epub)", "pdf", "epub")
+                    fileFilter = if (format == BookFormat.EPUB) {
+                        FileNameExtensionFilter("EPUB books (*.epub)", "epub")
+                    } else {
+                        FileNameExtensionFilter("PDF documents (*.pdf)", "pdf")
+                    }
                 }
                 if (chooser.showSaveDialog(parent) == JFileChooser.APPROVE_OPTION) {
-                    chooser.selectedFile?.let { result = ensurePdfExtension(it) }
+                    chooser.selectedFile?.let { result = ensureBookExtension(it, format) }
                 }
             }
         }

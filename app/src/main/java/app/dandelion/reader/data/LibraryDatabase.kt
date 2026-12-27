@@ -123,6 +123,18 @@ interface LibraryDao {
     suspend fun deleteHighlight(id: String)
     @Query("DELETE FROM pdf_highlights WHERE bookId = :bookId")
     suspend fun deleteHighlightsForBook(bookId: String)
+
+    @Query("SELECT * FROM pdf_drawings WHERE bookId = :bookId ORDER BY page ASC, createdAt ASC")
+    fun observeDrawings(bookId: String): Flow<List<PdfDrawingEntity>>
+    @Query("SELECT * FROM pdf_drawings WHERE bookId = :bookId ORDER BY page ASC, createdAt ASC")
+    suspend fun drawings(bookId: String): List<PdfDrawingEntity>
+    @Upsert suspend fun putDrawing(drawing: PdfDrawingEntity)
+    @Query("DELETE FROM pdf_drawings WHERE id = :id")
+    suspend fun deleteDrawing(id: String)
+    @Query("DELETE FROM pdf_drawings WHERE bookId = :bookId AND page = :page")
+    suspend fun deleteDrawingsForPage(bookId: String, page: Int)
+    @Query("DELETE FROM pdf_drawings WHERE bookId = :bookId")
+    suspend fun deleteDrawingsForBook(bookId: String)
 }
 
 @Dao
@@ -386,13 +398,14 @@ interface MangaDao {
         PdfCropCacheEntity::class,
         PdfBookmarkEntity::class,
         PdfHighlightEntity::class,
+        PdfDrawingEntity::class,
         MangaCategoryEntity::class,
         MangaSeriesEntity::class,
         MangaCategoryCrossRef::class,
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -616,6 +629,28 @@ abstract class LibraryDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `manga_series` ADD COLUMN `remoteUrl` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `manga_chapters` ADD COLUMN `remoteUrl` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pdf_drawings` (
+                        `id` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `page` INTEGER NOT NULL,
+                        `colorArgb` INTEGER NOT NULL,
+                        `strokeWidth` REAL NOT NULL,
+                        `pointsJson` TEXT NOT NULL,
+                        `anchorFraction` REAL NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_drawings_bookId` ON `pdf_drawings` (`bookId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_drawings_bookId_page` ON `pdf_drawings` (`bookId`, `page`)")
             }
         }
 

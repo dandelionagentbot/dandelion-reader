@@ -25,7 +25,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -59,22 +61,29 @@ import app.dandelion.reader.ai.ReaderAiState
 import app.dandelion.reader.data.*
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
+import app.dandelion.reader.translate.TranslationPanel
 import app.dandelion.reader.ui.DesktopActionRow
 import app.dandelion.reader.ui.DesktopOpenRouterConfigDialog
+import app.dandelion.reader.ui.DrawingColorPicker
+import app.dandelion.reader.ui.ExportAnnotationsChoiceDialog
 import app.dandelion.reader.ui.HighlighterColorPicker
 import app.dandelion.reader.ui.Ink
+import app.dandelion.reader.ui.ReaderDrawingBar
 import app.dandelion.reader.ui.ResizablePanelDivider
 import app.dandelion.reader.ui.Symbols
 import androidx.compose.foundation.gestures.scrollBy
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -121,6 +130,11 @@ fun DesktopPdfReader(
     initialHoveredHighlightId: String? = null,
     initialEditingCommentHighlightId: String? = null,
     initialSelectedText: String? = null,
+    initialTranslateText: String? = null,
+    initialTranslateResultOverride: String? = null,
+    initialTranslateDetectedLangOverride: String? = null,
+    initialDrawingToolActive: Boolean = false,
+    initialShowExportDialog: Boolean = false,
     initialAiStateOverride: ReaderAiState? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
@@ -135,6 +149,7 @@ fun DesktopPdfReader(
     var toc by remember(pdfFile) { mutableStateOf<List<TocEntry>>(emptyList()) }
     var bookmarks by remember(book.id) { mutableStateOf(db?.queryBookmarks(book.id).orEmpty()) }
     var highlights by remember(book.id) { mutableStateOf(db?.queryHighlights(book.id).orEmpty()) }
+    var drawings by remember(book.id) { mutableStateOf(db?.queryDrawings(book.id).orEmpty()) }
 
     var mode by remember { mutableStateOf(initialProgress?.mode ?: preferences.mode) }
     var pageTheme by remember { mutableStateOf(preferences.pageTheme) }
@@ -142,6 +157,14 @@ fun DesktopPdfReader(
     var dimming by remember { mutableStateOf(preferences.pdfDimming) }
     var highlightColor by remember { mutableStateOf(preferences.pdfHighlightColor) }
     var highlighterToolActive by remember { mutableStateOf(false) }
+    var drawingColor by remember { mutableStateOf(preferences.pdfDrawingColor) }
+    var drawingStrokeWidth by remember { mutableStateOf(preferences.pdfDrawingStrokeWidth) }
+    var drawingToolActive by remember { mutableStateOf(initialDrawingToolActive) }
+    var drawingEraserActive by remember { mutableStateOf(false) }
+    var translateSourceLang by remember { mutableStateOf(preferences.translateSourceLang) }
+    var translateTargetLang by remember { mutableStateOf(preferences.translateTargetLang) }
+    var translateText by remember { mutableStateOf<String?>(initialTranslateText) }
+    var showExportDialog by remember { mutableStateOf(initialShowExportDialog) }
     var doublePageRtl by remember { mutableStateOf(preferences.pdfDoublePageRtl) }
     var miniHud by remember { mutableStateOf(preferences.readerMiniHud) }
     var progressBarPosition by remember { mutableStateOf(preferences.readerProgressBarPosition) }
@@ -501,6 +524,41 @@ fun DesktopPdfReader(
         if (editingCommentHighlight?.id == hlId) editingCommentHighlight = null
     }
 
+    fun saveDrawing(page: Int, points: List<DrawingPoint>) {
+        if (points.isEmpty()) return
+        val encoded = DrawingCodec.encodePoints(points)
+        if (encoded == "[]") return
+        val entity = PdfDrawingEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = book.id,
+            page = page,
+            colorArgb = DrawingColors.sanitizeColor(drawingColor),
+            strokeWidth = DrawingColors.sanitizeStrokeWidth(drawingStrokeWidth),
+            pointsJson = encoded,
+            createdAt = System.currentTimeMillis(),
+        )
+        if (db != null) {
+            db.putDrawing(entity)
+            drawings = db.queryDrawings(book.id)
+        } else {
+            drawings = (drawings + entity).sortedWith(compareBy<PdfDrawingEntity> { it.page }.thenBy { it.createdAt })
+        }
+    }
+
+    fun removeDrawing(drawingId: String) {
+        if (db != null) {
+            db.deleteDrawing(drawingId)
+            drawings = db.queryDrawings(book.id)
+        } else {
+            drawings = drawings.filterNot { it.id == drawingId }
+        }
+    }
+
+    fun undoLastDrawing() {
+        val target = drawings.lastOrNull { it.page == currentPage } ?: drawings.lastOrNull()
+        if (target != null) removeDrawing(target.id)
+    }
+
     fun toggleBookmark() {
         if (db == null || pageCount <= 0) return
         val exists = bookmarks.any { it.page == currentPage }
@@ -595,7 +653,7 @@ fun DesktopPdfReader(
         }
     }
 
-        val textInputActive = showOpenRouterDialog || editingCommentHighlight != null || showJumpDialog ||
+        val textInputActive = showOpenRouterDialog || editingCommentHighlight != null || showJumpDialog || translateText != null || showExportDialog ||
             (leftPanelOpen && (leftTab == ReaderLeftTab.AI || leftTab == ReaderLeftTab.SEARCH))
         Box(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -639,8 +697,15 @@ fun DesktopPdfReader(
                     ev.key == Key.Escape -> {
                         if (showOpenRouterDialog) {
                             showOpenRouterDialog = false
+                        } else if (showExportDialog) {
+                            showExportDialog = false
+                        } else if (translateText != null) {
+                            translateText = null
                         } else if (editingCommentHighlight != null) {
                             editingCommentHighlight = null
+                        } else if (drawingToolActive) {
+                            drawingToolActive = false
+                            drawingEraserActive = false
                         } else if (selectedText != null || activeHighlight != null || hoveredHighlight != null) {
                             selectedText = null; selectedBounds = null; activeHighlight = null; hoveredHighlight = null
                         } else {
@@ -754,6 +819,10 @@ fun DesktopPdfReader(
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable {
                             highlighterToolActive = !highlighterToolActive
+                            if (highlighterToolActive) {
+                                drawingToolActive = false
+                                drawingEraserActive = false
+                            }
                             toastMessage = if (highlighterToolActive) {
                                 tr("Highlighter pen: On (drag text to highlight)", "Resaltador: Activado (arrastra texto para resaltar)")
                             } else {
@@ -775,6 +844,52 @@ fun DesktopPdfReader(
                             .size(7.dp)
                             .clip(CircleShape)
                             .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
+                            .border(0.6.dp, Ink.Surface, CircleShape),
+                    )
+                }
+
+                // Quick drawing pen toggle with live active ink color indicator
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (drawingToolActive) Color(drawingColor).copy(alpha = 0.20f) else Color.Transparent)
+                        .border(
+                            width = if (drawingToolActive) 1.dp else 0.dp,
+                            color = if (drawingToolActive) Color(drawingColor).copy(alpha = 0.75f) else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable {
+                            drawingToolActive = !drawingToolActive
+                            drawingEraserActive = false
+                            if (drawingToolActive) {
+                                highlighterToolActive = false
+                                selectedText = null
+                                selectedBounds = null
+                                activeHighlight = null
+                            }
+                            toastMessage = if (drawingToolActive) {
+                                tr("Draw mode: On", "Modo dibujo: Activado")
+                            } else {
+                                tr("Draw mode: Off", "Modo dibujo: Desactivado")
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Symbols.Draw,
+                        contentDescription = t("Toggle drawing tool", "Activar herramienta de dibujo"),
+                        tint = if (drawingToolActive) Color(drawingColor) else Ink.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(DrawingColors.sanitizeColor(drawingColor)))
                             .border(0.6.dp, Ink.Surface, CircleShape),
                     )
                 }
@@ -835,7 +950,11 @@ fun DesktopPdfReader(
                     onZoomOut = { setCustomZoom(effectiveZoom - 0.15f) },
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
-                ReaderRailIconButton(Symbols.Export, t("Reveal PDF in Explorer", "Mostrar PDF en el explorador"), onClick = { WindowsPlatform.openInFileManager(pdfFile) })
+                ReaderRailIconButton(
+                    Symbols.Export,
+                    t("Export PDF (annotated or raw)", "Exportar PDF (con anotaciones u original)"),
+                    onClick = { showExportDialog = true },
+                )
             }
         }
         VerticalDivider(color = Ink.Line)
@@ -1196,6 +1315,19 @@ fun DesktopPdfReader(
 
                                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
+                                Text(t("Drawing pen color", "Color del lápiz"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                                DrawingColorPicker(
+                                    selectedArgb = drawingColor,
+                                    onColorSelected = { argb ->
+                                        drawingColor = argb
+                                        onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
+                                    },
+                                    paletteHeight = 96.dp,
+                                    compact = true,
+                                )
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
                                 Text(t("Progress bar position", "Posición de la barra de progreso"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
                                 ReaderProgressBarPositionPicker(
                                     selected = progressBarPosition,
@@ -1442,8 +1574,15 @@ fun DesktopPdfReader(
                                         hasSelection = hasSelection,
                                         onClearSelection = clearSelection,
                                         highlights = highlights.filter { it.page == p },
+                                        drawings = drawings.filter { it.page == p },
                                         highlighterToolActive = highlighterToolActive,
                                         activeHighlightColorArgb = highlightColor,
+                                        drawingToolActive = drawingToolActive,
+                                        drawingEraserActive = drawingEraserActive,
+                                        drawingColorArgb = drawingColor,
+                                        drawingStrokeWidth = drawingStrokeWidth,
+                                        onDrawingStrokeFinished = { pts -> saveDrawing(p, pts) },
+                                        onEraseDrawingStroke = { drId -> removeDrawing(drId) },
                                         onHighlightDragFinished = { text, rects -> saveHighlight(p, text, rects) },
                                         onHighlightClicked = { hl ->
                                             selectedText = null
@@ -1597,8 +1736,15 @@ fun DesktopPdfReader(
                                             hasSelection = hasSelection,
                                             onClearSelection = clearSelection,
                                             highlights = highlights.filter { it.page == p },
+                                            drawings = drawings.filter { it.page == p },
                                             highlighterToolActive = highlighterToolActive,
                                             activeHighlightColorArgb = highlightColor,
+                                            drawingToolActive = drawingToolActive,
+                                            drawingEraserActive = drawingEraserActive,
+                                            drawingColorArgb = drawingColor,
+                                            drawingStrokeWidth = drawingStrokeWidth,
+                                            onDrawingStrokeFinished = { pts -> saveDrawing(p, pts) },
+                                            onEraseDrawingStroke = { drId -> removeDrawing(drId) },
                                             onHighlightDragFinished = { text, rects -> saveHighlight(p, text, rects) },
                                             onHighlightClicked = { hl ->
                                                 selectedText = null
@@ -1663,7 +1809,35 @@ fun DesktopPdfReader(
                 )
             }
 
-            // Selected text action bar (Highlight + Comment + Copy + Close | Ask AI)
+            // Minimal floating drawing toolbar shown only while Drawing Mode is active
+            if (drawingToolActive) {
+                ReaderDrawingBar(
+                    colorArgb = drawingColor,
+                    strokeWidth = drawingStrokeWidth,
+                    eraserActive = drawingEraserActive,
+                    canUndo = drawings.isNotEmpty(),
+                    onSelectPen = { drawingEraserActive = false },
+                    onSelectEraser = { drawingEraserActive = true },
+                    onSelectColor = { argb ->
+                        drawingColor = argb
+                        onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
+                    },
+                    onSelectStrokeWidth = { w ->
+                        drawingStrokeWidth = w
+                        onUpdatePreferences { it.copy(pdfDrawingStrokeWidth = w) }
+                    },
+                    onUndo = { undoLastDrawing() },
+                    onDone = {
+                        drawingToolActive = false
+                        drawingEraserActive = false
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (progressBarPosition == ReaderProgressBarPosition.TOP) 68.dp else 14.dp),
+                )
+            }
+
+            // Selected text action bar (Highlight + Comment + Translate + Copy + Close | Ask AI)
             if (!selectedText.isNullOrBlank() && selectedBounds != null) {
                 val (selPage, selRects) = selectedBounds!!
                 Surface(
@@ -1707,6 +1881,18 @@ fun DesktopPdfReader(
                             Icon(Symbols.Comment, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(t("Comment", "Comentar"))
+                        }
+                        TextButton(
+                            onClick = {
+                                val query = selectedText!!.replace(Regex("\\s+"), " ").trim()
+                                selectedText = null
+                                selectedBounds = null
+                                if (query.isNotEmpty()) translateText = query
+                            },
+                        ) {
+                            Icon(Symbols.Translate, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(t("Translate", "Traducir"))
                         }
                         TextButton(
                             onClick = {
@@ -1948,6 +2134,91 @@ fun DesktopPdfReader(
             initialModelsOverride = initialOpenRouterModelsOverride,
         )
     }
+
+    translateText?.let { initialQuery ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.36f))
+                .clickable { translateText = null; focusRequester.requestFocus() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Ink.Surface,
+                border = BorderStroke(0.75.dp, Ink.Line),
+                shadowElevation = 18.dp,
+                modifier = Modifier
+                    .widthIn(min = 500.dp, max = 660.dp)
+                    .fillMaxWidth(0.72f)
+                    .clickable(enabled = false) {},
+            ) {
+                TranslationPanel(
+                    initialText = initialQuery,
+                    sourceLang = translateSourceLang,
+                    targetLang = translateTargetLang,
+                    onSourceLangChange = { code ->
+                        translateSourceLang = code
+                        onUpdatePreferences { it.copy(translateSourceLang = code) }
+                    },
+                    onTargetLangChange = { code ->
+                        translateTargetLang = code
+                        onUpdatePreferences { it.copy(translateTargetLang = code) }
+                    },
+                    onClose = { translateText = null; focusRequester.requestFocus() },
+                    minBoxHeight = 200.dp,
+                    maxBoxHeight = 340.dp,
+                    initialTranslatedOverride = initialTranslateResultOverride,
+                    initialDetectedLangOverride = initialTranslateDetectedLangOverride,
+                    onCopied = { toastMessage = tr("Translation copied", "Traducción copiada") },
+                    modifier = Modifier.padding(18.dp),
+                )
+            }
+        }
+    }
+
+    if (showExportDialog) {
+        val summary = remember(highlights, drawings) {
+            BookAnnotationSummary(
+                highlightCount = highlights.size,
+                commentCount = highlights.count { it.comment.isNotBlank() },
+                drawingCount = drawings.size,
+            )
+        }
+        fun exportPdfChoice(includeAnnotations: Boolean) {
+            showExportDialog = false
+            scope.launch(Dispatchers.IO) {
+                val defaultName = sanitizePdfFileName(book.title)
+                val dest = WindowsPlatform.pickExportBookFile(
+                    defaultName = defaultName,
+                    format = BookFormat.PDF,
+                    initialDir = pdfFile.parentFile ?: File(System.getProperty("user.home", ".")),
+                ) ?: return@launch
+                runCatching {
+                    DesktopPdfAnnotationExporter.exportBook(
+                        bookId = book.id,
+                        sourceFile = pdfFile,
+                        destinationFile = dest,
+                        includeAnnotations = includeAnnotations,
+                        db = db,
+                    )
+                }.onSuccess {
+                    toastMessage = tr("Exported ${dest.name}", "Exportado ${dest.name}")
+                }.onFailure { err ->
+                    toastMessage = err.message ?: tr("Could not export PDF.", "No se pudo exportar el PDF.")
+                }
+            }
+        }
+        ExportAnnotationsChoiceDialog(
+            isShare = false,
+            format = BookFormat.PDF,
+            bookTitle = book.title,
+            summary = summary,
+            onChooseWithAnnotations = { exportPdfChoice(true) },
+            onChooseRawFile = { exportPdfChoice(false) },
+            onDismiss = { showExportDialog = false; focusRequester.requestFocus() },
+        )
+    }
     }
 
     if (showJumpDialog && pageCount > 0) {
@@ -1992,8 +2263,15 @@ private fun PdfPageSurface(
     hasSelection: Boolean = false,
     onClearSelection: () -> Unit = {},
     highlights: List<PdfHighlightEntity> = emptyList(),
+    drawings: List<PdfDrawingEntity> = emptyList(),
     highlighterToolActive: Boolean = false,
     activeHighlightColorArgb: Int = PdfHighlightColors.DEFAULT_COLOR,
+    drawingToolActive: Boolean = false,
+    drawingEraserActive: Boolean = false,
+    drawingColorArgb: Int = DrawingColors.DEFAULT_COLOR,
+    drawingStrokeWidth: Float = DrawingColors.DEFAULT_STROKE_WIDTH,
+    onDrawingStrokeFinished: (List<DrawingPoint>) -> Unit = {},
+    onEraseDrawingStroke: (String) -> Unit = {},
     onHighlightDragFinished: (String, List<NormalizedRect>) -> Unit = { _, _ -> },
     onHighlightClicked: (PdfHighlightEntity) -> Unit = {},
     canvasCoords: LayoutCoordinates? = null,
@@ -2016,6 +2294,10 @@ private fun PdfPageSurface(
     val latestHasSelection by rememberUpdatedState(hasSelection)
     val latestClearSelection by rememberUpdatedState(onClearSelection)
     val latestHighlighterTool by rememberUpdatedState(highlighterToolActive)
+    val latestDrawingTool by rememberUpdatedState(drawingToolActive)
+    val latestDrawingEraser by rememberUpdatedState(drawingEraserActive)
+    val latestOnDrawingFinished by rememberUpdatedState(onDrawingStrokeFinished)
+    val latestOnEraseDrawing by rememberUpdatedState(onEraseDrawingStroke)
     val latestOnHighlightDragFinished by rememberUpdatedState(onHighlightDragFinished)
     val latestOnHighlightClicked by rememberUpdatedState(onHighlightClicked)
     val latestCanvasCoords by rememberUpdatedState(canvasCoords)
@@ -2029,6 +2311,15 @@ private fun PdfPageSurface(
             if (rects.isEmpty()) null else hl to rects
         }
     }
+    val parsedDrawings = remember(drawings) {
+        drawings.mapNotNull { dr ->
+            val pts = DrawingCodec.decodePoints(dr.pointsJson)
+            if (pts.isEmpty()) null else dr to pts
+        }
+    }
+    val latestParsedDrawings by rememberUpdatedState(parsedDrawings)
+    var activeDrawingPoints by remember(pageIndex, paperPart) { mutableStateOf<List<DrawingPoint>>(emptyList()) }
+    val erasedIdsThisDrag = remember(pageIndex, paperPart) { HashSet<String>() }
     fun highlightCanvasRect(rects: List<HighlightRect>): Rect? {
         val pCoords = pageCoords?.takeIf { it.isAttached } ?: return null
         val cCoords = latestCanvasCoords?.takeIf { it.isAttached } ?: return null
@@ -2163,8 +2454,20 @@ private fun PdfPageSurface(
                 detectTapGestures { offset ->
                     if (boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
                     val x = offset.x / boxSize.width
-                    val nx = crop.left + x * crop.widthFraction
-                    val ny = crop.top + offset.y / boxSize.height * crop.heightFraction
+                    val nx = (crop.left + x * crop.widthFraction).coerceIn(0f, 1f)
+                    val ny = (crop.top + offset.y / boxSize.height * crop.heightFraction).coerceIn(0f, 1f)
+                    if (latestDrawingTool) {
+                        if (latestDrawingEraser) {
+                            val radiusNorm = ((18f / boxSize.width.toFloat()) * crop.widthFraction).coerceAtLeast(0.012f)
+                            val hitDr = latestParsedDrawings.lastOrNull { (dr, pts) ->
+                                DrawingCodec.hitsStroke(pts, nx, ny, max(radiusNorm, DrawingColors.sanitizeStrokeWidth(dr.strokeWidth) * 1.6f))
+                            }
+                            if (hitDr != null) latestOnEraseDrawing(hitDr.first.id)
+                        } else {
+                            latestOnDrawingFinished(listOf(DrawingPoint(nx, ny)))
+                        }
+                        return@detectTapGestures
+                    }
                     val hit = links.firstOrNull {
                         nx in it.bounds.left..it.bounds.right && ny in it.bounds.top..it.bounds.bottom
                     }
@@ -2186,6 +2489,27 @@ private fun PdfPageSurface(
             .pointerInput(engine, pageIndex, paperPart, boxSize, crop) {
                 detectDragGestures(
                     onDragStart = { start ->
+                        if (latestDrawingTool) {
+                            erasedIdsThisDrag.clear()
+                            if (boxSize.width > 0 && boxSize.height > 0) {
+                                val nx = (crop.left + (start.x / boxSize.width) * crop.widthFraction).coerceIn(0f, 1f)
+                                val ny = (crop.top + (start.y / boxSize.height) * crop.heightFraction).coerceIn(0f, 1f)
+                                if (latestDrawingEraser) {
+                                    val radiusNorm = ((18f / boxSize.width.toFloat()) * crop.widthFraction).coerceAtLeast(0.012f)
+                                    for (i in latestParsedDrawings.lastIndex downTo 0) {
+                                        val (dr, pts) = latestParsedDrawings[i]
+                                        if (dr.id in erasedIdsThisDrag) continue
+                                        if (DrawingCodec.hitsStroke(pts, nx, ny, max(radiusNorm, DrawingColors.sanitizeStrokeWidth(dr.strokeWidth) * 1.6f))) {
+                                            erasedIdsThisDrag += dr.id
+                                            latestOnEraseDrawing(dr.id)
+                                        }
+                                    }
+                                } else {
+                                    activeDrawingPoints = listOf(DrawingPoint(nx, ny))
+                                }
+                            }
+                            return@detectDragGestures
+                        }
                         if (latestHasSelection) latestClearSelection()
                         dragStart = start
                         lastDragPicked = null
@@ -2194,6 +2518,29 @@ private fun PdfPageSurface(
                         }
                     },
                     onDrag = { change, _ ->
+                        if (latestDrawingTool) {
+                            change.consume()
+                            if (boxSize.width <= 0 || boxSize.height <= 0) return@detectDragGestures
+                            val nx = (crop.left + (change.position.x / boxSize.width) * crop.widthFraction).coerceIn(0f, 1f)
+                            val ny = (crop.top + (change.position.y / boxSize.height) * crop.heightFraction).coerceIn(0f, 1f)
+                            if (latestDrawingEraser) {
+                                val radiusNorm = ((18f / boxSize.width.toFloat()) * crop.widthFraction).coerceAtLeast(0.012f)
+                                for (i in latestParsedDrawings.lastIndex downTo 0) {
+                                    val (dr, pts) = latestParsedDrawings[i]
+                                    if (dr.id in erasedIdsThisDrag) continue
+                                    if (DrawingCodec.hitsStroke(pts, nx, ny, max(radiusNorm, DrawingColors.sanitizeStrokeWidth(dr.strokeWidth) * 1.6f))) {
+                                        erasedIdsThisDrag += dr.id
+                                        latestOnEraseDrawing(dr.id)
+                                    }
+                                }
+                            } else {
+                                val last = activeDrawingPoints.lastOrNull()
+                                if (last == null || hypot(nx - last.x, ny - last.y) >= 0.001f) {
+                                    activeDrawingPoints = activeDrawingPoints + DrawingPoint(nx, ny)
+                                }
+                            }
+                            return@detectDragGestures
+                        }
                         val s = dragStart ?: return@detectDragGestures
                         if (boxSize.width <= 0 || boxSize.height <= 0 || words.isEmpty()) return@detectDragGestures
                         val l = crop.left + min(s.x, change.position.x) / boxSize.width * crop.widthFraction
@@ -2211,6 +2558,17 @@ private fun PdfPageSurface(
                         }
                     },
                     onDragEnd = {
+                        if (latestDrawingTool) {
+                            if (!latestDrawingEraser && activeDrawingPoints.isNotEmpty()) {
+                                val committed = activeDrawingPoints
+                                activeDrawingPoints = emptyList()
+                                latestOnDrawingFinished(committed)
+                            } else {
+                                activeDrawingPoints = emptyList()
+                            }
+                            erasedIdsThisDrag.clear()
+                            return@detectDragGestures
+                        }
                         dragStart = null
                         val picked = lastDragPicked
                         lastDragPicked = null
@@ -2219,6 +2577,8 @@ private fun PdfPageSurface(
                         }
                     },
                     onDragCancel = {
+                        activeDrawingPoints = emptyList()
+                        erasedIdsThisDrag.clear()
                         dragStart = null
                         lastDragPicked = null
                     },
@@ -2266,9 +2626,10 @@ private fun PdfPageSurface(
             }
         }
 
-        // Highlights overlay (saved user highlights, search matches & active selection)
+        // Highlights & freehand drawings overlay (saved highlights, saved drawings, live stroke, search & selection)
         val useMultiplyHighlights = pageTheme == PageTheme.ORIGINAL || pageTheme == PageTheme.SEPIA
-        if (parsedHighlights.isNotEmpty() || searchMatches.isNotEmpty() || selectedRects.isNotEmpty()) {
+        val darkPage = !useMultiplyHighlights
+        if (parsedHighlights.isNotEmpty() || parsedDrawings.isNotEmpty() || activeDrawingPoints.isNotEmpty() || searchMatches.isNotEmpty() || selectedRects.isNotEmpty()) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 clipRect {
                     val corner = CornerRadius(2.5f, 2.5f)
@@ -2313,6 +2674,45 @@ private fun PdfPageSurface(
                                 )
                             }
                         }
+                    }
+
+                    // Draw saved freehand ink strokes + live active stroke
+                    val fullUncroppedW = (size.width / crop.widthFraction.coerceAtLeast(0.05f)).coerceAtLeast(1f)
+                    fun drawPdfStroke(points: List<DrawingPoint>, argb: Int, widthNorm: Float) {
+                        if (points.isEmpty()) return
+                        val cw = crop.widthFraction.coerceAtLeast(0.05f)
+                        val ch = crop.heightFraction.coerceAtLeast(0.05f)
+                        val strokePx = (DrawingColors.sanitizeStrokeWidth(widthNorm) * fullUncroppedW).coerceAtLeast(1.5f)
+                        val color = Color(DrawingColors.displayColorForTheme(argb, darkPage))
+                        if (points.size == 1) {
+                            val sx = ((points[0].x - crop.left) / cw) * size.width
+                            val sy = ((points[0].y - crop.top) / ch) * size.height
+                            drawCircle(color = color, radius = strokePx * 0.55f, center = Offset(sx, sy))
+                            return
+                        }
+                        val path = Path()
+                        var px = ((points[0].x - crop.left) / cw) * size.width
+                        var py = ((points[0].y - crop.top) / ch) * size.height
+                        path.moveTo(px, py)
+                        for (i in 1 until points.size) {
+                            val cx = ((points[i].x - crop.left) / cw) * size.width
+                            val cy = ((points[i].y - crop.top) / ch) * size.height
+                            path.quadraticTo(px, py, (px + cx) * 0.5f, (py + cy) * 0.5f)
+                            px = cx
+                            py = cy
+                        }
+                        path.lineTo(px, py)
+                        drawPath(
+                            path = path,
+                            color = color,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                    for ((dr, pts) in parsedDrawings) {
+                        drawPdfStroke(pts, dr.colorArgb, dr.strokeWidth)
+                    }
+                    if (activeDrawingPoints.isNotEmpty()) {
+                        drawPdfStroke(activeDrawingPoints, drawingColorArgb, drawingStrokeWidth)
                     }
                     for (m in searchMatches) {
                         val isActive = m == activeMatch

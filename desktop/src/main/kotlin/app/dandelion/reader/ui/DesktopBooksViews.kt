@@ -106,6 +106,7 @@ fun DesktopBooksWorkspace(
     onSelectBook: (String?) -> Unit,
     onCloseFilterInspector: () -> Unit,
     onOpenBook: (LibraryBook) -> Unit,
+    onExportBook: (LibraryBook) -> Unit = {},
     onDownloadBook: (BookEntity, BookFormat) -> Unit,
     onSwitchFormat: (BookEntity, BookFormat) -> Unit = onDownloadBook,
     onCancelDownload: (String) -> Unit,
@@ -307,6 +308,7 @@ fun DesktopBooksWorkspace(
                 widthDp = detailWidthDp,
                 item = selectedBook,
                 onOpen = { onOpenBook(selectedBook) },
+                onExport = { onExportBook(selectedBook) },
                 onDownload = { fmt -> onDownloadBook(selectedBook.book, fmt) },
                 onSwitchFormat = { fmt -> onSwitchFormat(selectedBook.book, fmt) },
                 onCancelDownload = { onCancelDownload(selectedBook.book.id) },
@@ -471,6 +473,7 @@ private fun BookDetailInspectorPanel(
     widthDp: Float,
     item: LibraryBook,
     onOpen: () -> Unit,
+    onExport: () -> Unit,
     onDownload: (BookFormat) -> Unit,
     onSwitchFormat: (BookFormat) -> Unit,
     onCancelDownload: () -> Unit,
@@ -660,7 +663,14 @@ private fun BookDetailInspectorPanel(
                     }
                 }
                 if (downloaded && dl?.path != null) {
-                    DesktopActionRow(t("Show in folder", "Mostrar en carpeta"), Symbols.Export, subtitle = File(dl.path).name) {
+                    DesktopActionRow(
+                        if (activeFormat == BookFormat.EPUB) t("Export EPUB", "Exportar EPUB") else t("Export PDF", "Exportar PDF"),
+                        Symbols.Export,
+                        subtitle = t("With annotations or raw file", "Con anotaciones o archivo original"),
+                    ) {
+                        onExport()
+                    }
+                    DesktopActionRow(t("Show in folder", "Mostrar en carpeta"), Symbols.File, subtitle = File(dl.path).name) {
                         WindowsPlatform.openInFileManager(File(dl.path))
                     }
                 }
