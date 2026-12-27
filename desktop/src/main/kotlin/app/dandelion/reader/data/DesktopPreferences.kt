@@ -99,6 +99,10 @@ data class DesktopAppPreferences(
     val cropMargins: Boolean = true,
     val pdfDimming: Float = 0f,
     val pdfHighlightColor: Int = PdfHighlightColors.DEFAULT_COLOR,
+    val pdfDrawingColor: Int = DrawingColors.DEFAULT_COLOR,
+    val pdfDrawingStrokeWidth: Float = DrawingColors.DEFAULT_STROKE_WIDTH,
+    val translateSourceLang: String = "auto",
+    val translateTargetLang: String = "",
     val pdfTapZones: Boolean = true,
     val pdfDoublePageAutoWide: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
@@ -260,6 +264,10 @@ class DesktopPreferences(private val file: File) {
                 cropMargins = j.optBoolean("cropMargins", true),
                 pdfDimming = j.optDouble("pdfDimming", 0.0).toFloat().coerceIn(0f, 0.7f),
                 pdfHighlightColor = PdfHighlightColors.sanitizeColor(j.optInt("pdfHighlightColor", PdfHighlightColors.DEFAULT_COLOR)),
+                pdfDrawingColor = DrawingColors.sanitizeColor(j.optInt("pdfDrawingColor", DrawingColors.DEFAULT_COLOR)),
+                pdfDrawingStrokeWidth = DrawingColors.sanitizeStrokeWidth(j.optDouble("pdfDrawingStrokeWidth", DrawingColors.DEFAULT_STROKE_WIDTH.toDouble()).toFloat()),
+                translateSourceLang = j.optString("translateSourceLang", "auto").ifBlank { "auto" },
+                translateTargetLang = j.optString("translateTargetLang", ""),
                 pdfTapZones = j.optBoolean("pdfTapZones", true),
                 pdfDoublePageAutoWide = j.optBoolean("pdfDoublePageAutoWide", false),
                 pdfDoublePageRtl = j.optBoolean("pdfDoublePageRtl", false),
@@ -342,6 +350,10 @@ class DesktopPreferences(private val file: File) {
             .put("cropMargins", p.cropMargins)
             .put("pdfDimming", p.pdfDimming.toDouble())
             .put("pdfHighlightColor", p.pdfHighlightColor)
+            .put("pdfDrawingColor", p.pdfDrawingColor)
+            .put("pdfDrawingStrokeWidth", p.pdfDrawingStrokeWidth.toDouble())
+            .put("translateSourceLang", p.translateSourceLang)
+            .put("translateTargetLang", p.translateTargetLang)
             .put("pdfDoublePageAutoWide", p.pdfDoublePageAutoWide)
             .put("pdfTapZones", p.pdfTapZones)
             .put("pdfDoublePageRtl", p.pdfDoublePageRtl)

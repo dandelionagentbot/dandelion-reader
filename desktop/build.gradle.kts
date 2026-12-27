@@ -22,6 +22,7 @@ val syncSharedSources by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/java")) {
         include("app/dandelion/reader/network/**")
         include("app/dandelion/reader/ai/**")
+        include("app/dandelion/reader/translate/**")
         include("app/dandelion/reader/epub/**")
         include("app/dandelion/reader/localmanga/**")
         exclude("app/dandelion/reader/localmanga/AndroidExtensionLoader.kt")
@@ -30,11 +31,13 @@ val syncSharedSources by tasks.registering(Sync::class) {
         include("tachiyomi/**")
         include("mihon/**")
         include("app/dandelion/reader/data/BookFormat.kt")
+        include("app/dandelion/reader/data/DrawingSupport.kt")
         include("app/dandelion/reader/data/LocalBookMetadataExtractor.kt")
         include("app/dandelion/reader/data/LocalCoverFraming.kt")
         include("app/dandelion/reader/data/LocalTitleExtractor.kt")
         include("app/dandelion/reader/data/PaperReadingLayout.kt")
         include("app/dandelion/reader/data/PdfHighlightSupport.kt")
+        include("app/dandelion/reader/ui/AnnotationExportDialog.kt")
         include("app/dandelion/reader/ui/HighlighterColorPicker.kt")
         include("app/dandelion/reader/ui/Symbols.kt")
         include("app/dandelion/reader/i18n/**")
@@ -297,7 +300,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.10.0"
+            packageVersion = "3.11.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs/EPUBs, Shelfmark) and Manga (Local Mihon Extensions & Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

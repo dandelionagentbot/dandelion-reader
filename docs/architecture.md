@@ -4,12 +4,12 @@
 
 Dandelion Reader is a two-module Gradle project sharing core networking, parsing, metadata extraction, AI, EPUB, i18n, vector icons, and the Mihon local extension API between Android and Desktop:
 
-- **`:app` (Android — Kotlin, Jetpack Compose, Room v10, minSdk 28, targetSdk 36)**
+- **`:app` (Android — Kotlin, Jetpack Compose, Room v11, minSdk 28, targetSdk 36)**
   - `MainActivity` hosts Books, Shelfmark, and Manga workspaces; `ReaderActivity` hosts PDF and EPUB readers (`PdfReaderView` native tiled `View` + Compose EPUB reader); `MangaReaderActivity` hosts the multi-chapter Manga/Manhwa/Manhua reader.
-  - Activity-scoped ViewModels expose `StateFlow` state backed by Room (`LibraryDatabase` v10), DataStore `Preferences`, Android Keystore connection stores, repositories, and WorkManager (`PdfDownloadWorker`, `MangaDownloadWorker`, `MangaUpdateCheckWorker`).
+  - Activity-scoped ViewModels expose `StateFlow` state backed by Room (`LibraryDatabase` v11), DataStore `Preferences`, Android Keystore connection stores, repositories, and WorkManager (`PdfDownloadWorker`, `MangaDownloadWorker`, `MangaUpdateCheckWorker`).
 - **`:desktop` (Windows x64 & Linux x64 — Compose Multiplatform JVM 21, SQLite JDBC, PDFium)**
-  - `syncSharedSources` and `syncSharedResources` mirror shared pure-Kotlin/JVM packages from `:app` (`network/`, `ai/`, `epub/`, `localmanga/` except `AndroidExtensionLoader`, `eu/kanade/tachiyomi/**`, `tachiyomi/**`, `mihon/**`, `i18n/`, `Symbols`, highlight/paper/metadata helpers, and bundled WASI Python assets).
-  - `DesktopDatabase` mirrors Room `LibraryDatabase` v10 in WAL-mode SQLite with reactive `MutableStateFlow` invalidation; `DesktopPreferences` persists JSON settings; `DesktopSecretStore` seals credentials via Windows DPAPI or Linux AES-256-GCM.
+  - `syncSharedSources` and `syncSharedResources` mirror shared pure-Kotlin/JVM packages from `:app` (`network/`, `ai/`, `translate/`, `epub/`, `localmanga/` except `AndroidExtensionLoader`, `eu/kanade/tachiyomi/**`, `tachiyomi/**`, `mihon/**`, `i18n/`, `Symbols`, `DrawingSupport`, `AnnotationExportDialog`, highlight/paper/metadata helpers, and bundled WASI Python assets).
+  - `DesktopDatabase` mirrors Room `LibraryDatabase` v11 in WAL-mode SQLite with reactive `MutableStateFlow` invalidation; `DesktopPreferences` persists JSON settings; `DesktopSecretStore` seals credentials via Windows DPAPI or Linux AES-256-GCM.
   - Desktop UI (`DandelionDesktopApp`) organizes navigation into a configurable, collapsible left column and resizable right-hand book, series, filter, and server-queue inspectors, plus full-window PDF, EPUB, and Manga readers.
 
 ## Shared Mihon local manga runtime (`localmanga/`, `eu/kanade/tachiyomi/`, `tachiyomi/`, `mihon/`)
@@ -42,9 +42,12 @@ Local Manga mode (`mangaLocalMode = true` by default on both Android and Desktop
 - **PDF Engine**:
   - **Android**: Platform `PdfRenderer` on a dedicated single background thread with 512 px zoom-quantized tiles, heap-proportional LRU bitmap cache (20–64 MiB), and PDFBox (`pdfbox-android`) for TOC outlines, text search, word/range selection, links, and annotated PDF export.
   - **Desktop**: Native **PDFium** bindings (`DesktopPdfEngine`) for crisp high-DPI rendering paired with Apache PDFBox for TOC, links, text extraction, and annotated export.
-  - **Modes & Annotations**: Continuous vertical scroll, Paged LTR, Paged RTL, **Paper** (4-quadrant two-column reading with midline overlap via `PaperReadingLayout`), and Double Page spreads; persistent `pdf_page_cache`, `pdf_crop_cache`, `pdf_bookmarks`, and `pdf_highlights` (6 preset colors + live HSV palette + per-highlight comments); 4 hue-preserving page themes (*Original*, *Sepia*, *Dark*, *Night*).
+  - **Modes & Annotations**: Continuous vertical scroll, Paged LTR, Paged RTL, **Paper** (4-quadrant two-column reading with midline overlap via `PaperReadingLayout`), and Double Page spreads; persistent `pdf_page_cache`, `pdf_crop_cache`, `pdf_bookmarks`, `pdf_highlights` (6 preset colors + live HSV palette + per-highlight comments), and `pdf_drawings` (normalized quadratic Bezier ink strokes with 6 preset colors + live HSV palette + 3 stroke widths + eraser/undo); 4 hue-preserving page themes (*Original*, *Sepia*, *Dark*, *Night*).
 - **EPUB Engine (`epub/`)**:
-  - Shared ZIP/OPF/NCX/NAV parser, CSS/HTML sanitizer and pagination/column layout engine supporting Foliate-style single-page and two-column spreads, hierarchical TOC, page themes, typography controls, and user-imported `.ttf`/`.otf` custom fonts (`EpubCustomFonts`).
+  - Shared ZIP/OPF/NCX/NAV parser, CSS/HTML sanitizer and pagination/column layout engine supporting Foliate-style single-page and two-column spreads, interactive text selection (`EpubAnnotationsUi`), saved highlights/comments and page-anchored freehand drawings (`EpubDrawingOverlay`), hierarchical TOC, page themes, typography controls, and user-imported `.ttf`/`.otf` custom fonts (`EpubCustomFonts`).
+- **Keyless Translation & Annotated Export (`translate/`, `PdfAnnotationExporter`, `DesktopPdfAnnotationExporter`, `EpubAnnotationExporter`)**:
+  - `TranslationClient` queries free keyless Google Translate endpoints (`clients5.google.com/translate_a/t` primary, `translate.googleapis.com/translate_a/single` fallback, and MyMemory tertiary fallback) with paragraph-aware chunking; `TranslationPanel` renders a shared split input/output UI with persisted source and target language codes.
+  - `ExportAnnotationsChoiceDialog` prompts before exporting or sharing any PDF/EPUB to choose either **With annotations** (PDF Highlight/Popup/Ink annotations with explicit `/AP /N` appearance streams; EPUB `<mark>` highlights, inline comments, inline `<svg>` vector drawings, and `META-INF/dandelion-annotations.json` with uncompressed first `mimetype`) or **Raw unedited file**.
 
 ## OpenRouter AI Reader Assistant (`ai/`)
 

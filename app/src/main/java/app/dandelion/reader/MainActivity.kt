@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.dandelion.reader.data.AppMode
+import app.dandelion.reader.data.BookAnnotationSummary
 import app.dandelion.reader.data.DownloadEntity
 import app.dandelion.reader.data.LibraryBook
 import app.dandelion.reader.data.MangaUpdateNotifier
@@ -38,6 +39,7 @@ import app.dandelion.reader.reader.ReaderActivity
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val incomingPdfUri = MutableStateFlow<Uri?>(null)
@@ -155,20 +157,37 @@ fun DandelionApp(
     }
     val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf", "application/epub+zip")) }
     var pendingExportBookId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportIncludeAnnotations by rememberSaveable { mutableStateOf(false) }
+    var pendingBookChoice by remember { mutableStateOf<Triple<LibraryBook, Boolean, BookAnnotationSummary>?>(null) }
     val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val bookId = pendingExportBookId
+        val withAnnots = pendingExportIncludeAnnotations
         pendingExportBookId = null
         val book = bookId?.let { id -> ui.allBooks.firstOrNull { it.book.id == id } }
         if (uri != null && book != null) {
-            vm.exportPdfToUri(book, uri)
+            vm.exportPdfToUri(book, uri, includeAnnotations = withAnnots)
         }
     }
-    val exportPdf: (LibraryBook) -> Unit = { book ->
+    val runExportBook: (LibraryBook, Boolean) -> Unit = { book, includeAnnotations ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            vm.exportPdfToDownloads(book)
+            vm.exportPdfToDownloads(book, includeAnnotations = includeAnnotations)
         } else {
             pendingExportBookId = book.book.id
+            pendingExportIncludeAnnotations = includeAnnotations
             exportPdfLauncher.launch(PdfExport.sanitizeBookFileName(book.book.title, book.format))
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val requestShareBook: (LibraryBook) -> Unit = { book ->
+        scope.launch {
+            val summary = vm.annotationSummary(book.book.id)
+            pendingBookChoice = Triple(book, true, summary)
+        }
+    }
+    val requestExportBook: (LibraryBook) -> Unit = { book ->
+        scope.launch {
+            val summary = vm.annotationSummary(book.book.id)
+            pendingBookChoice = Triple(book, false, summary)
         }
     }
 
@@ -444,11 +463,30 @@ fun DandelionApp(
                     BookDetailSheet(
                         item = selectedBook,
                         vm = vm,
-                        onSharePdf = vm::sharePdf,
-                        onExportPdf = exportPdf,
+                        onSharePdf = requestShareBook,
+                        onExportPdf = requestExportBook,
                         dismiss = { sheet = null },
                     )
                 }
+            }
+            pendingBookChoice?.let { (book, isShare, summary) ->
+                ExportAnnotationsChoiceDialog(
+                    isShare = isShare,
+                    format = book.format,
+                    bookTitle = book.book.title,
+                    summary = summary,
+                    onChooseWithAnnotations = {
+                        pendingBookChoice = null
+                        if (isShare) vm.sharePdf(book, includeAnnotations = true)
+                        else runExportBook(book, true)
+                    },
+                    onChooseRawFile = {
+                        pendingBookChoice = null
+                        if (isShare) vm.sharePdf(book, includeAnnotations = false)
+                        else runExportBook(book, false)
+                    },
+                    onDismiss = { pendingBookChoice = null },
+                )
             }
             if (sheet == null) {
                 shelfmarkReleases?.let { relUi ->

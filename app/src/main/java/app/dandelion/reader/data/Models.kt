@@ -244,6 +244,21 @@ data class PdfHighlightEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+@Entity(
+    tableName = "pdf_drawings",
+    indices = [Index("bookId"), Index("bookId", "page")],
+)
+data class PdfDrawingEntity(
+    @PrimaryKey val id: String,
+    val bookId: String,
+    val page: Int,
+    val colorArgb: Int,
+    val strokeWidth: Float = DrawingColors.DEFAULT_STROKE_WIDTH,
+    val pointsJson: String,
+    val anchorFraction: Float = 0f,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 data class DailyReadingStat(
     val dayKey: String,
     val label: String,

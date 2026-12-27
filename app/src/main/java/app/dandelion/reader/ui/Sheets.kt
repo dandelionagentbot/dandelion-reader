@@ -146,8 +146,8 @@ fun ReaderSheet(
 fun BookDetailSheet(
     item: LibraryBook,
     vm: LibraryViewModel,
-    onSharePdf: (LibraryBook) -> Unit = vm::sharePdf,
-    onExportPdf: (LibraryBook) -> Unit = vm::exportPdfToDownloads,
+    onSharePdf: (LibraryBook) -> Unit = { vm.sharePdf(it) },
+    onExportPdf: (LibraryBook) -> Unit = { vm.exportPdfToDownloads(it) },
     dismiss: () -> Unit,
 ) {
     val context = LocalContext.current

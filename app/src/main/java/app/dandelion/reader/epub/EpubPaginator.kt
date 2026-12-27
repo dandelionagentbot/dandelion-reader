@@ -10,12 +10,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dandelion.reader.data.PageTheme
+import app.dandelion.reader.data.PdfHighlightColors
+import app.dandelion.reader.data.PdfHighlightEntity
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -231,30 +234,70 @@ object EpubPaginator {
         )
     }
 
+    const val TAG_EPUB_HIGHLIGHT = "dandelion_epub_hl"
+
     fun applyLinkAndSearchStyling(
         source: AnnotatedString,
         linkColor: Color,
         highlightQuery: String,
         highlightBg: Color,
+        savedHighlights: List<PdfHighlightEntity> = emptyList(),
+        darkPage: Boolean = false,
+        selectionRange: IntRange? = null,
+        selectionBg: Color = Color.Transparent,
     ): AnnotatedString {
         val links = source.getStringAnnotations(EpubBook.TAG_EPUB_HREF, 0, source.length)
         val needle = highlightQuery.trim().lowercase()
         val hasSearch = needle.length >= 2 && source.text.lowercase().contains(needle)
-        if (links.isEmpty() && !hasSearch) return source
+        val rawLower = if (hasSearch || savedHighlights.isNotEmpty()) source.text.lowercase() else ""
+        val matchedHighlights = if (savedHighlights.isEmpty() || rawLower.isEmpty()) {
+            emptyList()
+        } else {
+            savedHighlights.mapNotNull { hl ->
+                val q = hl.text.trim().lowercase()
+                if (q.length < 2) return@mapNotNull null
+                val idx = rawLower.indexOf(q)
+                if (idx >= 0) Triple(hl, idx, idx + q.length) else null
+            }
+        }
+        val validSelection = selectionRange?.let { r ->
+            val s = r.first.coerceIn(0, source.length)
+            val e = (r.last + 1).coerceIn(s, source.length)
+            if (e > s && selectionBg.alpha > 0f) s to e else null
+        }
+        if (links.isEmpty() && !hasSearch && matchedHighlights.isEmpty() && validSelection == null) return source
         return buildAnnotatedString {
             append(source)
+            for ((hl, start, end) in matchedHighlights) {
+                val bg = if (darkPage) {
+                    Color(PdfHighlightColors.translucentArgb(hl.colorArgb, 0.36f))
+                } else {
+                    Color(PdfHighlightColors.translucentArgb(hl.colorArgb, 0.42f))
+                }
+                addStyle(
+                    SpanStyle(
+                        background = bg,
+                        textDecoration = if (hl.comment.isNotBlank()) TextDecoration.Underline else null,
+                    ),
+                    start,
+                    end,
+                )
+                addStringAnnotation(TAG_EPUB_HIGHLIGHT, hl.id, start, end)
+            }
             for (link in links) {
                 addStyle(SpanStyle(color = linkColor), link.start, link.end)
             }
             if (hasSearch) {
-                val lower = source.text.lowercase()
                 var from = 0
                 while (true) {
-                    val idx = lower.indexOf(needle, from)
+                    val idx = rawLower.indexOf(needle, from)
                     if (idx < 0) break
                     addStyle(SpanStyle(background = highlightBg), idx, idx + needle.length)
                     from = idx + needle.length
                 }
+            }
+            if (validSelection != null) {
+                addStyle(SpanStyle(background = selectionBg), validSelection.first, validSelection.second)
             }
         }
     }

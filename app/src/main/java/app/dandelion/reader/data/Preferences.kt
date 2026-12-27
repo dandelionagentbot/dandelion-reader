@@ -35,6 +35,10 @@ data class AppPreferences(
     val pdfTapZones: Boolean = true,
     val pdfDimming: Float = 0f,
     val pdfHighlightColor: Int = PdfHighlightColors.DEFAULT_COLOR,
+    val pdfDrawingColor: Int = DrawingColors.DEFAULT_COLOR,
+    val pdfDrawingStrokeWidth: Float = DrawingColors.DEFAULT_STROKE_WIDTH,
+    val translateSourceLang: String = "auto",
+    val translateTargetLang: String = "",
     val pdfDoublePageLandscape: Boolean = false,
     val pdfDoublePageRtl: Boolean = false,
     val epubFontFamily: String = "SERIF",
@@ -93,6 +97,10 @@ class Preferences(context: Context) {
             pdfTapZones = it[PDF_TAP_ZONES] ?: true,
             pdfDimming = (it[PDF_DIMMING] ?: 0f).coerceIn(0f, 0.75f),
             pdfHighlightColor = PdfHighlightColors.sanitizeColor(it[PDF_HIGHLIGHT_COLOR] ?: PdfHighlightColors.DEFAULT_COLOR),
+            pdfDrawingColor = DrawingColors.sanitizeColor(it[PDF_DRAWING_COLOR] ?: DrawingColors.DEFAULT_COLOR),
+            pdfDrawingStrokeWidth = DrawingColors.sanitizeStrokeWidth(it[PDF_DRAWING_STROKE_WIDTH] ?: DrawingColors.DEFAULT_STROKE_WIDTH),
+            translateSourceLang = it[TRANSLATE_SOURCE_LANG].orEmpty().ifBlank { "auto" },
+            translateTargetLang = it[TRANSLATE_TARGET_LANG].orEmpty(),
             pdfDoublePageLandscape = it[PDF_DOUBLE_PAGE_LANDSCAPE] ?: false,
             pdfDoublePageRtl = it[PDF_DOUBLE_PAGE_RTL] ?: false,
             epubFontFamily = it[EPUB_FONT_FAMILY].orEmpty().ifBlank { "SERIF" },
@@ -155,6 +163,10 @@ class Preferences(context: Context) {
     suspend fun pdfTapZones(value: Boolean) { store.edit { it[PDF_TAP_ZONES] = value } }
     suspend fun pdfDimming(value: Float) { store.edit { it[PDF_DIMMING] = value.coerceIn(0f, 0.75f) } }
     suspend fun pdfHighlightColor(argb: Int) { store.edit { it[PDF_HIGHLIGHT_COLOR] = PdfHighlightColors.sanitizeColor(argb) } }
+    suspend fun pdfDrawingColor(argb: Int) { store.edit { it[PDF_DRAWING_COLOR] = DrawingColors.sanitizeColor(argb) } }
+    suspend fun pdfDrawingStrokeWidth(width: Float) { store.edit { it[PDF_DRAWING_STROKE_WIDTH] = DrawingColors.sanitizeStrokeWidth(width) } }
+    suspend fun translateSourceLang(code: String) { store.edit { it[TRANSLATE_SOURCE_LANG] = code.trim().ifBlank { "auto" } } }
+    suspend fun translateTargetLang(code: String) { store.edit { it[TRANSLATE_TARGET_LANG] = code.trim() } }
     suspend fun pdfDoublePageLandscape(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_LANDSCAPE] = value } }
     suspend fun pdfDoublePageRtl(value: Boolean) { store.edit { it[PDF_DOUBLE_PAGE_RTL] = value } }
     suspend fun epubFontFamily(value: String) { store.edit { it[EPUB_FONT_FAMILY] = value } }
@@ -245,6 +257,10 @@ class Preferences(context: Context) {
         private val PDF_TAP_ZONES = booleanPreferencesKey("pdf_tap_zones")
         private val PDF_DIMMING = floatPreferencesKey("pdf_dimming")
         private val PDF_HIGHLIGHT_COLOR = intPreferencesKey("pdf_highlight_color")
+        private val PDF_DRAWING_COLOR = intPreferencesKey("pdf_drawing_color")
+        private val PDF_DRAWING_STROKE_WIDTH = floatPreferencesKey("pdf_drawing_stroke_width")
+        private val TRANSLATE_SOURCE_LANG = stringPreferencesKey("translate_source_lang")
+        private val TRANSLATE_TARGET_LANG = stringPreferencesKey("translate_target_lang")
         private val PDF_DOUBLE_PAGE_LANDSCAPE = booleanPreferencesKey("pdf_double_page_landscape")
         private val PDF_DOUBLE_PAGE_RTL = booleanPreferencesKey("pdf_double_page_rtl")
         private val EPUB_FONT_FAMILY = stringPreferencesKey("epub_font_family")

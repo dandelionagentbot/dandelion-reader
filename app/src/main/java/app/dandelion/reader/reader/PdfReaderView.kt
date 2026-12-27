@@ -8,9 +8,13 @@ import android.os.SystemClock
 import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
+import app.dandelion.reader.data.DrawingCodec
+import app.dandelion.reader.data.DrawingColors
+import app.dandelion.reader.data.DrawingPoint
 import app.dandelion.reader.data.HighlightRect
 import app.dandelion.reader.data.PageTheme
 import app.dandelion.reader.data.PaperReadingLayout
+import app.dandelion.reader.data.PdfDrawingEntity
 import app.dandelion.reader.data.PdfHighlightCodec
 import app.dandelion.reader.data.PdfHighlightColors
 import app.dandelion.reader.data.PdfHighlightEntity
@@ -77,6 +81,7 @@ class PdfReaderView(context: Context) : View(context) {
     private enum class Handle { NONE, START, END }
     private data class VisiblePageEntry(val page: Int, val part: Int, val rect: PageRect)
     private data class ParsedHighlight(val entity: PdfHighlightEntity, val rects: List<HighlightRect>)
+    private data class ParsedDrawing(val entity: PdfDrawingEntity, val points: List<DrawingPoint>)
 
     private var engine: PdfEngine? = null
     private var geometry: ReadingGeometry? = null
@@ -113,6 +118,15 @@ class PdfReaderView(context: Context) : View(context) {
     private var activeMatchIndex = -1
     private var highlights: List<PdfHighlightEntity> = emptyList()
     private var highlightsByPage: Map<Int, List<ParsedHighlight>> = emptyMap()
+    private var drawings: List<PdfDrawingEntity> = emptyList()
+    private var drawingsByPage: Map<Int, List<ParsedDrawing>> = emptyMap()
+    private var drawingMode = false
+    private var drawingEraser = false
+    private var drawingColorArgb = DrawingColors.DEFAULT_COLOR
+    private var drawingStrokeWidth = DrawingColors.DEFAULT_STROKE_WIDTH
+    private var activeStrokePage = -1
+    private val activeStrokePoints = ArrayList<DrawingPoint>(64)
+    private val erasedIdsThisGesture = HashSet<String>()
     private var selection: PdfSelection? = null
     private val scroller = OverScroller(context)
     private var zoomAnimator: ValueAnimator? = null
@@ -142,6 +156,15 @@ class PdfReaderView(context: Context) : View(context) {
         strokeWidth = 1.6f * resources.displayMetrics.density
         strokeCap = Paint.Cap.ROUND
     }
+    private val drawingStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val drawingDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val drawingPath = Path()
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density
@@ -168,6 +191,8 @@ class PdfReaderView(context: Context) : View(context) {
     var onLinkTapped: ((PdfLink) -> Unit)? = null
     var onHighlightTapped: ((PdfHighlightEntity, RectF) -> Unit)? = null
     var onHighlightLongPressed: ((PdfHighlightEntity, RectF) -> Unit)? = null
+    var onDrawingStrokeFinished: ((Int, List<DrawingPoint>) -> Unit)? = null
+    var onEraseDrawingStroke: ((String) -> Unit)? = null
     private var selectionAnchorPt: PointF? = null
     private var lastReportedSelectionBounds: RectF? = null
 
@@ -313,6 +338,39 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
             grouped
+        }
+        invalidate()
+    }
+
+    fun setDrawings(items: List<PdfDrawingEntity>) {
+        if (drawings == items) return
+        drawings = items
+        drawingsByPage = if (items.isEmpty()) {
+            emptyMap()
+        } else {
+            val grouped = HashMap<Int, ArrayList<ParsedDrawing>>()
+            for (item in items) {
+                val decoded = DrawingCodec.decodePoints(item.pointsJson)
+                if (decoded.isNotEmpty()) {
+                    grouped.getOrPut(item.page) { ArrayList() }.add(ParsedDrawing(item, decoded))
+                }
+            }
+            grouped
+        }
+        invalidate()
+    }
+
+    fun setDrawingTool(active: Boolean, eraser: Boolean, colorArgb: Int, strokeWidth: Float) {
+        val cleanColor = DrawingColors.sanitizeColor(colorArgb)
+        val cleanWidth = DrawingColors.sanitizeStrokeWidth(strokeWidth)
+        if (drawingMode == active && drawingEraser == eraser && drawingColorArgb == cleanColor && drawingStrokeWidth == cleanWidth) return
+        drawingMode = active
+        drawingEraser = eraser
+        drawingColorArgb = cleanColor
+        drawingStrokeWidth = cleanWidth
+        if (!active || eraser) {
+            activeStrokePage = -1
+            activeStrokePoints.clear()
         }
         invalidate()
     }
@@ -1150,6 +1208,40 @@ class PdfReaderView(context: Context) : View(context) {
                 }
             }
 
+            // Draw saved persistent user drawings + live active stroke for this page.
+            val darkPage = pageTheme == PageTheme.DARK || pageTheme == PageTheme.NIGHT
+            val fullUncroppedW = (w / crop.widthFraction).coerceAtLeast(1f)
+            val pageDrawings = drawingsByPage[page]
+            if (pageDrawings != null) {
+                for (di in pageDrawings.indices) {
+                    val parsed = pageDrawings[di]
+                    drawNormalizedStroke(
+                        canvas = canvas,
+                        points = parsed.points,
+                        crop = crop,
+                        pageLeft = left,
+                        pageTop = top,
+                        pageW = w,
+                        pageH = h,
+                        strokeWidthPx = (DrawingColors.sanitizeStrokeWidth(parsed.entity.strokeWidth) * fullUncroppedW).coerceAtLeast(1.5f),
+                        colorArgb = DrawingColors.displayColorForTheme(parsed.entity.colorArgb, darkPage),
+                    )
+                }
+            }
+            if (activeStrokePage == page && activeStrokePoints.isNotEmpty()) {
+                drawNormalizedStroke(
+                    canvas = canvas,
+                    points = activeStrokePoints,
+                    crop = crop,
+                    pageLeft = left,
+                    pageTop = top,
+                    pageW = w,
+                    pageH = h,
+                    strokeWidthPx = (drawingStrokeWidth * fullUncroppedW).coerceAtLeast(1.5f),
+                    colorArgb = DrawingColors.displayColorForTheme(drawingColorArgb, darkPage),
+                )
+            }
+
             // Draw search highlights for this page via O(1) per-page lookup.
             val pageMatches = searchMatchesByPage[page]
             if (pageMatches != null) {
@@ -1627,9 +1719,177 @@ class PdfReaderView(context: Context) : View(context) {
         clamp(); notifySelectionBounds(); report(false); invalidate()
     }
 
+    private fun drawNormalizedStroke(
+        canvas: Canvas,
+        points: List<DrawingPoint>,
+        crop: PageCrop,
+        pageLeft: Float,
+        pageTop: Float,
+        pageW: Float,
+        pageH: Float,
+        strokeWidthPx: Float,
+        colorArgb: Int,
+    ) {
+        if (points.isEmpty()) return
+        val cw = crop.widthFraction.coerceAtLeast(0.05f)
+        val ch = crop.heightFraction.coerceAtLeast(0.05f)
+        if (points.size == 1) {
+            val sx = pageLeft + ((points[0].x - crop.left) / cw) * pageW
+            val sy = pageTop + ((points[0].y - crop.top) / ch) * pageH
+            drawingDotPaint.color = colorArgb
+            canvas.drawCircle(sx, sy, strokeWidthPx * 0.55f, drawingDotPaint)
+            return
+        }
+        drawingPath.reset()
+        var prevX = pageLeft + ((points[0].x - crop.left) / cw) * pageW
+        var prevY = pageTop + ((points[0].y - crop.top) / ch) * pageH
+        drawingPath.moveTo(prevX, prevY)
+        for (i in 1 until points.size) {
+            val curX = pageLeft + ((points[i].x - crop.left) / cw) * pageW
+            val curY = pageTop + ((points[i].y - crop.top) / ch) * pageH
+            val midX = (prevX + curX) * 0.5f
+            val midY = (prevY + curY) * 0.5f
+            drawingPath.quadTo(prevX, prevY, midX, midY)
+            prevX = curX
+            prevY = curY
+        }
+        drawingPath.lineTo(prevX, prevY)
+        drawingStrokePaint.color = colorArgb
+        drawingStrokePaint.strokeWidth = strokeWidthPx
+        canvas.drawPath(drawingPath, drawingStrokePaint)
+    }
+
+    private fun viewToNormalizedPage(vx: Float, vy: Float): Pair<Int, DrawingPoint>? {
+        val document = engine ?: return null
+        val hit = viewToPage(vx, vy) ?: return null
+        val source = document.pages.getOrNull(hit.first) ?: return null
+        val nx = (hit.second.x / source.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val ny = (hit.second.y / source.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        return hit.first to DrawingPoint(nx, ny)
+    }
+
+    private fun viewToSpecificNormalizedPage(page: Int, vx: Float, vy: Float): DrawingPoint? {
+        val document = engine ?: return null
+        val pt = viewToSpecificPage(page, vx, vy) ?: return null
+        val source = document.pages.getOrNull(page) ?: return null
+        return DrawingPoint(
+            x = (pt.x / source.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
+            y = (pt.y / source.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
+        )
+    }
+
+    private fun eraseDrawingsAt(vx: Float, vy: Float) {
+        val document = engine ?: return
+        val hit = viewToNormalizedPage(vx, vy) ?: return
+        val (page, pt) = hit
+        val pageDrawings = drawingsByPage[page] ?: return
+        val (rect, part) = activePageLayout(page) ?: return
+        val crop = document.cropFor(page, part)
+        val w = (rect.width * zoom).coerceAtLeast(1f)
+        val eraserPx = 16f * resources.displayMetrics.density
+        val radiusNorm = (eraserPx * crop.widthFraction) / w
+        for (idx in pageDrawings.lastIndex downTo 0) {
+            val parsed = pageDrawings[idx]
+            if (parsed.entity.id in erasedIdsThisGesture) continue
+            val hitRadius = max(radiusNorm, DrawingColors.sanitizeStrokeWidth(parsed.entity.strokeWidth) * 1.5f)
+            if (DrawingCodec.hitsStroke(parsed.points, pt.x, pt.y, hitRadius)) {
+                erasedIdsThisGesture += parsed.entity.id
+                onEraseDrawingStroke?.invoke(parsed.entity.id)
+            }
+        }
+    }
+
     @android.annotation.SuppressLint("ClickableViewAccessibility") // Single-tap confirmation invokes performClick().
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (engine == null && geometry == null) return false
+        if (drawingMode) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touching = true
+                    multiTouch = false
+                    finishPinch()
+                    scroller.forceFinished(true)
+                    cancelPendingSingleTap()
+                    erasedIdsThisGesture.clear()
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    if (drawingEraser) {
+                        eraseDrawingsAt(event.x, event.y)
+                    } else {
+                        val hit = viewToNormalizedPage(event.x, event.y)
+                        if (hit != null) {
+                            activeStrokePage = hit.first
+                            activeStrokePoints.clear()
+                            activeStrokePoints += hit.second
+                            invalidate()
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Two fingers in draw mode switch cleanly to pinch-zoom / pan.
+                    activeStrokePage = -1
+                    activeStrokePoints.clear()
+                    invalidate()
+                    multiTouch = true
+                    if (!pinching) beginPinch(event)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (pinching) {
+                        movePinch(event)
+                    } else if (!multiTouch) {
+                        if (drawingEraser) {
+                            eraseDrawingsAt(event.x, event.y)
+                        } else if (activeStrokePage >= 0) {
+                            val pt = viewToSpecificNormalizedPage(activeStrokePage, event.x, event.y)
+                            if (pt != null) {
+                                val last = activeStrokePoints.lastOrNull()
+                                if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= 0.001f) {
+                                    activeStrokePoints += pt
+                                    invalidate()
+                                }
+                            }
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val lifted = event.getPointerId(event.actionIndex)
+                    if (lifted == pinchFirst || lifted == pinchSecond) beginPinch(event, event.actionIndex)
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    touching = false
+                    if (pinching) {
+                        finishPinch()
+                    } else if (!multiTouch && !drawingEraser && activeStrokePage >= 0 && activeStrokePoints.isNotEmpty()) {
+                        val page = activeStrokePage
+                        val committed = ArrayList(activeStrokePoints)
+                        activeStrokePage = -1
+                        activeStrokePoints.clear()
+                        onDrawingStrokeFinished?.invoke(page, committed)
+                        invalidate()
+                    } else {
+                        activeStrokePage = -1
+                        activeStrokePoints.clear()
+                    }
+                    erasedIdsThisGesture.clear()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    touching = false
+                    finishPinch()
+                    activeStrokePage = -1
+                    activeStrokePoints.clear()
+                    erasedIdsThisGesture.clear()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+            }
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touching = true

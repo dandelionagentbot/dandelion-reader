@@ -90,9 +90,13 @@ import app.dandelion.reader.data.PdfHighlightEntity
 import app.dandelion.reader.data.ReadingMode
 import app.dandelion.reader.data.localizedLabel
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clip
+import app.dandelion.reader.data.DrawingColors
+import app.dandelion.reader.data.PdfDrawingEntity
 import app.dandelion.reader.i18n.t
 import app.dandelion.reader.i18n.tr
+import app.dandelion.reader.translate.TranslationPanel
 import app.dandelion.reader.ui.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -164,6 +168,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val toc by vm.toc.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
     val highlights by vm.highlights.collectAsStateWithLifecycle()
+    val drawings by vm.drawings.collectAsStateWithLifecycle()
     val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
     val aiState by vm.aiState.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
@@ -186,6 +191,9 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var showOpenRouterSettings by rememberSaveable { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showJump by rememberSaveable { mutableStateOf(false) }
+    var drawingMode by rememberSaveable { mutableStateOf(false) }
+    var drawingEraser by rememberSaveable { mutableStateOf(false) }
+    var translateText by rememberSaveable { mutableStateOf<String?>(null) }
     val palette = LocalAppPalette.current
     var pendingExternalUri by rememberSaveable { mutableStateOf<String?>(null) }
     var slider by remember { mutableStateOf<Float?>(null) }
@@ -198,6 +206,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var dimmingPreview by remember { mutableStateOf<Float?>(null) }
     var highlightColorPreview by remember { mutableStateOf<Int?>(null) }
+    var drawingColorPreview by remember { mutableStateOf<Int?>(null) }
     val reference = remember { ViewReference() }
     val modeOpacity = remember { Animatable(1f) }
     var hasInitializedMode by remember { mutableStateOf(false) }
@@ -218,8 +227,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
     val activePages = visiblePages.ifEmpty { listOf(progress.page) }
     val isCurrentBookmarked = activePages.any { it in bookmarkedPages }
 
-    BackHandler(enabled = selection != null || activeHighlight != null || revealedCommentHighlight != null || searchOpen) {
-        if (selection != null) vm.clearSelection()
+    BackHandler(enabled = drawingMode || translateText != null || selection != null || activeHighlight != null || revealedCommentHighlight != null || searchOpen) {
+        if (translateText != null) translateText = null
+        else if (drawingMode) { drawingMode = false; drawingEraser = false }
+        else if (selection != null) vm.clearSelection()
         else if (revealedCommentHighlight != null) revealedCommentHighlight = null
         else if (activeHighlight != null) activeHighlight = null
         else if (searchOpen) { searchOpen = false; vm.clearSearch() }
@@ -315,7 +326,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
         }
     }
     val modalActive = error != null || passwordRequired || showSettings || showContents ||
-        showJump || searchOpen || pendingExternalUri != null || showModeMenu || showAiChat || showOpenRouterSettings
+        showJump || searchOpen || pendingExternalUri != null || showModeMenu || showAiChat || showOpenRouterSettings || translateText != null
     SideEffect {
         activity.volumeKeyNavEnabled = preferences.volumeKeyNavigation && document != null && !modalActive
         activity.keyboardNavEnabled = document != null && !modalActive
@@ -393,6 +404,18 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             activeHighlight = null
                             revealedCommentHighlight = entity to bounds
                         }
+                        view.onDrawingStrokeFinished = { page, pts ->
+                            vm.addDrawing(
+                                page = page,
+                                points = pts,
+                                colorArgb = drawingColorPreview ?: vm.preferences.value.pdfDrawingColor,
+                                strokeWidth = vm.preferences.value.pdfDrawingStrokeWidth,
+                            )
+                        }
+                        view.onEraseDrawingStroke = { drawingId ->
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            vm.removeDrawing(drawingId)
+                        }
                         view.onLinkTapped = { link ->
                             activeHighlight = null
                             revealedCommentHighlight = null
@@ -421,6 +444,13 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                             onAccentColor = palette.onAccent.toArgb(),
                         )
                         view.setHighlights(highlights)
+                        view.setDrawings(drawings)
+                        view.setDrawingTool(
+                            active = drawingMode,
+                            eraser = drawingEraser,
+                            colorArgb = drawingColorPreview ?: preferences.pdfDrawingColor,
+                            strokeWidth = preferences.pdfDrawingStrokeWidth,
+                        )
                     } },
                     update = { view ->
                         view.keepScreenOn = preferences.keepAwake
@@ -440,6 +470,13 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         )
                         view.setSearchResults(searchMatches, activeMatchIndex)
                         view.setHighlights(highlights)
+                        view.setDrawings(drawings)
+                        view.setDrawingTool(
+                            active = drawingMode,
+                            eraser = drawingEraser,
+                            colorArgb = drawingColorPreview ?: preferences.pdfDrawingColor,
+                            strokeWidth = preferences.pdfDrawingStrokeWidth,
+                        )
                         view.setSelection(selection)
                     },
                     onRelease = { view ->
@@ -447,7 +484,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                         view.onPosition = null; view.onPositionSettled = null; view.onTap = null; view.onVisiblePagesChanged = null
                         view.onLongPressPage = null; view.onDragSelection = null; view.onSelectionCleared = null
                         view.onSelectionBoundsChanged = null; view.onLinkTapped = null; view.onHighlightTapped = null
-                        view.onHighlightLongPressed = null
+                        view.onHighlightLongPressed = null; view.onDrawingStrokeFinished = null; view.onEraseDrawingStroke = null
                         if (reference.view === view) reference.view = null
                     },
                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = modeOpacity.value }.windowInsetsPadding(WindowInsets.displayCutout),
@@ -500,6 +537,35 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = 8.dp).heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ reference.view?.savePosition(); activity.finish() }) { Icon(Symbols.Back, t("Back to library", "Volver a la biblioteca"), tint = Ink.Text) }
                         Text(document?.book?.title.orEmpty(), Modifier.weight(1f).padding(start = 8.dp), color = Ink.Text, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val activeDrawColor = drawingColorPreview ?: preferences.pdfDrawingColor
+                        IconButton(
+                            onClick = {
+                                reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                vm.clearSelection()
+                                activeHighlight = null
+                                revealedCommentHighlight = null
+                                controls = false
+                                drawingMode = true
+                                drawingEraser = false
+                            },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Symbols.Draw,
+                                    contentDescription = t("Draw on page", "Dibujar en la página"),
+                                    tint = if (drawingMode) Ink.Accent else Ink.Text,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .offset(x = 2.dp, y = 2.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(DrawingColors.sanitizeColor(activeDrawColor))),
+                                )
+                            }
+                        }
                         val bmDesc = t("Bookmark page", "Marcar página")
                         val bmState = if (isCurrentBookmarked) t("Bookmarked", "Marcada") else t("Not bookmarked", "Sin marcar")
                         IconButton(
@@ -531,7 +597,43 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             }
         }
 
-        // Draggable text-anchored selection action pill (Highlight, Copy, Share, Find)
+        // Minimal floating toolbar shown only while Drawing Mode is active
+        AnimatedVisibility(
+            visible = drawingMode && document != null,
+            enter = fadeIn(tween(130)),
+            exit = fadeOut(tween(110)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .statusBarsPadding()
+                .padding(top = 10.dp),
+        ) {
+            val activeDrawColor = drawingColorPreview ?: preferences.pdfDrawingColor
+            val canUndo = drawings.any { it.page in activePages } || drawings.isNotEmpty()
+            ReaderDrawingBar(
+                colorArgb = activeDrawColor,
+                strokeWidth = preferences.pdfDrawingStrokeWidth,
+                eraserActive = drawingEraser,
+                canUndo = canUndo,
+                onSelectPen = { drawingEraser = false },
+                onSelectEraser = { drawingEraser = true },
+                onSelectColor = { argb ->
+                    drawingColorPreview = argb
+                    vm.setDrawingColor(argb)
+                },
+                onSelectStrokeWidth = vm::setDrawingStrokeWidth,
+                onUndo = {
+                    reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    vm.undoLastDrawing(activePages.firstOrNull())
+                },
+                onDone = {
+                    drawingMode = false
+                    drawingEraser = false
+                },
+            )
+        }
+
+        // Draggable text-anchored selection action pill (Highlight, Copy, Translate, Share, Find, AI)
         if (selection != null) {
             val activeHighlightColor = highlightColorPreview ?: preferences.pdfHighlightColor
             DraggableSelectionActionPill(
@@ -557,6 +659,14 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                     vm.clearSelection()
                     if (created != null) {
                         editingCommentHighlight = created
+                    }
+                },
+                onTranslate = { selectedText ->
+                    val cleaned = selectedText.replace(Regex("\\s+"), " ").trim()
+                    vm.clearSelection()
+                    controls = false
+                    if (cleaned.isNotEmpty()) {
+                        translateText = cleaned
                     }
                 },
                 onCopy = { selectedText ->
@@ -919,6 +1029,7 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             prefs = preferences,
             dimming = (dimmingPreview ?: preferences.pdfDimming).coerceIn(0f, 0.75f),
             highlightColor = highlightColorPreview ?: preferences.pdfHighlightColor,
+            drawingColor = drawingColorPreview ?: preferences.pdfDrawingColor,
             onMode = { choice ->
                 reference.view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 if (autoDoublePageActive && choice != ReadingMode.DOUBLE_PAGE) {
@@ -933,6 +1044,10 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
             onHighlightColor = { argb ->
                 highlightColorPreview = argb
                 vm.setHighlightColor(argb)
+            },
+            onDrawingColor = { argb ->
+                drawingColorPreview = argb
+                vm.setDrawingColor(argb)
             },
             onDimmingChange = { dimmingPreview = it },
             onDimmingFinished = {
@@ -950,9 +1065,32 @@ private fun ReaderScreen(activity: ReaderActivity, vm: ReaderViewModel = viewMod
                 dimmingPreview = null
                 highlightColorPreview?.let(vm::setHighlightColor)
                 highlightColorPreview = null
+                drawingColorPreview?.let(vm::setDrawingColor)
+                drawingColorPreview = null
                 showSettings = false
             },
         )
+    }
+
+    translateText?.let { initialQuery ->
+        ReaderSheet(dismiss = { translateText = null }) {
+            TranslationPanel(
+                initialText = initialQuery,
+                sourceLang = preferences.translateSourceLang,
+                targetLang = preferences.translateTargetLang,
+                onSourceLangChange = vm::setTranslateSourceLang,
+                onTargetLangChange = vm::setTranslateTargetLang,
+                onClose = { translateText = null },
+                onCopied = {
+                    coroutineScope.launch { snackbar.showSnackbar(tr("Translation copied", "Traducción copiada")) }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+            )
+        }
     }
 
     pendingExternalUri?.let { uri ->
@@ -1167,6 +1305,7 @@ private fun DraggableSelectionActionPill(
     bottomClearancePx: Int,
     onHighlight: (PdfSelection) -> Unit,
     onHighlightWithComment: (PdfSelection) -> Unit,
+    onTranslate: (String) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
     onSearch: (String) -> Unit,
@@ -1216,6 +1355,7 @@ private fun DraggableSelectionActionPill(
     }
 
     val pillDesc = t("Selected text actions. Drag to move.", "Acciones del texto seleccionado. Arrastra para mover.")
+    val maxPillWidthDp = with(density) { (rootSize.width - marginPx * 2).coerceAtLeast(220).toDp() }
     Surface(
         color = Ink.Surface.copy(alpha = .97f),
         shape = RoundedCornerShape(14.dp),
@@ -1224,6 +1364,7 @@ private fun DraggableSelectionActionPill(
         tonalElevation = 4.dp,
         modifier = Modifier
             .offset { clampedOffset }
+            .widthIn(max = maxPillWidthDp)
             .onSizeChanged { pillSize = it }
             .pointerInput(selection.page) {
                 detectDragGestures { change, dragAmount ->
@@ -1234,7 +1375,9 @@ private fun DraggableSelectionActionPill(
             .semantics { contentDescription = pillDesc },
     ) {
         Row(
-            Modifier.padding(start = 7.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 7.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1259,6 +1402,9 @@ private fun DraggableSelectionActionPill(
             }
             IconButton(onClick = { onHighlightWithComment(currentSelection) }, modifier = Modifier.size(32.dp)) {
                 Icon(Symbols.Comment, t("Highlight and add comment", "Resaltar y añadir comentario"), Modifier.size(15.dp), tint = Ink.Accent)
+            }
+            IconButton(onClick = { onTranslate(currentSelection.text) }, modifier = Modifier.size(32.dp)) {
+                Icon(Symbols.Translate, t("Translate", "Traducir"), Modifier.size(16.dp), tint = Ink.Accent)
             }
             TextButton(
                 onClick = { onCopy(currentSelection.text) },
@@ -1644,9 +1790,11 @@ private fun PdfReaderSettingsSheet(
     prefs: AppPreferences,
     dimming: Float,
     highlightColor: Int,
+    drawingColor: Int,
     onMode: (ReadingMode) -> Unit,
     onPageTheme: (PageTheme) -> Unit,
     onHighlightColor: (Int) -> Unit,
+    onDrawingColor: (Int) -> Unit,
     onDimmingChange: (Float) -> Unit,
     onDimmingFinished: () -> Unit,
     onTapZones: (Boolean) -> Unit,
@@ -1674,6 +1822,14 @@ private fun PdfReaderSettingsSheet(
             HighlighterColorPicker(
                 selectedArgb = highlightColor,
                 onColorSelected = onHighlightColor,
+            )
+
+            Spacer(Modifier.height(18.dp))
+            Text(t("Drawing pen color", "Color del lápiz"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            DrawingColorPicker(
+                selectedArgb = drawingColor,
+                onColorSelected = onDrawingColor,
             )
 
             Spacer(Modifier.height(18.dp))

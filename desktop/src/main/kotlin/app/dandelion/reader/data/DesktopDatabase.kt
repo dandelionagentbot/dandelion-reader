@@ -23,6 +23,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     private val sessionsSignal = MutableStateFlow(0L)
     private val bookmarksSignal = MutableStateFlow(0L)
     private val highlightsSignal = MutableStateFlow(0L)
+    private val drawingsSignal = MutableStateFlow(0L)
     private val mangaSignal = MutableStateFlow(0L)
 
     init {
@@ -176,6 +177,23 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
         st.execute("CREATE INDEX IF NOT EXISTS index_pdf_highlights_bookId ON pdf_highlights(bookId)")
         st.execute("CREATE INDEX IF NOT EXISTS index_pdf_highlights_bookId_page ON pdf_highlights(bookId, page)")
+
+        st.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pdf_drawings (
+                id TEXT PRIMARY KEY NOT NULL,
+                bookId TEXT NOT NULL,
+                page INTEGER NOT NULL,
+                colorArgb INTEGER NOT NULL,
+                strokeWidth REAL NOT NULL DEFAULT 0.004,
+                pointsJson TEXT NOT NULL,
+                anchorFraction REAL NOT NULL DEFAULT 0,
+                createdAt INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        st.execute("CREATE INDEX IF NOT EXISTS index_pdf_drawings_bookId ON pdf_drawings(bookId)")
+        st.execute("CREATE INDEX IF NOT EXISTS index_pdf_drawings_bookId_page ON pdf_drawings(bookId, page)")
 
         st.execute(
             """
@@ -546,6 +564,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         conn.prepareStatement("DELETE FROM downloads WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_bookmarks WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_highlights WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        conn.prepareStatement("DELETE FROM pdf_drawings WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_page_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_crop_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
     }
@@ -815,6 +834,84 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             ps.setString(1, bookId)
             ps.executeUpdate()
         }
+    }
+
+    fun observeDrawings(bookId: String): Flow<List<PdfDrawingEntity>> = drawingsSignal
+        .mapLatest { withContext(Dispatchers.IO) { queryDrawings(bookId) } }
+
+    fun queryDrawings(bookId: String): List<PdfDrawingEntity> = dbRead {
+        conn.prepareStatement("SELECT * FROM pdf_drawings WHERE bookId = ? ORDER BY page ASC, createdAt ASC").use { ps ->
+            ps.setString(1, bookId)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<PdfDrawingEntity>()
+                while (rs.next()) {
+                    out += PdfDrawingEntity(
+                        id = rs.getString("id"),
+                        bookId = rs.getString("bookId"),
+                        page = rs.getInt("page"),
+                        colorArgb = rs.getInt("colorArgb"),
+                        strokeWidth = rs.getFloat("strokeWidth"),
+                        pointsJson = rs.getString("pointsJson"),
+                        anchorFraction = rs.getFloat("anchorFraction"),
+                        createdAt = rs.getLong("createdAt"),
+                    )
+                }
+                out
+            }
+        }
+    }
+
+    fun putDrawing(drawing: PdfDrawingEntity) = dbWrite(drawingsSignal) {
+        val sql = """
+            INSERT INTO pdf_drawings (id, bookId, page, colorArgb, strokeWidth, pointsJson, anchorFraction, createdAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                colorArgb=excluded.colorArgb, strokeWidth=excluded.strokeWidth,
+                pointsJson=excluded.pointsJson, anchorFraction=excluded.anchorFraction
+        """.trimIndent()
+        conn.prepareStatement(sql).use { ps ->
+            ps.setString(1, drawing.id)
+            ps.setString(2, drawing.bookId)
+            ps.setInt(3, drawing.page)
+            ps.setInt(4, drawing.colorArgb)
+            ps.setFloat(5, drawing.strokeWidth)
+            ps.setString(6, drawing.pointsJson)
+            ps.setFloat(7, drawing.anchorFraction)
+            ps.setLong(8, drawing.createdAt)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteDrawing(id: String) = dbWrite(drawingsSignal) {
+        conn.prepareStatement("DELETE FROM pdf_drawings WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteDrawingsForPage(bookId: String, page: Int) = dbWrite(drawingsSignal) {
+        conn.prepareStatement("DELETE FROM pdf_drawings WHERE bookId = ? AND page = ?").use { ps ->
+            ps.setString(1, bookId)
+            ps.setInt(2, page)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteDrawingsForBook(bookId: String) = dbWrite(drawingsSignal) {
+        conn.prepareStatement("DELETE FROM pdf_drawings WHERE bookId = ?").use { ps ->
+            ps.setString(1, bookId)
+            ps.executeUpdate()
+        }
+    }
+
+    fun queryAnnotationSummary(bookId: String): BookAnnotationSummary = dbRead {
+        val hls = queryHighlights(bookId)
+        val drs = queryDrawings(bookId)
+        BookAnnotationSummary(
+            highlightCount = hls.size,
+            commentCount = hls.count { it.comment.isNotBlank() },
+            drawingCount = drs.size,
+        )
     }
 
     fun getPageCache(bookId: String): PdfPageCacheEntity? = dbRead {
