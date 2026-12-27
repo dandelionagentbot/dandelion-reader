@@ -135,6 +135,8 @@ fun DesktopPdfReader(
     initialTranslateDetectedLangOverride: String? = null,
     initialDrawingToolActive: Boolean = false,
     initialShowExportDialog: Boolean = false,
+    initialExpandHighlighterSpectrum: Boolean = false,
+    initialExpandDrawingSpectrum: Boolean = false,
     initialAiStateOverride: ReaderAiState? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
@@ -738,12 +740,12 @@ fun DesktopPdfReader(
             modifier = Modifier.width(56.dp).fillMaxHeight(),
         ) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(vertical = 10.dp),
+                modifier = Modifier.fillMaxSize().padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 ReaderRailIconButton(Symbols.Back, t("Back to library (Esc)", "Volver a la biblioteca (Esc)"), onClick = onClose)
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp), color = Ink.Line)
                 ReaderRailIconButton(
                     icon = Symbols.Toc,
                     tooltip = t("Table of Contents", "Índice"),
@@ -757,7 +759,7 @@ fun DesktopPdfReader(
                     onClick = { toggleLeftTab(ReaderLeftTab.BOOKMARKS) },
                 )
                 ReaderRailIconButton(
-                    icon = Symbols.Highlighter,
+                    icon = Symbols.HighlightsList,
                     tooltip = t("Highlights", "Resaltados"),
                     active = leftPanelOpen && leftTab == ReaderLeftTab.HIGHLIGHTS,
                     onClick = { toggleLeftTab(ReaderLeftTab.HIGHLIGHTS) },
@@ -777,8 +779,8 @@ fun DesktopPdfReader(
                 // AI Assistant conversation button — always shown on desktop left sidebar
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(if (leftPanelOpen && leftTab == ReaderLeftTab.AI) Ink.Raised else Color.Transparent)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable { toggleLeftTab(ReaderLeftTab.AI) },
@@ -794,7 +796,7 @@ fun DesktopPdfReader(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(5.dp)
+                                .padding(4.dp)
                                 .size(6.dp)
                                 .clip(CircleShape)
                                 .background(Ink.Accent)
@@ -803,96 +805,44 @@ fun DesktopPdfReader(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = Ink.Line)
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp), color = Ink.Line)
 
-                // Quick highlighter pen toggle with live active color indicator
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (highlighterToolActive) Color(highlightColor).copy(alpha = 0.22f) else Color.Transparent)
-                        .border(
-                            width = if (highlighterToolActive) 1.dp else 0.dp,
-                            color = if (highlighterToolActive) Color(highlightColor).copy(alpha = 0.75f) else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
-                        )
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable {
-                            highlighterToolActive = !highlighterToolActive
-                            if (highlighterToolActive) {
-                                drawingToolActive = false
-                                drawingEraserActive = false
-                            }
-                            toastMessage = if (highlighterToolActive) {
-                                tr("Highlighter pen: On (drag text to highlight)", "Resaltador: Activado (arrastra texto para resaltar)")
-                            } else {
-                                tr("Highlighter pen: Off", "Resaltador: Desactivado")
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Symbols.Highlighter,
-                        contentDescription = t("Toggle highlighter pen", "Activar resaltador"),
-                        tint = if (highlighterToolActive) Color(highlightColor) else Ink.Muted,
-                        modifier = Modifier.size(19.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(5.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(PdfHighlightColors.sanitizeColor(highlightColor)))
-                            .border(0.6.dp, Ink.Surface, CircleShape),
-                    )
-                }
-
-                // Quick drawing pen toggle with live active ink color indicator
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (drawingToolActive) Color(drawingColor).copy(alpha = 0.20f) else Color.Transparent)
-                        .border(
-                            width = if (drawingToolActive) 1.dp else 0.dp,
-                            color = if (drawingToolActive) Color(drawingColor).copy(alpha = 0.75f) else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
-                        )
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable {
-                            drawingToolActive = !drawingToolActive
+                // Fixed, always-shown Highlighter & Drawing Pen tools
+                DesktopReaderAnnotationRailButtons(
+                    highlighterActive = highlighterToolActive,
+                    highlightColorArgb = highlightColor,
+                    onToggleHighlighter = {
+                        highlighterToolActive = !highlighterToolActive
+                        if (highlighterToolActive) {
+                            drawingToolActive = false
                             drawingEraserActive = false
-                            if (drawingToolActive) {
-                                highlighterToolActive = false
-                                selectedText = null
-                                selectedBounds = null
-                                activeHighlight = null
-                            }
-                            toastMessage = if (drawingToolActive) {
-                                tr("Draw mode: On", "Modo dibujo: Activado")
-                            } else {
-                                tr("Draw mode: Off", "Modo dibujo: Desactivado")
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Symbols.Draw,
-                        contentDescription = t("Toggle drawing tool", "Activar herramienta de dibujo"),
-                        tint = if (drawingToolActive) Color(drawingColor) else Ink.Muted,
-                        modifier = Modifier.size(19.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(5.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(DrawingColors.sanitizeColor(drawingColor)))
-                            .border(0.6.dp, Ink.Surface, CircleShape),
-                    )
-                }
+                        }
+                        toastMessage = if (highlighterToolActive) {
+                            tr("Highlighter pen: On (drag text to highlight)", "Resaltador: Activado (arrastra texto para resaltar)")
+                        } else {
+                            tr("Highlighter pen: Off", "Resaltador: Desactivado")
+                        }
+                    },
+                    drawingActive = drawingToolActive,
+                    drawingColorArgb = drawingColor,
+                    onToggleDrawing = {
+                        drawingToolActive = !drawingToolActive
+                        drawingEraserActive = false
+                        if (drawingToolActive) {
+                            highlighterToolActive = false
+                            selectedText = null
+                            selectedBounds = null
+                            activeHighlight = null
+                        }
+                        toastMessage = if (drawingToolActive) {
+                            tr("Draw mode: On", "Modo dibujo: Activado")
+                        } else {
+                            tr("Draw mode: Off", "Modo dibujo: Desactivado")
+                        }
+                    },
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp), color = Ink.Line)
 
                 // Quick mode cycle
                 val modeIcon = when (mode) {
@@ -1278,108 +1228,120 @@ fun DesktopPdfReader(
                         ReaderLeftTab.DISPLAY -> {
                             Column(
                                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                Text(t("Reading mode", "Modo de lectura"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                                ReaderModeSegmentedGrid(
-                                    selected = mode,
-                                    onSelect = { m ->
-                                        mode = m
-                                        onUpdatePreferences { it.copy(mode = m) }
-                                    },
-                                )
-
-                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                                Text(t("Page appearance", "Aspecto de página"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                                ReaderPageThemeTray(
-                                    selected = pageTheme,
-                                    onSelect = { pt ->
-                                        pageTheme = pt
-                                        onUpdatePreferences { it.copy(pageTheme = pt) }
-                                    },
-                                )
-
-                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                                Text(t("Highlighter color", "Color del resaltador"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                                HighlighterColorPicker(
-                                    selectedArgb = highlightColor,
-                                    onColorSelected = { argb ->
-                                        highlightColor = argb
-                                        onUpdatePreferences { it.copy(pdfHighlightColor = argb) }
-                                    },
-                                    paletteHeight = 96.dp,
-                                    compact = true,
-                                )
-
-                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                                Text(t("Drawing pen color", "Color del lápiz"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                                DrawingColorPicker(
-                                    selectedArgb = drawingColor,
-                                    onColorSelected = { argb ->
-                                        drawingColor = argb
-                                        onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
-                                    },
-                                    paletteHeight = 96.dp,
-                                    compact = true,
-                                )
-
-                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                                Text(t("Progress bar position", "Posición de la barra de progreso"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
-                                ReaderProgressBarPositionPicker(
-                                    selected = progressBarPosition,
-                                    onSelect = { pos ->
-                                        progressBarPosition = pos
-                                        onUpdatePreferences { it.copy(readerProgressBarPosition = pos) }
-                                    },
-                                )
-
-                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                                        Text("${(dimming * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                    }
-                                    ReaderSlimSlider(
-                                        value = dimming,
-                                        valueRange = 0f..0.65f,
-                                        onValueChange = {
-                                            dimming = it
-                                            onUpdatePreferences { p -> p.copy(pdfDimming = it) }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ReaderSettingsSectionHeader(t("Reading mode", "Modo de lectura"))
+                                    ReaderModeSegmentedGrid(
+                                        selected = mode,
+                                        onSelect = { m ->
+                                            mode = m
+                                            onUpdatePreferences { it.copy(mode = m) }
                                         },
                                     )
                                 }
 
-                                ReaderFlatSwitchRow(
-                                    title = t("Crop white margins", "Recortar márgenes blancos"),
-                                    checked = cropMargins,
-                                    onCheckedChange = {
-                                        cropMargins = it
-                                        onUpdatePreferences { p -> p.copy(cropMargins = it) }
-                                    },
-                                )
-                                ReaderFlatSwitchRow(
-                                    title = t("RTL double-page spreads", "Páginas dobles D→I"),
-                                    checked = doublePageRtl,
-                                    onCheckedChange = {
-                                        doublePageRtl = it
-                                        onUpdatePreferences { p -> p.copy(pdfDoublePageRtl = it) }
-                                    },
-                                )
-                                ReaderFlatSwitchRow(
-                                    title = t("Always-on Mini-HUD", "Mini-HUD siempre visible"),
-                                    checked = miniHud,
-                                    onCheckedChange = {
-                                        miniHud = it
-                                        onUpdatePreferences { p -> p.copy(readerMiniHud = it) }
-                                    },
-                                )
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
 
-                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ReaderSettingsSectionHeader(t("Page appearance", "Aspecto de página"))
+                                    ReaderPageThemeTray(
+                                        selected = pageTheme,
+                                        onSelect = { pt ->
+                                            pageTheme = pt
+                                            onUpdatePreferences { it.copy(pageTheme = pt) }
+                                        },
+                                    )
+                                }
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    ReaderSettingsSectionHeader(t("Annotations", "Anotaciones"))
+                                    HighlighterColorPicker(
+                                        selectedArgb = highlightColor,
+                                        onColorSelected = { argb ->
+                                            highlightColor = argb
+                                            onUpdatePreferences { it.copy(pdfHighlightColor = argb) }
+                                        },
+                                        title = t("Highlighter", "Resaltador"),
+                                        paletteHeight = 92.dp,
+                                        compact = true,
+                                        initialExpanded = initialExpandHighlighterSpectrum,
+                                    )
+                                    DrawingColorPicker(
+                                        selectedArgb = drawingColor,
+                                        onColorSelected = { argb ->
+                                            drawingColor = argb
+                                            onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
+                                        },
+                                        title = t("Drawing pen", "Lápiz de dibujo"),
+                                        paletteHeight = 92.dp,
+                                        compact = true,
+                                        initialExpanded = initialExpandDrawingSpectrum,
+                                    )
+                                }
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ReaderSettingsSectionHeader(t("Progress bar", "Barra de progreso"))
+                                    ReaderProgressBarPositionPicker(
+                                        selected = progressBarPosition,
+                                        onSelect = { pos ->
+                                            progressBarPosition = pos
+                                            onUpdatePreferences { it.copy(readerProgressBarPosition = pos) }
+                                        },
+                                    )
+                                }
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ReaderSettingsSectionHeader(t("Display & comfort", "Pantalla y lectura"))
+                                    Spacer(Modifier.height(2.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                            Text("${(dimming * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                                        }
+                                        ReaderSlimSlider(
+                                            value = dimming,
+                                            valueRange = 0f..0.65f,
+                                            onValueChange = {
+                                                dimming = it
+                                                onUpdatePreferences { p -> p.copy(pdfDimming = it) }
+                                            },
+                                        )
+                                    }
+
+                                    ReaderFlatSwitchRow(
+                                        title = t("Crop white margins", "Recortar márgenes blancos"),
+                                        checked = cropMargins,
+                                        onCheckedChange = {
+                                            cropMargins = it
+                                            onUpdatePreferences { p -> p.copy(cropMargins = it) }
+                                        },
+                                    )
+                                    ReaderFlatSwitchRow(
+                                        title = t("RTL double-page spreads", "Páginas dobles D→I"),
+                                        checked = doublePageRtl,
+                                        onCheckedChange = {
+                                            doublePageRtl = it
+                                            onUpdatePreferences { p -> p.copy(pdfDoublePageRtl = it) }
+                                        },
+                                    )
+                                    ReaderFlatSwitchRow(
+                                        title = t("Always-on Mini-HUD", "Mini-HUD siempre visible"),
+                                        checked = miniHud,
+                                        onCheckedChange = {
+                                            miniHud = it
+                                            onUpdatePreferences { p -> p.copy(readerMiniHud = it) }
+                                        },
+                                    )
+                                }
+
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
 
                                 DesktopActionRow(
                                     label = t("Jump to page…", "Ir a la página…"),

@@ -284,6 +284,7 @@ fun main(args: Array<String>) {
                     onClose = {},
                     initialLeftPanelTab = ReaderLeftTab.DISPLAY,
                     initialLeftPanelOpen = true,
+                    initialExpandHighlighterSpectrum = true,
                 )
             }
         }

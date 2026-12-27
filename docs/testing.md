@@ -45,18 +45,18 @@ python3 tools/calibre_fixture_server.py --port 8765
 
 On an emulator, connect to `http://10.0.2.2:8765/calibre`, with `reader` / `test-password`, explicitly approving HTTP. This server exists only for verification; no fixture endpoint or credentials enter production builds.
 
-## Verification record (v3.11.0)
+## Verification record (v3.11.1)
 
 Verified on **2026-12-27** using Linux x64, JDK 21 (Desktop) / JDK 17 target (Android), Android SDK/Build Tools 36, and the checked-in Gradle wrapper.
 
 | Check | Result |
 | --- | --- |
 | Android JUnit/Robolectric suite (`:app:testDebugUnitTest`) | **213 passed** across 30 suites (incl. `V3110FeaturesTest`: keyless translation fallback chain, drawing codec/colors, Room v10→v11 migration, PDF & EPUB annotated export); 0 failures, 0 errors, 0 skipped |
-| Desktop JVM test suite (`:desktop:test`) | **47 passed** across 5 suites (incl. `DesktopV3110Test`: `pdf_drawings` DB & summaries, preference persistence, PDFium-verified annotated PDF & EPUB export, raw byte equality, Skiko UI renders); 0 failures, 0 errors, 0 skipped |
+| Desktop JVM test suite (`:desktop:test`) | **47 passed** across 5 suites (incl. `DesktopV3110Test`: `pdf_drawings` DB & summaries, preference persistence, distinct Highlighter/Draw/HighlightsList icons, borderless color pickers, PDFium-verified annotated PDF & EPUB export, raw byte equality); 0 failures, 0 errors, 0 skipped |
 | Android lint (`:app:lintDebug`) | **0 errors** |
 | Desktop Windows staging (`:desktop:stageWindowsLibs`) | Verified 96 staged Windows runtime JARs |
-| Desktop visual inspection (`:desktop:renderScreenshots`) | **27/27** high-resolution screenshots rendered and visually inspected (incl. `24-pdf-translate-panel.png`, `25-pdf-drawing-mode.png`, `26-export-annotations-prompt.png`, `27-epub-annotations-and-drawings.png`) |
-| Live Android 16 emulator verification (`T3_Pixel_8`, API 36, 1080×2400) | Verified live Room v10→v11 migration, PDF & EPUB text selection with **Translate** button, Google-Translate-style split panel with live keyless translation (`English (auto) → Spanish`) and cross-reader language persistence, **Drawing pen color** picker in Reader Settings, freehand PDF & EPUB drawing + undo + persistence, and **Export PDF / Export EPUB** choice prompt writing annotated `.pdf` and `.epub` files cleanly to `Downloads/Dandelion` |
-| Release artifacts (`v3.11.0`) | Signed R8-minified Android `.apk` (smoke-tested live on Android 16), Linux `.AppImage`, Linux `.deb`, Windows `.exe` installer, and `SHA256SUMS` |
+| Desktop visual inspection (`:desktop:renderScreenshots`) | **27/27** high-resolution screenshots rendered and visually inspected (verifying distinct broad chisel-marker Highlighter vs. upright fountain-pen-nib Drawing icons pinned permanently on every PDF & EPUB left sidebar, containerless color pickers with expandable custom HSV wheel, and refined Display settings) |
+| Live Android 16 emulator verification (`T3_Pixel_8`, API 36, 1080×2400) | Verified distinct fountain-pen nib icon in reader top bar, redesigned containerless Reader Settings sheet (both collapsed and expanded inline HSV spectrum), live keyless translation (`English (auto) → Spanish`), freehand PDF & EPUB drawing + undo, and annotated PDF & EPUB export to `Downloads/Dandelion` |
+| Release artifacts (`v3.11.1`) | Signed R8-minified Android `.apk` (smoke-tested live on Android 16), Linux `.AppImage`, Linux `.deb`, Windows `.exe` installer, and `SHA256SUMS` |
 
 **Scope notes:** Desktop native installers are verified on Linux x64 (`.AppImage` and `.deb`) and cross-staged/compiled for Windows x64 (`.exe` via Go installer stub + bundled Temurin JRE + PDFium natives). Physical high-refresh-rate phone frame timing, One UI icon masking, and private live Calibre-Web/Suwayomi server logins remain outside automated emulator scope. Password-protected PDFs require an unprotected copy.

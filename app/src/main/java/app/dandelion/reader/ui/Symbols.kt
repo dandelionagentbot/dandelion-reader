@@ -59,7 +59,17 @@ object Symbols {
     val More by lazy { outline("More", "M12 6 H12.1 M12 12 H12.1 M12 18 H12.1") }
     val DoublePage by lazy { outline("Double page", "M3 5 H11 V19 H3 Z M13 5 H21 V19 H13 Z") }
     val Paper by lazy { outline("Paper mode", "M5 3 H19 Q20 3 20 4 V20 Q20 21 19 21 H5 Q4 21 4 20 V4 Q4 3 5 3 Z M12 3 V21 M4 12 H20") }
-    val Highlighter by lazy { outline("Highlighter", "M15.5 4.5 L19.5 8.5 L9.5 18.5 L4.5 19.5 L5.5 14.5 Z M13 7 L17 11 M4 21 H20") }
+    // Broad chisel-tip highlighter marker + stepped flat nib + horizontal highlight stroke
+    val Highlighter by lazy {
+        outline(
+            "Highlighter",
+            "M14.2 3.4 L20.2 9.4 L13.8 15.8 L7.8 9.8 Z " +
+                "M8.8 10.8 L4.4 15.2 V18.8 H8.0 L12.4 14.4 " +
+                "M3.5 21 H20.5",
+        )
+    }
+    // Vertical margin bar beside passage lines (dedicated Highlights list icon)
+    val HighlightsList by lazy { outline("Highlights list", "M4.5 5 V19 M9 6.5 H20 M9 12 H18 M9 17.5 H15.5") }
     val Comment by lazy { outline("Comment", "M5 5 H19 Q21 5 21 7 V15 Q21 17 19 17 H10 L6 20.5 V17 H5 Q3 17 3 15 V7 Q3 5 5 5 Z M8 9.5 H16 M8 13 H13") }
     val Webtoon by lazy { outline("Webtoon", "M6 2 H18 V8 H6 Z M6 10 H18 V16 H6 Z M6 18 H18 V22 H6 Z") }
     val Bell by lazy { outline("Notifications", "M18 8 A6 6 0 0 0 6 8 C6 15 3 17 3 17 H21 C21 17 18 15 18 8 M10 20 A2 2 0 0 0 14 20") }
@@ -112,7 +122,16 @@ object Symbols {
     val Terminal by lazy { outline("Python code", "M4 6 Q4 4 6 4 H18 Q20 4 20 6 V18 Q20 20 18 20 H6 Q4 20 4 18 Z M8 10 L11 12.5 L8 15 M13 15 H16.5") }
     val Translate by lazy { outline("Translate", "M4 6 H14 M9 4 V6 M12 6 C11 10 8.5 13.5 5 15.5 M6.5 9.5 C8 11.5 10.2 13.5 13 15 M13.5 20 L17 11 L20.5 20 M14.8 17 H19.2") }
     val Swap by lazy { outline("Swap languages", "M5 8 H19 M15.5 4.5 L19 8 L15.5 11.5 M19 16 H5 M8.5 12.5 L5 16 L8.5 19.5") }
-    val Draw by lazy { outline("Draw", "M16.5 3.5 L20.5 7.5 L9.5 18.5 L4.5 19.5 L5.5 14.5 Z M14 6 L18 10 M3.5 21 C6 19.5 8.5 22 11 20.5 C13.5 19 16 22 20 20") }
+    // Upright symmetrical fountain-pen nib with ink slit, breather hole, and base collar
+    val Draw by lazy {
+        outline(
+            "Draw",
+            "M8.5 17.5 L5.5 11.2 L12 2.8 L18.5 11.2 L15.5 17.5 " +
+                "M7.5 17.5 H16.5 V21 H7.5 Z " +
+                "M12 2.8 V11.2 " +
+                "M13.6 12.8 A1.6 1.6 0 1 1 10.4 12.8 A1.6 1.6 0 1 1 13.6 12.8",
+        )
+    }
     val Eraser by lazy { outline("Eraser", "M15.2 4.8 L20.2 9.8 Q21 10.6 20.2 11.4 L12.4 19.2 Q11.6 20 10.5 20 H6.5 L3.8 17.3 Q3 16.5 3.8 15.7 L13.6 4.8 Q14.4 4 15.2 4.8 Z M9 10.5 L14.5 16 M12.5 20 H20.5") }
     val Undo by lazy { outline("Undo", "M7 7 H14.5 A5.5 5.5 0 1 1 14.5 18 H9 M7 7 L10.5 3.5 M7 7 L10.5 10.5") }
 }
