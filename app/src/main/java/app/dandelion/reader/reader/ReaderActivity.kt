@@ -1805,34 +1805,64 @@ private fun PdfReaderSettingsSheet(
     dismiss: () -> Unit,
 ) {
     ReaderSheet(dismiss) {
-        Text(t("Reader settings", "Ajustes del lector"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            Text(t("Reading mode (saved for this book)", "Modo de lectura (guardado para este libro)"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
+        Text(
+            t("Reader settings", "Ajustes del lector"),
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp),
+        )
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            Text(
+                t("READING MODE", "MODO DE LECTURA"),
+                color = Ink.Muted.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Spacer(Modifier.height(8.dp))
             ModePicker(mode, onMode)
 
             Spacer(Modifier.height(18.dp))
-            Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
+            Text(
+                t("PAGE APPEARANCE", "ASPECTO DE PÁGINA"),
+                color = Ink.Muted.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Spacer(Modifier.height(8.dp))
             PageThemePicker(prefs.pageTheme, onPageTheme)
 
-            Spacer(Modifier.height(18.dp))
-            Text(t("Highlighter color", "Color del resaltador"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+
+            Text(
+                t("ANNOTATIONS", "ANOTACIONES"),
+                color = Ink.Muted.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Spacer(Modifier.height(12.dp))
             HighlighterColorPicker(
                 selectedArgb = highlightColor,
                 onColorSelected = onHighlightColor,
+                title = t("Highlighter", "Resaltador"),
             )
 
-            Spacer(Modifier.height(18.dp))
-            Text(t("Drawing pen color", "Color del lápiz"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
             DrawingColorPicker(
                 selectedArgb = drawingColor,
                 onColorSelected = onDrawingColor,
+                title = t("Drawing pen", "Lápiz de dibujo"),
             )
 
-            Spacer(Modifier.height(18.dp))
+            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+
+            Text(
+                t("DISPLAY & COMFORT", "PANTALLA Y LECTURA"),
+                color = Ink.Muted.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                 Text("${(dimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -1844,7 +1874,7 @@ private fun PdfReaderSettingsSheet(
                 valueRange = 0f..0.75f,
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.pdfTapZones, onTapZones)
             ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), prefs.cropMargins, onCropMargins)
             ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.pdfDoublePageLandscape, onDoublePageLandscape)

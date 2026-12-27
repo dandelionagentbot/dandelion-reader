@@ -300,7 +300,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.11.0"
+            packageVersion = "3.11.1"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs/EPUBs, Shelfmark) and Manga (Local Mihon Extensions & Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

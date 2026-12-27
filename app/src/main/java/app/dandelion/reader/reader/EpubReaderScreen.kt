@@ -1685,30 +1685,41 @@ fun AndroidEpubReaderScreen(
                     }
                 }
 
-                // Brightness dimming (unified with PDF)
-                Spacer(Modifier.height(18.dp))
-                Text(t("Highlighter color", "Color del resaltador"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+
+                Text(
+                    t("ANNOTATIONS", "ANOTACIONES"),
+                    color = Ink.Muted.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Spacer(Modifier.height(12.dp))
                 HighlighterColorPicker(
                     selectedArgb = highlightColorPreview ?: preferences.pdfHighlightColor,
                     onColorSelected = { argb ->
                         highlightColorPreview = argb
                         vm.setHighlightColor(argb)
                     },
+                    title = t("Highlighter", "Resaltador"),
                 )
 
-                Spacer(Modifier.height(18.dp))
-                Text(t("Drawing pen color", "Color del lápiz"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(16.dp))
                 DrawingColorPicker(
                     selectedArgb = drawingColorPreview ?: preferences.pdfDrawingColor,
                     onColorSelected = { argb ->
                         drawingColorPreview = argb
                         vm.setDrawingColor(argb)
                     },
+                    title = t("Drawing pen", "Lápiz de dibujo"),
                 )
 
-                Spacer(Modifier.height(18.dp))
+                HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+
+                Text(
+                    t("DISPLAY & COMFORT", "PANTALLA Y LECTURA"),
+                    color = Ink.Muted.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
                     Text("${(effectiveDim * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)

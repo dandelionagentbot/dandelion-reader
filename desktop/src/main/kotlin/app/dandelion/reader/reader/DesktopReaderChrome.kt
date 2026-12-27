@@ -1,5 +1,6 @@
 package app.dandelion.reader.reader
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -365,8 +366,25 @@ private fun SlimVerticalScrubber(
     }
 }
 
+/** Quiet editorial section eyebrow for Reader Display settings. */
+@Composable
+fun ReaderSettingsSectionHeader(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text.uppercase(),
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.85.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Ink.Muted.copy(alpha = 0.82f),
+        modifier = modifier,
+    )
+}
+
 /**
- * Clean Android-style flat 2x2 segmented tray for ReadingMode (zero individual bordered pills).
+ * Refined hairline-framed 2x2 segmented tray for ReadingMode.
  */
 @Composable
 fun ReaderModeSegmentedGrid(
@@ -379,7 +397,8 @@ fun ReaderModeSegmentedGrid(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
+            .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
             .padding(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -397,10 +416,15 @@ fun ReaderModeSegmentedGrid(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .background(if (active) Ink.Surface else Color.Transparent)
+                            .border(
+                                width = if (active) 0.75.dp else 0.dp,
+                                color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
+                                shape = RoundedCornerShape(7.dp),
+                            )
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(mode) }
-                            .padding(horizontal = 8.dp, vertical = 9.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -409,7 +433,7 @@ fun ReaderModeSegmentedGrid(
                         Text(
                             text = mode.localizedLabel(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Ink.Accent else Ink.Muted,
+                            color = if (active) Ink.Text else Ink.Muted,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -422,7 +446,7 @@ fun ReaderModeSegmentedGrid(
 }
 
 /**
- * Clean Android-style flat segmented swatch tray for PDF PageTheme (zero individual bordered pills).
+ * Refined hairline-framed segmented swatch tray for PageTheme.
  */
 @Composable
 fun ReaderPageThemeTray(
@@ -433,7 +457,8 @@ fun ReaderPageThemeTray(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
+            .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -445,7 +470,12 @@ fun ReaderPageThemeTray(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .background(if (active) Ink.Surface else Color.Transparent)
+                    .border(
+                        width = if (active) 0.75.dp else 0.dp,
+                        color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
+                        shape = RoundedCornerShape(7.dp),
+                    )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { onSelect(theme) }
                     .padding(vertical = 8.dp, horizontal = 2.dp),
@@ -462,7 +492,7 @@ fun ReaderPageThemeTray(
                 Text(
                     text = theme.localizedLabel(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (active) Ink.Accent else Ink.Muted,
+                    color = if (active) Ink.Text else Ink.Muted,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -609,7 +639,8 @@ fun ReaderProgressBarPositionPicker(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
+            .background(Ink.Raised.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
             .padding(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -628,7 +659,12 @@ fun ReaderProgressBarPositionPicker(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .background(if (active) Ink.Surface else Color.Transparent)
+                            .border(
+                                width = if (active) 0.75.dp else 0.dp,
+                                color = if (active) Ink.Accent.copy(alpha = 0.55f) else Color.Transparent,
+                                shape = RoundedCornerShape(7.dp),
+                            )
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(pos) }
                             .padding(horizontal = 6.dp, vertical = 7.dp),
@@ -637,7 +673,7 @@ fun ReaderProgressBarPositionPicker(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Ink.Accent else Ink.Muted,
+                            color = if (active) Ink.Text else Ink.Muted,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false,
@@ -671,7 +707,7 @@ fun ReaderSlimSlider(
     )
 }
 
-/** Clean flat reader toggle row matching Android's ReaderSettingsSwitchRow. */
+/** Clean flat reader toggle row with a sleek desktop-proportioned toggle switch. */
 @Composable
 fun ReaderFlatSwitchRow(
     title: String,
@@ -679,12 +715,14 @@ fun ReaderFlatSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
 ) {
+    val thumbOffset by animateDpAsState(targetValue = if (checked) 15.dp else 2.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 6.dp),
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 10.dp)) {
@@ -693,7 +731,27 @@ fun ReaderFlatSwitchRow(
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
             }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Box(
+            modifier = Modifier
+                .width(34.dp)
+                .height(19.dp)
+                .clip(CircleShape)
+                .background(if (checked) Ink.Accent else Ink.Raised)
+                .border(
+                    width = 0.6.dp,
+                    color = if (checked) Ink.Accent else Ink.Line,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .size(15.dp)
+                    .clip(CircleShape)
+                    .background(if (checked) Ink.OnAccent else Ink.Muted.copy(alpha = 0.85f)),
+            )
+        }
     }
 }
 
@@ -804,8 +862,8 @@ internal fun ReaderRailIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(36.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(if (active) Ink.Raised else Color.Transparent)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick),
@@ -816,6 +874,88 @@ internal fun ReaderRailIconButton(
             contentDescription = tooltip,
             tint = if (active) Ink.Accent else Ink.Muted,
             modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+/**
+ * Fixed, always-visible Highlighter & Drawing Pen rail buttons shared across Desktop PDF & EPUB readers.
+ * Uses distinct broad chisel-marker ([Symbols.Highlighter]) vs upright fountain-pen nib ([Symbols.Draw])
+ * icons with live color indicator dots.
+ */
+@Composable
+internal fun DesktopReaderAnnotationRailButtons(
+    highlighterActive: Boolean,
+    highlightColorArgb: Int,
+    onToggleHighlighter: () -> Unit,
+    drawingActive: Boolean,
+    drawingColorArgb: Int,
+    onToggleDrawing: () -> Unit,
+) {
+    val cleanHl = PdfHighlightColors.sanitizeColor(highlightColorArgb)
+    val cleanDr = DrawingColors.sanitizeColor(drawingColorArgb)
+
+    // Fixed Highlighter pen tool button
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (highlighterActive) Color(cleanHl).copy(alpha = 0.20f) else Color.Transparent)
+            .border(
+                width = if (highlighterActive) 1.dp else 0.dp,
+                color = if (highlighterActive) Color(cleanHl).copy(alpha = 0.78f) else Color.Transparent,
+                shape = RoundedCornerShape(9.dp),
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onToggleHighlighter),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Symbols.Highlighter,
+            contentDescription = t("Toggle highlighter pen", "Activar resaltador"),
+            tint = if (highlighterActive) Color(cleanHl) else Ink.Muted,
+            modifier = Modifier.size(19.dp),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(4.dp)
+                .size(6.5.dp)
+                .clip(CircleShape)
+                .background(Color(cleanHl))
+                .border(0.6.dp, Ink.Surface, CircleShape),
+        )
+    }
+
+    // Fixed Drawing pen tool button
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (drawingActive) Color(cleanDr).copy(alpha = 0.20f) else Color.Transparent)
+            .border(
+                width = if (drawingActive) 1.dp else 0.dp,
+                color = if (drawingActive) Color(cleanDr).copy(alpha = 0.78f) else Color.Transparent,
+                shape = RoundedCornerShape(9.dp),
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onToggleDrawing),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Symbols.Draw,
+            contentDescription = t("Toggle drawing tool", "Activar herramienta de dibujo"),
+            tint = if (drawingActive) Color(cleanDr) else Ink.Muted,
+            modifier = Modifier.size(19.dp),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(4.dp)
+                .size(6.5.dp)
+                .clip(CircleShape)
+                .background(Color(cleanDr))
+                .border(0.6.dp, Ink.Surface, CircleShape),
         )
     }
 }

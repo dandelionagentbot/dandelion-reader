@@ -266,15 +266,27 @@ class DesktopV3110Test {
             scene.close()
         }
 
-        val pickerScene = ImageComposeScene(width = 420, height = 340, density = Density(1f)) {
+        val pickerScene = ImageComposeScene(width = 420, height = 420, density = Density(1f)) {
             DesktopDandelionTheme(theme = AppTheme.GREEN) {
                 DrawingColorPicker(
                     selectedArgb = DrawingColors.DEFAULT_COLOR,
                     onColorSelected = {},
+                    title = "Drawing pen",
+                    initialExpanded = true,
                     modifier = Modifier.padding(16.dp),
                 )
             }
         }
+        assertNotEquals(
+            "Highlighter and Draw icons must be distinct",
+            app.dandelion.reader.ui.Symbols.Highlighter,
+            app.dandelion.reader.ui.Symbols.Draw,
+        )
+        assertNotEquals(
+            "Highlighter and HighlightsList icons must be distinct",
+            app.dandelion.reader.ui.Symbols.Highlighter,
+            app.dandelion.reader.ui.Symbols.HighlightsList,
+        )
         try {
             val png = pickerScene.render(0L).encodeToData(EncodedImageFormat.PNG)?.bytes
             assertNotNull(png)
