@@ -296,7 +296,12 @@ compose.desktop {
             "-XX:G1PeriodicGCInterval=15000",
             "-XX:SoftRefLRUPolicyMSPerMB=50",
             "-Dskiko.gpu.resourceCacheLimit=67108864",
+            "-Xrs",
+            "-XX:-CreateCoredumpOnCrash",
         )
+        if (System.getProperty("os.name", "").lowercase().contains("linux")) {
+            jvmArgs += "-XX:ErrorFile=/tmp/dandelion-reader-hs_err_pid%p.log"
+        }
         providers.gradleProperty("desktopJavaHome").orNull?.takeIf { it.isNotBlank() }?.let { customJdk ->
             javaHome = customJdk
         }
@@ -304,7 +309,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.12.0"
+            packageVersion = "3.12.1"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs/EPUBs, Shelfmark) and Manga (Local Mihon Extensions & Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"

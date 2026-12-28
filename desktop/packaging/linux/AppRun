@@ -2,6 +2,45 @@
 set -eu
 HERE="$(dirname "$(readlink -f "$0")")"
 
+# Preserve relative CLI file arguments before leaving the caller's working directory.
+ORIG_PWD="$(pwd)"
+if [ "$#" -gt 0 ]; then
+    i=0
+    argc="$#"
+    while [ "$i" -lt "$argc" ]; do
+        arg="$1"
+        shift
+        case "$arg" in
+            /*|-*|file:*|*://*)
+                set -- "$@" "$arg"
+                ;;
+            *)
+                if [ -e "$ORIG_PWD/$arg" ]; then
+                    set -- "$@" "$ORIG_PWD/$arg"
+                else
+                    set -- "$@" "$arg"
+                fi
+                ;;
+        esac
+        i=$((i + 1))
+    done
+fi
+
+# Never run the JVM with a user's document folder as its working directory so HotSpot
+# cannot drop hs_err_pid*.log or fallback files alongside their documents.
+if [ -n "${XDG_DATA_HOME:-}" ]; then
+    APP_LOG_DIR="${XDG_DATA_HOME}/DandelionReader/logs"
+elif [ -n "${HOME:-}" ]; then
+    APP_LOG_DIR="${HOME}/.local/share/DandelionReader/logs"
+else
+    APP_LOG_DIR="${TMPDIR:-/tmp}"
+fi
+if mkdir -p "$APP_LOG_DIR" 2>/dev/null; then
+    cd "$APP_LOG_DIR" 2>/dev/null || cd "${TMPDIR:-/tmp}" 2>/dev/null || true
+else
+    cd "${TMPDIR:-/tmp}" 2>/dev/null || true
+fi
+
 # Skiko's bundled libskiko-linux-x64.so statically links FreeType and exports global
 # FT_* symbols, which collide with the host system's GTK/Cairo/Pango libraries if loaded
 # in-process. Preload the host's libfreetype.so.6 so system libraries resolve their own

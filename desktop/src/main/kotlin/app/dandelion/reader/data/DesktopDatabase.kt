@@ -19,6 +19,8 @@ import java.sql.ResultSet
 class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     private val lock = Any()
     private val conn: SqlConnection
+    @Volatile private var closed = false
+    val isClosed: Boolean get() = closed
     private val booksSignal = MutableStateFlow(0L)
     private val sessionsSignal = MutableStateFlow(0L)
     private val bookmarksSignal = MutableStateFlow(0L)
@@ -303,21 +305,50 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         )
     }
 
-    private fun <T> dbRead(block: () -> T): T = synchronized(lock) { block() }
-    private fun <T> dbWrite(signal: MutableStateFlow<Long>? = null, block: () -> T): T {
-        val result = synchronized(lock) { block() }
-        if (signal != null) signal.value = signal.value + 1L
+    private class QuerySnapshot<T>(val value: T)
+
+    private fun <T> observeQuery(signal: StateFlow<Long>, query: () -> T): Flow<T> = signal
+        .transformLatest {
+            if (closed) return@transformLatest
+            val snapshot = withContext(Dispatchers.IO) {
+                synchronized(lock) {
+                    if (closed || conn.isClosed) null else QuerySnapshot(query())
+                }
+            }
+            if (snapshot != null) emit(snapshot.value)
+        }
+
+    private fun <T> dbRead(closedDefault: T, block: () -> T): T = synchronized(lock) {
+        if (closed || conn.isClosed) return closedDefault
+        block()
+    }
+
+    private fun <T> dbWriteValue(signal: MutableStateFlow<Long>? = null, closedDefault: T, block: () -> T): T {
+        var wrote = false
+        val result = synchronized(lock) {
+            if (closed || conn.isClosed) return@synchronized closedDefault
+            wrote = true
+            block()
+        }
+        if (wrote && signal != null && !closed) signal.value = signal.value + 1L
         return result
+    }
+
+    private fun dbWrite(signal: MutableStateFlow<Long>? = null, block: () -> Unit) {
+        dbWriteValue(signal, Unit) {
+            block()
+            Unit
+        }
     }
 
     // -------------------------------------------------------------------------
     // Books, Progress, Downloads
     // -------------------------------------------------------------------------
 
-    fun observeBooks(libraryKey: String?): Flow<List<LibraryBook>> = booksSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryLibraryBooks(libraryKey) } }
+    fun observeBooks(libraryKey: String?): Flow<List<LibraryBook>> =
+        observeQuery(booksSignal) { queryLibraryBooks(libraryKey) }
 
-    fun queryLibraryBooks(libraryKey: String?): List<LibraryBook> = dbRead {
+    fun queryLibraryBooks(libraryKey: String?): List<LibraryBook> = dbRead(emptyList()) {
         val sql = if (libraryKey.isNullOrBlank()) {
             """
             SELECT b.*, p.page AS p_page, p.pageCount AS p_pageCount, p.offset AS p_offset,
@@ -354,14 +385,14 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun needsEpubSync(libraryKey: String): Boolean = dbRead {
+    fun needsEpubSync(libraryKey: String): Boolean = dbRead(false) {
         conn.prepareStatement("SELECT 1 FROM books WHERE libraryKey=? AND available=1 AND epubUrl IS NULL AND formats LIKE '%EPUB%' LIMIT 1").use { ps ->
             ps.setString(1, libraryKey)
             ps.executeQuery().use { it.next() }
         }
     }
 
-    fun getLibraryBook(bookId: String): LibraryBook? = dbRead {
+    fun getLibraryBook(bookId: String): LibraryBook? = dbRead(null) {
         val sql = """
             SELECT b.*, p.page AS p_page, p.pageCount AS p_pageCount, p.offset AS p_offset,
                    p.mode AS p_mode, p.started AS p_started, p.finished AS p_finished, p.lastRead AS p_lastRead,
@@ -377,7 +408,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun getBooksForLibrary(libraryKey: String): List<BookEntity> = dbRead {
+    fun getBooksForLibrary(libraryKey: String): List<BookEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM books WHERE libraryKey = ?").use { ps ->
             ps.setString(1, libraryKey)
             ps.executeQuery().use { rs ->
@@ -442,10 +473,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 }
                 conn.commit()
             } catch (e: Throwable) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw e
             } finally {
-                conn.autoCommit = prevAuto
+                runCatching { conn.autoCommit = prevAuto }
             }
         }
     }
@@ -467,7 +498,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     }
 
     fun notifyBooksChanged() {
-        booksSignal.value = booksSignal.value + 1L
+        if (!closed) booksSignal.value = booksSignal.value + 1L
     }
 
     fun updateLocalBookMetadata(
@@ -621,7 +652,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun getDownload(bookId: String): DownloadEntity? = dbRead {
+    fun getDownload(bookId: String): DownloadEntity? = dbRead(null) {
         conn.prepareStatement("SELECT * FROM downloads WHERE bookId = ?").use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
@@ -638,7 +669,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun getAllDownloads(): List<DownloadEntity> = dbRead {
+    fun getAllDownloads(): List<DownloadEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM downloads").use { ps ->
             ps.executeQuery().use { rs ->
                 val out = ArrayList<DownloadEntity>()
@@ -668,10 +699,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     // Reading Sessions, PDF Page/Crop Caches, Bookmarks
     // -------------------------------------------------------------------------
 
-    fun observeAllSessions(): Flow<List<ReadingSessionEntity>> = sessionsSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryAllSessions() } }
+    fun observeAllSessions(): Flow<List<ReadingSessionEntity>> =
+        observeQuery(sessionsSignal) { queryAllSessions() }
 
-    fun queryAllSessions(): List<ReadingSessionEntity> = dbRead {
+    fun queryAllSessions(): List<ReadingSessionEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM reading_sessions ORDER BY endedAt DESC").use { ps ->
             ps.executeQuery().use { rs ->
                 val out = ArrayList<ReadingSessionEntity>()
@@ -694,7 +725,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun recordSession(session: ReadingSessionEntity): Long = dbWrite(sessionsSignal) {
+    fun recordSession(session: ReadingSessionEntity): Long = dbWriteValue(sessionsSignal, 0L) {
         val sql = """
             INSERT INTO reading_sessions (bookId, bookTitle, startedAt, endedAt, durationMs, pagesRead, startPage, endPage, dayKey)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -718,10 +749,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         conn.createStatement().use { it.executeUpdate("DELETE FROM reading_sessions") }
     }
 
-    fun observeBookmarks(bookId: String): Flow<List<PdfBookmarkEntity>> = bookmarksSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryBookmarks(bookId) } }
+    fun observeBookmarks(bookId: String): Flow<List<PdfBookmarkEntity>> =
+        observeQuery(bookmarksSignal) { queryBookmarks(bookId) }
 
-    fun queryBookmarks(bookId: String): List<PdfBookmarkEntity> = dbRead {
+    fun queryBookmarks(bookId: String): List<PdfBookmarkEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM pdf_bookmarks WHERE bookId = ? ORDER BY page ASC").use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
@@ -761,10 +792,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeHighlights(bookId: String): Flow<List<PdfHighlightEntity>> = highlightsSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryHighlights(bookId) } }
+    fun observeHighlights(bookId: String): Flow<List<PdfHighlightEntity>> =
+        observeQuery(highlightsSignal) { queryHighlights(bookId) }
 
-    fun queryHighlights(bookId: String): List<PdfHighlightEntity> = dbRead {
+    fun queryHighlights(bookId: String): List<PdfHighlightEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM pdf_highlights WHERE bookId = ? ORDER BY page ASC, createdAt ASC").use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
@@ -836,10 +867,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeDrawings(bookId: String): Flow<List<PdfDrawingEntity>> = drawingsSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryDrawings(bookId) } }
+    fun observeDrawings(bookId: String): Flow<List<PdfDrawingEntity>> =
+        observeQuery(drawingsSignal) { queryDrawings(bookId) }
 
-    fun queryDrawings(bookId: String): List<PdfDrawingEntity> = dbRead {
+    fun queryDrawings(bookId: String): List<PdfDrawingEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM pdf_drawings WHERE bookId = ? ORDER BY page ASC, createdAt ASC").use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
@@ -904,7 +935,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun queryAnnotationSummary(bookId: String): BookAnnotationSummary = dbRead {
+    fun queryAnnotationSummary(bookId: String): BookAnnotationSummary = dbRead(BookAnnotationSummary()) {
         val hls = queryHighlights(bookId)
         val drs = queryDrawings(bookId)
         BookAnnotationSummary(
@@ -914,7 +945,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         )
     }
 
-    fun getPageCache(bookId: String): PdfPageCacheEntity? = dbRead {
+    fun getPageCache(bookId: String): PdfPageCacheEntity? = dbRead(null) {
         conn.prepareStatement("SELECT * FROM pdf_page_cache WHERE bookId = ?").use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
@@ -948,7 +979,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun getCropCache(bookId: String): PdfCropCacheEntity? = dbRead {
+    fun getCropCache(bookId: String): PdfCropCacheEntity? = dbRead(null) {
         conn.prepareStatement("SELECT * FROM pdf_crop_cache WHERE bookId = ?").use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
@@ -983,10 +1014,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     // Manga Categories, Series, Chapters, Pending Sync
     // -------------------------------------------------------------------------
 
-    fun observeMangaCategories(serverId: String): Flow<List<MangaCategoryEntity>> = mangaSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryMangaCategories(serverId) } }
+    fun observeMangaCategories(serverId: String): Flow<List<MangaCategoryEntity>> =
+        observeQuery(mangaSignal) { queryMangaCategories(serverId) }
 
-    fun queryMangaCategories(serverId: String): List<MangaCategoryEntity> = dbRead {
+    fun queryMangaCategories(serverId: String): List<MangaCategoryEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM manga_categories WHERE serverId = ? ORDER BY sortOrder ASC, id ASC").use { ps ->
             ps.setString(1, serverId)
             ps.executeQuery().use { rs ->
@@ -1030,10 +1061,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             }
             conn.commit()
         } catch (e: Throwable) {
-            conn.rollback()
+            runCatching { conn.rollback() }
             throw e
         } finally {
-            conn.autoCommit = prevAuto
+            runCatching { conn.autoCommit = prevAuto }
         }
     }
 
@@ -1046,10 +1077,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeMangaLibrary(serverId: String): Flow<List<MangaSeriesWithCategories>> = mangaSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryMangaLibrary(serverId) } }
+    fun observeMangaLibrary(serverId: String): Flow<List<MangaSeriesWithCategories>> =
+        observeQuery(mangaSignal) { queryMangaLibrary(serverId) }
 
-    fun queryMangaLibrary(serverId: String): List<MangaSeriesWithCategories> = dbRead {
+    fun queryMangaLibrary(serverId: String): List<MangaSeriesWithCategories> = dbRead(emptyList()) {
         val seriesList = conn.prepareStatement("SELECT * FROM manga_series WHERE serverId = ? AND inLibrary = 1").use { ps ->
             ps.setString(1, serverId)
             ps.executeQuery().use { rs ->
@@ -1081,15 +1112,15 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun getMangaSeries(seriesId: String): MangaSeriesEntity? = dbRead {
+    fun getMangaSeries(seriesId: String): MangaSeriesEntity? = dbRead(null) {
         conn.prepareStatement("SELECT * FROM manga_series WHERE id = ?").use { ps ->
             ps.setString(1, seriesId)
             ps.executeQuery().use { rs -> if (rs.next()) readMangaSeries(rs) else null }
         }
     }
 
-    fun observeMangaSeries(seriesId: String): Flow<MangaSeriesEntity?> = mangaSignal
-        .mapLatest { withContext(Dispatchers.IO) { getMangaSeries(seriesId) } }
+    fun observeMangaSeries(seriesId: String): Flow<MangaSeriesEntity?> =
+        observeQuery(mangaSignal) { getMangaSeries(seriesId) }
 
     fun upsertMangaSeries(list: List<MangaSeriesEntity>) {
         if (list.isEmpty()) return
@@ -1149,10 +1180,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 }
                 conn.commit()
             } catch (e: Throwable) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw e
             } finally {
-                conn.autoCommit = prevAuto
+                runCatching { conn.autoCommit = prevAuto }
             }
         }
     }
@@ -1175,10 +1206,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             }
             conn.commit()
         } catch (e: Throwable) {
-            conn.rollback()
+            runCatching { conn.rollback() }
             throw e
         } finally {
-            conn.autoCommit = prevAuto
+            runCatching { conn.autoCommit = prevAuto }
         }
     }
 
@@ -1191,7 +1222,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     }
 
     fun notifyMangaChanged() {
-        mangaSignal.value = mangaSignal.value + 1L
+        if (!closed) mangaSignal.value = mangaSignal.value + 1L
     }
 
     fun setMangaReaderModeOverride(seriesId: String, mode: MangaReaderMode?) = dbWrite(mangaSignal) {
@@ -1202,10 +1233,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeMangaChapters(seriesId: String): Flow<List<MangaChapterEntity>> = mangaSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryMangaChapters(seriesId) } }
+    fun observeMangaChapters(seriesId: String): Flow<List<MangaChapterEntity>> =
+        observeQuery(mangaSignal) { queryMangaChapters(seriesId) }
 
-    fun localMangaDownloads(serverId: String): List<MangaChapterEntity> = dbRead {
+    fun localMangaDownloads(serverId: String): List<MangaChapterEntity> = dbRead(emptyList()) {
         conn.prepareStatement("""
             SELECT c.* FROM manga_chapters c JOIN manga_series s ON s.id = c.seriesId
             WHERE s.serverId = ? AND c.localState = ? AND c.localPath IS NOT NULL
@@ -1231,7 +1262,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun queryMangaChapters(seriesId: String): List<MangaChapterEntity> = dbRead {
+    fun queryMangaChapters(seriesId: String): List<MangaChapterEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM manga_chapters WHERE seriesId = ?").use { ps ->
             ps.setString(1, seriesId)
             ps.executeQuery().use { rs ->
@@ -1242,10 +1273,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeRecentMangaUpdates(serverId: String, limit: Int = 120): Flow<List<MangaChapterWithSeries>> = mangaSignal
-        .mapLatest { withContext(Dispatchers.IO) { queryRecentMangaUpdates(serverId, limit) } }
+    fun observeRecentMangaUpdates(serverId: String, limit: Int = 120): Flow<List<MangaChapterWithSeries>> =
+        observeQuery(mangaSignal) { queryRecentMangaUpdates(serverId, limit) }
 
-    fun queryRecentMangaUpdates(serverId: String, limit: Int = 120): List<MangaChapterWithSeries> = dbRead {
+    fun queryRecentMangaUpdates(serverId: String, limit: Int = 120): List<MangaChapterWithSeries> = dbRead(emptyList()) {
         val sql = """
             SELECT c.*, s.id AS s_id, s.serverId AS s_serverId, s.remoteId AS s_remoteId, s.title AS s_title,
                    s.author AS s_author, s.artist AS s_artist, s.description AS s_description, s.status AS s_status,
@@ -1350,10 +1381,10 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 }
                 conn.commit()
             } catch (e: Throwable) {
-                conn.rollback()
+                runCatching { conn.rollback() }
                 throw e
             } finally {
-                conn.autoCommit = prevAuto
+                runCatching { conn.autoCommit = prevAuto }
             }
         }
     }
@@ -1469,7 +1500,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun getPendingMangaSync(serverId: String): List<PendingMangaSyncEntity> = dbRead {
+    fun getPendingMangaSync(serverId: String): List<PendingMangaSyncEntity> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT * FROM pending_manga_sync WHERE serverId = ? ORDER BY updatedAt ASC").use { ps ->
             ps.setString(1, serverId)
             ps.executeQuery().use { rs ->
@@ -1597,7 +1628,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         remoteUrl = rs.getString("remoteUrl").orEmpty(),
     )
 
-    fun querySeriesCategoryIds(seriesId: String): List<Int> = dbRead {
+    fun querySeriesCategoryIds(seriesId: String): List<Int> = dbRead(emptyList()) {
         conn.prepareStatement("SELECT categoryId FROM manga_category_cross_ref WHERE seriesId = ?").use { ps ->
             ps.setString(1, seriesId)
             ps.executeQuery().use { rs ->
@@ -1630,6 +1661,15 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     }
 
     override fun close() {
-        synchronized(lock) { runCatching { conn.close() } }
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            runCatching {
+                if (!conn.isClosed) {
+                    conn.createStatement().use { it.execute("PRAGMA wal_checkpoint(PASSIVE)") }
+                }
+            }
+            runCatching { conn.close() }
+        }
     }
 }

@@ -40,7 +40,7 @@ func runHidden(name string, args ...string) error {
 	return cmd.Run()
 }
 
-func openStartupLog() (*os.File, string) {
+func openStartupLog() (*os.File, string, string) {
 	localAppData := os.Getenv("LOCALAPPDATA")
 	if localAppData == "" {
 		home, _ := os.UserHomeDir()
@@ -48,14 +48,16 @@ func openStartupLog() (*os.File, string) {
 	}
 	logDir := filepath.Join(localAppData, "DandelionReader")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return nil, ""
+		return nil, "", ""
 	}
+	crashLogsDir := filepath.Join(logDir, "logs")
+	_ = os.MkdirAll(crashLogsDir, 0o755)
 	logPath := filepath.Join(logDir, "launcher.log")
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return nil, ""
+		return nil, "", crashLogsDir
 	}
-	return f, logPath
+	return f, logPath, crashLogsDir
 }
 
 func readLogSnippet(logPath string, maxBytes int) string {
@@ -126,6 +128,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	logFile, logPath, crashLogsDir := openStartupLog()
+
 	args := []string{
 		"-Xmx768m",
 		"-XX:+UseG1GC",
@@ -135,9 +139,16 @@ func main() {
 		"-XX:G1PeriodicGCInterval=15000",
 		"-XX:SoftRefLRUPolicyMSPerMB=50",
 		"-Dskiko.gpu.resourceCacheLimit=67108864",
+		"-Xrs",
+		"-XX:-CreateCoredumpOnCrash",
+	}
+	if crashLogsDir != "" {
+		args = append(args, "-XX:ErrorFile="+filepath.Join(crashLogsDir, "hs_err_pid%p.log"))
+	}
+	args = append(args,
 		"-cp", libGlob,
 		"app.dandelion.reader.desktop.MainKt",
-	}
+	)
 	args = append(args, os.Args[1:]...)
 
 	// Do NOT set HideWindow=true for javaw.exe: it is already a GUI subsystem binary
@@ -145,7 +156,6 @@ func main() {
 	cmd := exec.Command(javaw, args...)
 	cmd.Dir = baseDir
 
-	logFile, logPath := openStartupLog()
 	if logFile != nil {
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
