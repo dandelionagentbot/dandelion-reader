@@ -1,6 +1,8 @@
 package app.dandelion.reader.tts
 
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Platform-independent glyph span captured from either `pdfbox-android` or Apache PDFBox 3.
@@ -17,86 +19,351 @@ data class PdfMathGlyphSpan(
 
 /**
  * Reconstructs clean reading-order text from PDF glyph spans, preserving:
- * - Two-column academic paper reading order (left column top→bottom, then right column)
- * - Running header/footer & isolated page-number stripping
+ * - Full-width single-column reading order (never slicing normal prose lines in half)
+ * - Two-column academic paper reading order (left column top→bottom, then right column), while
+ *   keeping full-width titles, abstracts, figures, and footnotes intact above/below column bands
+ * - Running edge isolated page-number stripping (line-level, so numbers inside body text stay intact)
  * - Inline superscripts (`x^{2}`) and subscripts (`a_{i}`) inferred from baseline shifts & script sizes
  * so [MathSpeechVerbalizer] can speak both prose and mathematical formulas cleanly.
  */
 object PdfMathTextExtractorSupport {
 
-    fun assemblePageText(spans: List<PdfMathGlyphSpan>): String {
-        if (spans.isEmpty()) return ""
+    private data class VisualLine(
+        val spans: MutableList<PdfMathGlyphSpan>,
+        val baselineY: Float,
+        val medianFontSize: Float,
+        val minX: Float,
+        val maxX: Float,
+    )
 
-        // Filter out running headers/footers that are isolated page numbers near top/bottom edges
-        val bodySpans = spans.filter { span ->
-            val trimmed = span.text.trim()
-            if (trimmed.isEmpty()) return@filter false
-            val atEdge = span.yBaseline < 0.055f || span.yBaseline > 0.945f
-            if (atEdge && trimmed.length <= 6 && trimmed.all { it.isDigit() || it in "-–—·| " }) {
-                false
+    private enum class LineKind {
+        CROSSING,
+        SPLIT,
+        LEFT_ONLY,
+        RIGHT_ONLY,
+    }
+
+    private data class LayoutBand(
+        val lines: List<VisualLine>,
+        val isTwoColumn: Boolean,
+        val splitLineCount: Int,
+        val averageGutterWidth: Float,
+    )
+
+    private data class GutterCandidate(
+        val gutterX: Float,
+        val bands: List<LayoutBand>,
+        val twoColLineCount: Int,
+        val crossingLineCount: Int,
+        val averageGutterWidth: Float,
+    )
+
+    fun assemblePageText(spans: List<PdfMathGlyphSpan>): String {
+        val nonBlankSpans = spans.filter { it.text.isNotBlank() }
+        if (nonBlankSpans.isEmpty()) return ""
+
+        val visualLines = groupIntoVisualLines(nonBlankSpans)
+            .filterNot(::isIsolatedEdgePageNumber)
+        if (visualLines.isEmpty()) return ""
+
+        val twoColLayout = detectTwoColumnLayout(visualLines)
+            ?: return assembleLines(visualLines).trim()
+
+        val g = twoColLayout.gutterX
+        val parts = ArrayList<String>(twoColLayout.bands.size * 2)
+        for (band in twoColLayout.bands) {
+            if (!band.isTwoColumn) {
+                val text = assembleLines(band.lines).trim()
+                if (text.isNotEmpty()) parts += text
             } else {
-                true
+                val bandSpans = band.lines.flatMap { it.spans }
+                val leftSpans = bandSpans.filter { ((it.xLeft + it.xRight) * 0.5f) < g }
+                val rightSpans = bandSpans.filter { ((it.xLeft + it.xRight) * 0.5f) >= g }
+                // Re-group each column independently so staggered baselines stay cleanly separated
+                if (leftSpans.isNotEmpty()) {
+                    val leftText = assembleLines(groupIntoVisualLines(leftSpans)).trim()
+                    if (leftText.isNotEmpty()) parts += leftText
+                }
+                if (rightSpans.isNotEmpty()) {
+                    val rightText = assembleLines(groupIntoVisualLines(rightSpans)).trim()
+                    if (rightText.isNotEmpty()) parts += rightText
+                }
             }
         }
-        if (bodySpans.isEmpty()) return ""
-
-        // Detect two-column layout by checking if a clean vertical gutter exists near x = 0.50
-        val columns = splitTwoColumnsIfApplicable(bodySpans)
-        return columns.joinToString("\n\n") { colSpans -> assembleColumnText(colSpans) }.trim()
+        return parts.joinToString("\n\n").trim()
     }
 
-    private fun splitTwoColumnsIfApplicable(spans: List<PdfMathGlyphSpan>): List<List<PdfMathGlyphSpan>> {
-        if (spans.size < 16) return listOf(spans)
-        val leftCount = spans.count { it.xRight <= 0.495f }
-        val rightCount = spans.count { it.xLeft >= 0.505f }
-        val crossing = spans.count { it.xLeft < 0.48f && it.xRight > 0.52f }
-        // Only treat as 2-column when both sides have substantial content and very few spans cross the gutter
-        val isTwoCol = leftCount >= 8 && rightCount >= 8 && crossing <= (spans.size * 0.12f).toInt()
-        if (!isTwoCol) return listOf(spans)
-
-        // Full-width top title/abstract stays before columns; full-width bottom stays after
-        val firstColY = spans.filter { it.xRight <= 0.495f || it.xLeft >= 0.505f }
-            .minOfOrNull { it.yBaseline } ?: 0f
-        val topFull = spans.filter { it.xLeft < 0.48f && it.xRight > 0.52f && it.yBaseline <= firstColY + 0.02f }
-        val left = spans.filter { it !in topFull && ((it.xLeft + it.xRight) * 0.5f) < 0.50f }
-        val right = spans.filter { it !in topFull && ((it.xLeft + it.xRight) * 0.5f) >= 0.50f }
-        return listOf(topFull, left, right).filter { it.isNotEmpty() }
+    private fun isIsolatedEdgePageNumber(line: VisualLine): Boolean {
+        val atEdge = line.baselineY < 0.055f || line.baselineY > 0.945f
+        if (!atEdge) return false
+        val joined = line.spans.joinToString("") { it.text }.trim()
+        return joined.isNotEmpty() && joined.length <= 6 && joined.all { it.isDigit() || it in "-–—·| " }
     }
 
-    private fun assembleColumnText(spans: List<PdfMathGlyphSpan>): String {
+    /**
+     * Searches for a genuine vertical column gutter across `[0.38, 0.62]` using visual lines rather
+     * than individual glyph boxes. Individual PDF characters are ~0.008 wide and almost never span
+     * a wide central interval on their own, so checking line continuity across `g` is essential to
+     * avoid falsely slicing single-column prose down the middle.
+     */
+    private fun detectTwoColumnLayout(lines: List<VisualLine>): GutterCandidate? {
+        if (lines.size < 6) return null
+
+        var best: GutterCandidate? = null
+        var step = 38
+        while (step <= 62) {
+            val g = step / 100f
+            val candidate = evaluateGutterCandidate(lines, g)
+            if (candidate != null && (best == null || isBetterCandidate(candidate, best))) {
+                best = candidate
+            }
+            step++
+        }
+        return best
+    }
+
+    private fun evaluateGutterCandidate(lines: List<VisualLine>, g: Float): GutterCandidate? {
+        val kinds = Array(lines.size) { i -> classifyLine(lines[i], g) }
+
+        val bands = ArrayList<LayoutBand>()
+        var i = 0
+        while (i < lines.size) {
+            if (kinds[i] == LineKind.CROSSING) {
+                val start = i
+                while (i < lines.size && kinds[i] == LineKind.CROSSING) i++
+                bands += LayoutBand(
+                    lines = lines.subList(start, i),
+                    isTwoColumn = false,
+                    splitLineCount = 0,
+                    averageGutterWidth = 0f,
+                )
+            } else {
+                val start = i
+                while (i < lines.size && kinds[i] != LineKind.CROSSING) i++
+                val slice = lines.subList(start, i)
+                val sliceKinds = kinds.slice(start until i)
+                val (isTwoCol, splitCount, avgGap) = validateTwoColumnBand(slice, sliceKinds, g)
+                bands += LayoutBand(
+                    lines = slice,
+                    isTwoColumn = isTwoCol,
+                    splitLineCount = splitCount,
+                    averageGutterWidth = avgGap,
+                )
+            }
+        }
+
+        val twoColBands = bands.filter { it.isTwoColumn }
+        if (twoColBands.isEmpty()) return null
+
+        val twoColLines = twoColBands.sumOf { it.lines.size }
+        val maxBandSplits = twoColBands.maxOf { it.splitLineCount }
+        val crossingCount = kinds.count { it == LineKind.CROSSING }
+
+        // Require substantial page coverage so a tiny isolated 2-col table doesn't re-order a prose page
+        val hasEnoughCoverage = twoColLines >= (lines.size * 0.35f) || maxBandSplits >= 10
+        if (!hasEnoughCoverage) return null
+
+        val totalSplits = twoColBands.sumOf { it.splitLineCount }
+        val avgGap = if (totalSplits > 0) {
+            twoColBands.sumOf { (it.averageGutterWidth * it.splitLineCount).toDouble() }.toFloat() / totalSplits
+        } else {
+            twoColBands.map { it.averageGutterWidth }.average().toFloat()
+        }
+
+        return GutterCandidate(
+            gutterX = g,
+            bands = bands,
+            twoColLineCount = twoColLines,
+            crossingLineCount = crossingCount,
+            averageGutterWidth = avgGap,
+        )
+    }
+
+    private fun isBetterCandidate(a: GutterCandidate, b: GutterCandidate): Boolean {
+        if (a.twoColLineCount != b.twoColLineCount) return a.twoColLineCount > b.twoColLineCount
+        if (a.crossingLineCount != b.crossingLineCount) return a.crossingLineCount < b.crossingLineCount
+        val gapDiff = a.averageGutterWidth - b.averageGutterWidth
+        if (abs(gapDiff) > 0.004f) return gapDiff > 0f
+        return abs(a.gutterX - 0.50f) < abs(b.gutterX - 0.50f)
+    }
+
+    private fun classifyLine(line: VisualLine, g: Float): LineKind {
+        // Scale minimum gutter width gently with font size so large headings don't split on normal word spaces
+        val minGutter = (line.medianFontSize * 0.00115f).coerceIn(0.015f, 0.030f)
+
+        val directCrossing = line.spans.any { it.xLeft < g && it.xRight > g }
+        if (directCrossing) {
+            return when {
+                line.minX < g - 0.02f && line.maxX > g + 0.02f -> LineKind.CROSSING
+                line.maxX <= g + 0.02f -> LineKind.LEFT_ONLY
+                else -> LineKind.RIGHT_ONLY
+            }
+        }
+
+        var leftMaxRight = -1f
+        var rightMinLeft = 2f
+        for (s in line.spans) {
+            val mid = (s.xLeft + s.xRight) * 0.5f
+            if (mid < g) {
+                if (s.xRight > leftMaxRight) leftMaxRight = s.xRight
+            } else {
+                if (s.xLeft < rightMinLeft) rightMinLeft = s.xLeft
+            }
+        }
+        val hasLeft = leftMaxRight >= 0f
+        val hasRight = rightMinLeft <= 1.5f
+        return when {
+            hasLeft && hasRight -> {
+                val gap = rightMinLeft - leftMaxRight
+                if (gap >= minGutter) LineKind.SPLIT else LineKind.CROSSING
+            }
+            hasLeft -> LineKind.LEFT_ONLY
+            else -> LineKind.RIGHT_ONLY
+        }
+    }
+
+    private data class BandValidation(
+        val valid: Boolean,
+        val splitCount: Int,
+        val avgGutterWidth: Float,
+    )
+
+    private fun validateTwoColumnBand(
+        slice: List<VisualLine>,
+        kinds: List<LineKind>,
+        g: Float,
+    ): BandValidation {
+        val leftWidths = ArrayList<Float>()
+        val rightWidths = ArrayList<Float>()
+        var leftMinY = Float.MAX_VALUE
+        var leftMaxY = -Float.MAX_VALUE
+        var rightMinY = Float.MAX_VALUE
+        var rightMaxY = -Float.MAX_VALUE
+        var leftMinX = Float.MAX_VALUE
+        var leftMaxX = -Float.MAX_VALUE
+        var rightMinX = Float.MAX_VALUE
+        var rightMaxX = -Float.MAX_VALUE
+        var splitCount = 0
+        var gapSum = 0f
+
+        for (idx in slice.indices) {
+            val line = slice[idx]
+            val kind = kinds[idx]
+            var lMin = Float.MAX_VALUE
+            var lMax = -Float.MAX_VALUE
+            var rMin = Float.MAX_VALUE
+            var rMax = -Float.MAX_VALUE
+            for (s in line.spans) {
+                val mid = (s.xLeft + s.xRight) * 0.5f
+                if (mid < g) {
+                    if (s.xLeft < lMin) lMin = s.xLeft
+                    if (s.xRight > lMax) lMax = s.xRight
+                } else {
+                    if (s.xLeft < rMin) rMin = s.xLeft
+                    if (s.xRight > rMax) rMax = s.xRight
+                }
+            }
+            if (lMin < lMax) {
+                leftWidths += (lMax - lMin)
+                if (line.baselineY < leftMinY) leftMinY = line.baselineY
+                if (line.baselineY > leftMaxY) leftMaxY = line.baselineY
+                if (lMin < leftMinX) leftMinX = lMin
+                if (lMax > leftMaxX) leftMaxX = lMax
+            }
+            if (rMin < rMax) {
+                rightWidths += (rMax - rMin)
+                if (line.baselineY < rightMinY) rightMinY = line.baselineY
+                if (line.baselineY > rightMaxY) rightMaxY = line.baselineY
+                if (rMin < rightMinX) rightMinX = rMin
+                if (rMax > rightMaxX) rightMaxX = rMax
+            }
+            if (kind == LineKind.SPLIT && lMin < lMax && rMin < rMax) {
+                splitCount++
+                gapSum += (rMin - lMax).coerceAtLeast(0f)
+            }
+        }
+
+        if (leftWidths.size < 4 || rightWidths.size < 4) {
+            return BandValidation(false, splitCount, 0f)
+        }
+
+        // Verify left and right columns genuinely share vertical space (handles aligned & staggered baselines)
+        val overlapY = min(leftMaxY, rightMaxY) - max(leftMinY, rightMinY)
+        val minSpanY = min(leftMaxY - leftMinY, rightMaxY - rightMinY).coerceAtLeast(0.01f)
+        if (splitCount < 4 && overlapY < minSpanY * 0.35f) {
+            return BandValidation(false, splitCount, 0f)
+        }
+
+        // Verify both columns carry real prose width (rejects TOCs with narrow right page numbers & margin notes)
+        val leftW75 = percentile(leftWidths, 0.75f)
+        val rightW75 = percentile(rightWidths, 0.75f)
+        val leftExtent = (leftMaxX - leftMinX).coerceAtLeast(0f)
+        val rightExtent = (rightMaxX - rightMinX).coerceAtLeast(0f)
+        if (leftW75 < 0.16f || rightW75 < 0.16f || leftExtent < 0.18f || rightExtent < 0.18f) {
+            return BandValidation(false, splitCount, 0f)
+        }
+
+        val avgGap = if (splitCount > 0) gapSum / splitCount else (rightMinX - leftMaxX).coerceAtLeast(0f)
+        if (avgGap < 0.015f) {
+            return BandValidation(false, splitCount, avgGap)
+        }
+        return BandValidation(true, splitCount, avgGap)
+    }
+
+    private fun percentile(values: List<Float>, p: Float): Float {
+        if (values.isEmpty()) return 0f
+        val sorted = values.sorted()
+        val idx = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.lastIndex)
+        return sorted[idx]
+    }
+
+    private fun groupIntoVisualLines(spans: List<PdfMathGlyphSpan>): List<VisualLine> {
+        if (spans.isEmpty()) return emptyList()
         val sorted = spans.sortedWith(compareBy<PdfMathGlyphSpan> { it.yBaseline }.thenBy { it.xLeft })
         val medianSize = sorted.map { it.fontSizePt }.filter { it > 0.5f }.sorted().let { list ->
             if (list.isEmpty()) 10f else list[list.size / 2]
         }
 
         // Group into visual lines (allowing small vertical offsets for superscripts/subscripts)
-        val lines = ArrayList<MutableList<PdfMathGlyphSpan>>()
+        val rawLines = ArrayList<MutableList<PdfMathGlyphSpan>>()
         for (span in sorted) {
-            val targetLine = lines.lastOrNull()?.takeIf { line ->
+            val targetLine = rawLines.lastOrNull()?.takeIf { line ->
                 val anchorY = lineBaselineY(line)
-                val tol = (lineMedianSize(line, medianSize) * 0.00125f).coerceIn(0.009f, 0.024f)
+                val refFont = max(lineMedianSize(line, medianSize), span.fontSizePt)
+                val tol = (refFont * 0.00125f).coerceIn(0.008f, 0.022f)
                 abs(span.yBaseline - anchorY) <= tol
             }
             if (targetLine != null) {
                 targetLine += span
             } else {
-                lines += mutableListOf(span)
+                rawLines += mutableListOf(span)
             }
         }
+        return rawLines.map { line ->
+            line.sortBy { it.xLeft }
+            VisualLine(
+                spans = line,
+                baselineY = lineBaselineY(line),
+                medianFontSize = lineMedianSize(line, medianSize),
+                minX = line.minOf { it.xLeft },
+                maxX = line.maxOf { it.xRight },
+            )
+        }
+    }
 
+    private fun assembleLines(lines: List<VisualLine>): String {
         val out = StringBuilder()
         var prevBaseline = -1f
         for (line in lines) {
-            line.sortBy { it.xLeft }
-            val baseline = lineBaselineY(line)
-            val lineFont = lineMedianSize(line, medianSize)
+            val rendered = assembleLineWithScripts(line.spans, line.baselineY, line.medianFontSize)
+            if (rendered.isEmpty()) continue
             if (out.isNotEmpty()) {
-                val gap = baseline - prevBaseline
-                val paraGap = (lineFont * 0.0022f).coerceIn(0.022f, 0.048f)
+                val gap = line.baselineY - prevBaseline
+                val paraGap = (line.medianFontSize * 0.0022f).coerceIn(0.022f, 0.048f)
                 if (gap > paraGap) out.append("\n\n") else out.append('\n')
             }
-            out.append(assembleLineWithScripts(line, baseline, lineFont))
-            prevBaseline = baseline
+            out.append(rendered)
+            prevBaseline = line.baselineY
         }
         return out.toString()
     }
@@ -139,7 +406,7 @@ object PdfMathTextExtractorSupport {
 
             if (sb.isNotEmpty() && prevRight >= 0f) {
                 val gap = span.xLeft - prevRight
-                val spaceGap = (lineFontSize * 0.00035f).coerceIn(0.0025f, 0.007f)
+                val spaceGap = (lineFontSize * 0.00032f).coerceIn(0.0016f, 0.0065f)
                 if (gap > spaceGap && !sb.endsWith(" ") && !raw.startsWith(" ")) {
                     sb.append(' ')
                 }

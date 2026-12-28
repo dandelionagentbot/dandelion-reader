@@ -125,6 +125,120 @@ class V3120ReadAloudTest {
         assertTrue("Left column should precede right column: $assembled", leftEnd in 0 until rightStart)
     }
 
+    private fun charSpansForLine(
+        text: String,
+        startX: Float,
+        endX: Float,
+        yBaseline: Float,
+        fontSizePt: Float = 11f,
+    ): List<PdfMathGlyphSpan> {
+        if (text.isEmpty()) return emptyList()
+        val step = (endX - startX) / text.length
+        return text.mapIndexedNotNull { idx, ch ->
+            if (ch == ' ') return@mapIndexedNotNull null
+            val x0 = startX + idx * step
+            val x1 = x0 + step * 0.85f
+            PdfMathGlyphSpan(ch.toString(), x0, x1, yBaseline, fontSizePt)
+        }
+    }
+
+    @Test
+    fun singleColumnCharacterSpansAreNotSplitAtMidline() {
+        val sentences = listOf(
+            "The quick brown fox jumps gracefully over the lazy sleeping hound.",
+            "Every single line spans well past the center of the printed page.",
+            "Splitting per-character spans at the midpoint would corrupt prose.",
+            "Readers expect each sentence to continue smoothly across the line.",
+            "Even a long paragraph with twelve full lines must stay unbroken.",
+            "Right-half words like lighthouse, observatory, and meridian remain.",
+            "Nothing should ever jump back to the top of the right margin later.",
+            "Mathematical text such as alpha plus beta stays in reading order.",
+            "Another complete sentence crossing fifty percent of page width.",
+            "Final concluding line confirming the entire page is read intact.",
+        )
+        val spans = buildList {
+            sentences.forEachIndexed { idx, line ->
+                addAll(charSpansForLine(line, 0.10f, 0.88f, 0.12f + idx * 0.05f, 11f))
+            }
+        }
+        val assembled = PdfMathTextExtractorSupport.assemblePageText(spans)
+        val assembledLines = assembled.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        assertEquals("Expected exact line count without column splitting: $assembled", sentences.size, assembledLines.size)
+        for (i in sentences.indices) {
+            assertEquals("Line $i was corrupted or split: $assembled", sentences[i], assembledLines[i])
+        }
+    }
+
+    @Test
+    fun twoColumnCharacterSpansWithFullWidthTitleAndFooterPreserveReadingOrder() {
+        val spans = buildList {
+            // Full-width title and abstract at top
+            addAll(charSpansForLine("Unified Foundations of Neural Typography", 0.16f, 0.84f, 0.10f, 16f))
+            addAll(charSpansForLine("Abstract: This paper presents a full-width summary across both columns.", 0.10f, 0.90f, 0.16f, 10f))
+            // Two-column body (per-character spans)
+            for (i in 0 until 8) {
+                val y = 0.25f + i * 0.05f
+                addAll(charSpansForLine("Left column prose line number $i here.", 0.08f, 0.46f, y, 10f))
+                addAll(charSpansForLine("Right column prose line number $i here.", 0.54f, 0.92f, y, 10f))
+            }
+            // Full-width bottom caption
+            addAll(charSpansForLine("Figure 1: Wide comparative caption spanning beneath both columns.", 0.10f, 0.88f, 0.72f, 9.5f))
+            // Isolated bottom edge page number
+            addAll(charSpansForLine("14", 0.49f, 0.51f, 0.97f, 9f))
+        }
+        val assembled = PdfMathTextExtractorSupport.assemblePageText(spans)
+        val titlePos = assembled.indexOf("Unified Foundations of Neural Typography")
+        val abstractPos = assembled.indexOf("Abstract: This paper presents a full-width summary across both columns.")
+        val leftLastPos = assembled.indexOf("Left column prose line number 7 here.")
+        val rightFirstPos = assembled.indexOf("Right column prose line number 0 here.")
+        val rightLastPos = assembled.indexOf("Right column prose line number 7 here.")
+        val footerPos = assembled.indexOf("Figure 1: Wide comparative caption spanning beneath both columns.")
+
+        assertTrue("Full-width title should remain intact: $assembled", titlePos >= 0)
+        assertTrue("Full-width abstract should remain intact after title: $assembled", abstractPos > titlePos)
+        assertTrue("Left column should finish before right column starts: $assembled", leftLastPos in (abstractPos + 1) until rightFirstPos)
+        assertTrue("Bottom full-width caption should follow right column: $assembled", footerPos > rightLastPos)
+        assertFalse("Isolated bottom page number should be stripped: $assembled", assembled.trimEnd().endsWith("14"))
+    }
+
+    @Test
+    fun twoColumnAsymmetricGutterAndStaggeredBaselinesPreserveColumnOrder() {
+        val spans = buildList {
+            for (i in 0 until 8) {
+                addAll(charSpansForLine("Left side entry $i with enough prose.", 0.06f, 0.40f, 0.14f + i * 0.06f, 10f))
+                addAll(charSpansForLine("Right side entry $i with offset baseline.", 0.47f, 0.88f, 0.17f + i * 0.06f, 10f))
+            }
+        }
+        val assembled = PdfMathTextExtractorSupport.assemblePageText(spans)
+        val leftEnd = assembled.indexOf("Left side entry 7 with enough prose.")
+        val rightStart = assembled.indexOf("Right side entry 0 with offset baseline.")
+        assertTrue("Asymmetric staggered columns should read left then right: $assembled", leftEnd in 0 until rightStart)
+    }
+
+    @Test
+    fun tableOfContentsWithNarrowRightPageNumbersIsNotSplitIntoColumns() {
+        val spans = buildList {
+            for (i in 1..10) {
+                val y = 0.14f + i * 0.055f
+                addAll(charSpansForLine("Chapter $i: Foundations of Analysis", 0.10f, 0.44f, y, 11f))
+                addAll(charSpansForLine("${i * 12}", 0.85f, 0.88f, y, 11f))
+            }
+        }
+        val assembled = PdfMathTextExtractorSupport.assemblePageText(spans)
+        assertTrue(
+            "TOC line should keep title and page number together: $assembled",
+            assembled.contains("Chapter 1: Foundations of Analysis 12") &&
+                assembled.contains("Chapter 2: Foundations of Analysis 24"),
+        )
+    }
+
+    @Test
+    fun numbersInsideBodyLinesNearPageEdgeArePreserved() {
+        val spans = charSpansForLine("Published in 1984 with 42 figures.", 0.10f, 0.72f, 0.955f, 10f)
+        val assembled = PdfMathTextExtractorSupport.assemblePageText(spans)
+        assertEquals("Published in 1984 with 42 figures.", assembled)
+    }
+
     @Test
     fun supertonicPreprocessWrapsLanguageTagsAndStripsEmojis() {
         val wrapped = SupertonicTtsEngine.preprocessSupertonicText("Hola mundo 🌍", "es-ES")

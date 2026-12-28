@@ -159,4 +159,88 @@ class PdfMetadataTest {
         }
         return file
     }
+
+    @Test fun `extractPageTextForReadAloud reads full single-column page without splitting at midline`() {
+        val fixture = File("src/test/resources/fixtures/valid.pdf")
+        assertTrue("Expected fixture PDF at ${fixture.absolutePath}", fixture.isFile)
+        val extracted = PdfDocumentTools.extractPageTextForReadAloud(fixture, pageIndex = 0, context = context)
+        val seedIdx = extracted.indexOf("A seed travels lightly, carried by the air.")
+        val betweenIdx = extracted.indexOf("Between the pages, a new landscape takes shape.")
+        val lookIdx = extracted.indexOf("Look closely. There is always something to discover.")
+        val booksIdx = extracted.indexOf("The books we keep become places we return to.")
+        assertTrue("Expected intact first sentence:\n$extracted", seedIdx >= 0)
+        assertTrue("Expected intact second sentence after first:\n$extracted", betweenIdx > seedIdx)
+        assertTrue("Expected intact third sentence after second:\n$extracted", lookIdx > betweenIdx)
+        assertTrue("Expected intact fourth sentence after third:\n$extracted", booksIdx > lookIdx)
+    }
+
+    @Test fun `extractPageTextForReadAloud handles two-column paper and two-up cropBox cleanly`() {
+        val twoCol = temp.newFile("two-col-android.pdf")
+        val leftLines = (1..8).map { "Left column sentence $it continues smoothly." }
+        val rightLines = (1..8).map { "Right column sentence $it follows after left." }
+        PDDocument().use { doc ->
+            val page = PDPage(PDRectangle.A4)
+            doc.addPage(page)
+            PDPageContentStream(doc, page).use { cs ->
+                cs.beginText()
+                cs.setFont(PDType1Font.HELVETICA, 16f)
+                cs.newLineAtOffset(90f, 780f)
+                cs.showText("Full Width Paper Title Spanning Both Columns")
+                cs.endText()
+                leftLines.forEachIndexed { idx, line ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 10f)
+                    cs.newLineAtOffset(46f, 700f - idx * 20f)
+                    cs.showText(line)
+                    cs.endText()
+                }
+                rightLines.forEachIndexed { idx, line ->
+                    cs.beginText()
+                    cs.setFont(PDType1Font.HELVETICA, 10f)
+                    cs.newLineAtOffset(320f, 700f - idx * 20f)
+                    cs.showText(line)
+                    cs.endText()
+                }
+            }
+            doc.save(twoCol)
+        }
+        val twoColText = PdfDocumentTools.extractPageTextForReadAloud(twoCol, pageIndex = 0, context = context)
+        val titlePos = twoColText.indexOf("Full Width Paper Title Spanning Both Columns")
+        val leftLastPos = twoColText.indexOf(leftLines.last())
+        val rightFirstPos = twoColText.indexOf(rightLines.first())
+        assertTrue("Expected intact title before columns:\n$twoColText", titlePos >= 0)
+        assertTrue("Expected full left column before right column:\n$twoColText", leftLastPos in (titlePos + 1) until rightFirstPos)
+
+        val twoUp = temp.newFile("two-up-cropbox-android.pdf")
+        PDDocument().use { doc ->
+            fun addCroppedHalf(cropX: Float) {
+                val page = PDPage(PDRectangle(1000f, 700f))
+                page.cropBox = PDRectangle(cropX, 0f, 500f, 700f)
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { cs ->
+                    for (i in 0 until 6) {
+                        cs.beginText()
+                        cs.setFont(PDType1Font.HELVETICA, 11f)
+                        cs.newLineAtOffset(40f, 600f - i * 24f)
+                        cs.showText("Left spread page line $i spanning across the entire left half.")
+                        cs.endText()
+                        cs.beginText()
+                        cs.setFont(PDType1Font.HELVETICA, 11f)
+                        cs.newLineAtOffset(540f, 600f - i * 24f)
+                        cs.showText("Right spread page line $i spanning across the entire right half.")
+                        cs.endText()
+                    }
+                }
+            }
+            addCroppedHalf(0f)
+            addCroppedHalf(500f)
+            doc.save(twoUp)
+        }
+        val p0 = PdfDocumentTools.extractPageTextForReadAloud(twoUp, pageIndex = 0, context = context)
+        val p1 = PdfDocumentTools.extractPageTextForReadAloud(twoUp, pageIndex = 1, context = context)
+        assertTrue("Page 0 should read left half intact:\n$p0", p0.contains("Left spread page line 0 spanning across the entire left half."))
+        assertFalse("Page 0 should exclude cropped-out right half:\n$p0", p0.contains("Right spread page"))
+        assertTrue("Page 1 should read right half intact:\n$p1", p1.contains("Right spread page line 0 spanning across the entire right half."))
+        assertFalse("Page 1 should exclude cropped-out left half:\n$p1", p1.contains("Left spread page"))
+    }
 }
