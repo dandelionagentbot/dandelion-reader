@@ -26,10 +26,12 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DesktopAppContainer(
     val paths: DesktopPaths = DesktopPaths(),
 ) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> })
     val db: DesktopDatabase
     val covers: DesktopCovers
@@ -78,9 +80,18 @@ class DesktopAppContainer(
     }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val scopeJob = scope.coroutineContext[Job]
         scope.cancel()
-        covers.clearMemoryCache()
-        db.close()
+        if (scopeJob != null && !scopeJob.isCompleted) {
+            runCatching {
+                runBlocking {
+                    withTimeoutOrNull(1_500L) { scopeJob.join() }
+                }
+            }
+        }
+        runCatching { covers.clearMemoryCache() }
+        runCatching { db.close() }
     }
 }
 

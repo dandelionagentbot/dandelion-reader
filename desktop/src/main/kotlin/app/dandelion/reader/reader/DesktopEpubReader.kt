@@ -489,6 +489,12 @@ fun DesktopEpubReader(
         )
     }
 
+    LaunchedEffect(epubBook, sectionIndex, currentSectionFraction, mode) {
+        if (epubBook == null) return@LaunchedEffect
+        delay(350L)
+        saveCurrentProgress()
+    }
+
     DisposableEffect(book.id, epubFile) {
         onDispose {
             readAloudController.dispose()

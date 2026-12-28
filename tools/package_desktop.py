@@ -83,6 +83,19 @@ def build_linux(out_dir: Path, appimagetool: str | None, linux_jdk: Path | None)
                     "Pass --linux-jdk pointing to portable Eclipse Temurin 21.\n" + ldd_out
                 )
 
+    # In AppImage, AppRun changes CWD to ~/.local/share/DandelionReader/logs so any JVM
+    # crash report lands in the per-user app logs directory rather than /tmp or the user's
+    # documents folder. Keep -Xrs and -XX:-CreateCoredumpOnCrash intact.
+    cfg_path = appdir / "usr/lib/app/Dandelion Reader.cfg"
+    if cfg_path.is_file():
+        cfg_lines = cfg_path.read_text().splitlines()
+        if "java-options=-Xrs" not in cfg_lines:
+            raise RuntimeError(f"Expected java-options=-Xrs in {cfg_path}")
+        if "java-options=-XX:-CreateCoredumpOnCrash" not in cfg_lines:
+            raise RuntimeError(f"Expected java-options=-XX:-CreateCoredumpOnCrash in {cfg_path}")
+        filtered_lines = [line for line in cfg_lines if not line.startswith("java-options=-XX:ErrorFile=")]
+        cfg_path.write_text("\n".join(filtered_lines) + "\n")
+
     # Install hardened AppRun (preloads system libfreetype.so.6 to prevent Skiko FT_* collisions)
     apprun_dst = appdir / "AppRun"
     shutil.copy2(APPRUN_PATH, apprun_dst)

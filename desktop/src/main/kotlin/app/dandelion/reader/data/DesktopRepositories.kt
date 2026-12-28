@@ -389,7 +389,7 @@ class DesktopLibraryRepository(
                     if (book.coverPath == null) scope.launch(Dispatchers.IO) { covers.book(book, connection) }
                 } catch (ce: CancellationException) {
                     part.delete()
-                    db.deleteDownload(book.id)
+                    if (!db.isClosed) runCatching { db.deleteDownload(book.id) }
                     throw ce
                 } catch (e: Throwable) {
                     part.delete()
@@ -945,7 +945,7 @@ class DesktopMangaRepository(
                 db.updateMangaChapterLocalDownload(chapter.id, MangaChapterEntity.READY, dir.absolutePath, totalBytes)
                 db.recomputeMangaSeriesCounts(series.id)
             } catch (ce: CancellationException) {
-                db.updateMangaChapterLocalDownload(chapter.id, MangaChapterEntity.NONE, null, 0L)
+                if (!db.isClosed) runCatching { db.updateMangaChapterLocalDownload(chapter.id, MangaChapterEntity.NONE, null, 0L) }
                 throw ce
             } catch (_: Throwable) {
                 db.updateMangaChapterLocalDownload(chapter.id, MangaChapterEntity.FAILED, null, 0L)

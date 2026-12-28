@@ -19,9 +19,20 @@ import java.awt.dnd.DropTargetDropEvent
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.net.URI
 import java.time.Instant
 import javax.swing.JOptionPane
+import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
+
+internal fun resolveCliBookFile(rawArg: String): File? {
+    val trimmed = rawArg.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("file:", ignoreCase = true)) {
+        runCatching { File(URI(trimmed)) }.getOrNull()?.let { return it }
+    }
+    return File(trimmed)
+}
 
 private fun recordStartupCrash(throwable: Throwable): File? {
     return runCatching {
@@ -51,7 +62,7 @@ fun main(args: Array<String>) {
     }
 
     val cliPdfs = args
-        .map(::File)
+        .mapNotNull(::resolveCliBookFile)
         .filter { it.isFile && it.extension.lowercase() in setOf("pdf", "epub") }
 
     val container = try {
@@ -74,15 +85,15 @@ fun main(args: Array<String>) {
     }
 
     val appIcon = loadAppWindowIcon()
+    var exitCode = 0
 
     try {
-        application {
+        application(exitProcessOnExit = false) {
             val scope = rememberCoroutineScope()
             val windowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
 
             Window(
                 onCloseRequest = {
-                    container.close()
                     exitApplication()
                 },
                 title = "Dandelion Reader",
@@ -123,17 +134,19 @@ fun main(args: Array<String>) {
                         }
                     },
                     onRequestAppExit = {
-                        container.close()
-                        exitApplication()
-                        exitProcess(0)
+                        if (SwingUtilities.isEventDispatchThread()) {
+                            exitApplication()
+                        } else {
+                            SwingUtilities.invokeLater { exitApplication() }
+                        }
                     },
                 )
             }
         }
     } catch (t: Throwable) {
+        exitCode = 1
         t.printStackTrace()
         val logFile = recordStartupCrash(t)
-        runCatching { container.close() }
         if (!GraphicsEnvironment.isHeadless()) {
             runCatching {
                 val logNote = logFile?.let { "\n\nDetails were saved to:\n${it.absolutePath}" }.orEmpty()
@@ -145,6 +158,8 @@ fun main(args: Array<String>) {
                 )
             }
         }
-        exitProcess(1)
+    } finally {
+        runCatching { container.close() }
     }
+    exitProcess(exitCode)
 }
