@@ -54,6 +54,7 @@ fun filterAndSortBooks(
     destination: DesktopDestination,
     filter: DesktopBookFilter,
     prefs: DesktopAppPreferences,
+    shelfBookIds: Set<String>? = null,
 ): List<LibraryBook> {
     val search = SearchQuery(filter.query)
     val base = all.filter { item ->
@@ -61,8 +62,9 @@ fun filterAndSortBooks(
         val matchesDest = when (destination) {
             DesktopDestination.BOOKS_READING -> item.progress != null && item.progress.started && !item.progress.finished
             DesktopDestination.BOOKS_DOWNLOADED -> item.download?.state == DownloadEntity.READY
-            else -> true
+            else -> b.available
         }
+        val matchesShelf = shelfBookIds == null || b.id in shelfBookIds
         val matchesHideNonPdf = !prefs.bookHideNonPdf || b.readable || item.download?.state == DownloadEntity.READY
         val matchesDownloaded = !filter.downloadedOnly || item.download?.state == DownloadEntity.READY
         val matchesStatus = when (filter.status) {
@@ -75,7 +77,7 @@ fun filterAndSortBooks(
         val matchesSeries = filter.series.isBlank() || b.series.equals(filter.series, ignoreCase = true)
         val matchesTag = filter.tag.isBlank() || b.tags.any { it.equals(filter.tag, ignoreCase = true) }
         val matchesQuery = search.matches(b.searchText.ifBlank { normalizeSearch("${b.title} ${b.author} ${b.series}") })
-        matchesDest && matchesHideNonPdf && matchesDownloaded && matchesStatus &&
+        matchesDest && matchesShelf && matchesHideNonPdf && matchesDownloaded && matchesStatus &&
             matchesAuthor && matchesSeries && matchesTag && matchesQuery
     }
 
@@ -94,6 +96,9 @@ fun filterAndSortBooks(
 fun DesktopBooksWorkspace(
     destination: DesktopDestination,
     allBooks: List<LibraryBook>,
+    shelves: List<BookShelfEntity> = emptyList(),
+    shelfCrossRefs: List<BookShelfCrossRef> = emptyList(),
+    selectedShelfId: String? = null,
     filter: DesktopBookFilter,
     preferences: DesktopAppPreferences,
     syncing: Boolean,
@@ -101,6 +106,7 @@ fun DesktopBooksWorkspace(
     downloadsDirLabel: String,
     showFilterInspector: Boolean,
     selectedBookId: String?,
+    onSelectShelf: (String?) -> Unit = {},
     onFilterChange: (DesktopBookFilter) -> Unit,
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onSelectBook: (String?) -> Unit,
@@ -116,10 +122,42 @@ fun DesktopBooksWorkspace(
     onRefreshLocalMetadata: (String) -> Unit = {},
     onImportPdf: () -> Unit,
 ) {
-    val visibleBooks = remember(allBooks, destination, filter, preferences.bookSort, preferences.bookSortAscending, preferences.bookHideNonPdf) {
-        filterAndSortBooks(allBooks, destination, filter, preferences)
+    val effectiveShelfId = remember(shelves, selectedShelfId) { effectiveBookShelfId(shelves, selectedShelfId) }
+    val selectedShelf = remember(shelves, effectiveShelfId) { effectiveShelfId?.let { id -> shelves.firstOrNull { it.id == id } } }
+    val shelfLookup = remember(shelves, shelfCrossRefs) {
+        val shelfById = shelves.associateBy { it.id }
+        val byShelf = HashMap<String, MutableSet<String>>(shelves.size)
+        val byBook = HashMap<String, MutableList<BookShelfEntity>>()
+        for (ref in shelfCrossRefs) {
+            val shelfEntity = shelfById[ref.shelfId] ?: continue
+            byShelf.getOrPut(ref.shelfId) { HashSet() }.add(ref.bookId)
+            byBook.getOrPut(ref.bookId) { ArrayList() }.add(shelfEntity)
+        }
+        val orderedByBook = byBook.mapValues { (_, list) ->
+            list.distinctBy { it.id }.sortedWith(compareBy<BookShelfEntity> { it.sortOrder }.thenBy { normalizeSearch(it.name) })
+        }
+        byShelf to orderedByBook
+    }
+    val bookIdsByShelf = shelfLookup.first
+    val shelvesByBookId = shelfLookup.second
+    val activeShelfBookIds = remember(effectiveShelfId, bookIdsByShelf) {
+        effectiveShelfId?.let { bookIdsByShelf[it] ?: emptySet() }
+    }
+    val visibleBooks = remember(allBooks, destination, filter, preferences.bookSort, preferences.bookSortAscending, preferences.bookHideNonPdf, activeShelfBookIds) {
+        filterAndSortBooks(allBooks, destination, filter, preferences, activeShelfBookIds)
     }
     val selectedBook = remember(allBooks, selectedBookId) { allBooks.firstOrNull { it.book.id == selectedBookId } }
+    val destinationBookIds = remember(allBooks, destination) {
+        when (destination) {
+            DesktopDestination.BOOKS_READING -> allBooks.filter { it.progress != null && it.progress.started && !it.progress.finished }
+            DesktopDestination.BOOKS_DOWNLOADED -> allBooks.filter { it.download?.state == DownloadEntity.READY }
+            else -> allBooks.filter { it.book.available }
+        }.mapTo(HashSet()) { it.book.id }
+    }
+    val availableBookIds = remember(allBooks) { allBooks.filter { it.book.available }.mapTo(HashSet()) { it.book.id } }
+    val shelfAvailableCounts = remember(shelves, bookIdsByShelf, availableBookIds) {
+        shelves.associate { shelf -> shelf.id to (bookIdsByShelf[shelf.id]?.count { it in availableBookIds } ?: 0) }
+    }
 
     val heading = when (destination) {
         DesktopDestination.BOOKS_READING -> t("Reading", "Leyendo")
@@ -149,6 +187,25 @@ fun DesktopBooksWorkspace(
                     .fillMaxHeight()
                     .padding(horizontal = 28.dp, vertical = 16.dp),
             ) {
+                if (shelves.isNotEmpty()) {
+                    val lang = LocalAppLanguage.current
+                    val shelfTabs = remember(shelves, bookIdsByShelf, destinationBookIds, lang) {
+                        buildList {
+                            add(DesktopUnderlineTab("all", tr("All", "Todos", lang), count = destinationBookIds.size))
+                            shelves.forEach { shelf ->
+                                val count = bookIdsByShelf[shelf.id]?.count { it in destinationBookIds } ?: 0
+                                add(DesktopUnderlineTab(shelf.id, shelf.name, count = count))
+                            }
+                        }
+                    }
+                    DesktopUnderlineTabBar(
+                        tabs = shelfTabs,
+                        selectedKey = effectiveShelfId ?: "all",
+                        onSelect = { key -> onSelectShelf(if (key == "all") null else key) },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    )
+                }
+
                 if (syncing || filter.hasActive || destination == DesktopDestination.BOOKS_DOWNLOADED) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
@@ -197,19 +254,35 @@ fun DesktopBooksWorkspace(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Symbols.Library, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(40.dp))
+                        val isEmptyShelf = allBooks.isNotEmpty() && selectedShelf != null && filter.query.isBlank() && !filter.hasActive
                         Text(
-                            text = if (allBooks.isEmpty()) t("Your bookshelf is quiet", "Tu estantería está tranquila") else t("No matching books", "Ningún libro coincide"),
+                            text = when {
+                                allBooks.isEmpty() -> t("Your bookshelf is quiet", "Tu estantería está tranquila")
+                                isEmptyShelf -> t("This shelf is quiet", "Esta estantería está vacía")
+                                else -> t("No matching books", "Ningún libro coincide")
+                            },
                             style = MaterialTheme.typography.headlineMedium,
                             color = Ink.Text,
                         )
                         Text(
-                            text = if (allBooks.isEmpty()) {
-                                t(
+                            text = when {
+                                allBooks.isEmpty() -> t(
                                     "Connect a Calibre-Web server or import local PDF/EPUB books from the left column.",
                                     "Conecta un servidor Calibre-Web o importa archivos PDF/EPUB locales desde la columna izquierda.",
                                 )
-                            } else {
-                                t(
+                                isEmptyShelf && destination == DesktopDestination.BOOKS_READING -> t(
+                                    "No books in progress on \"${selectedShelf!!.name}\".",
+                                    "No hay libros en curso en \"${selectedShelf!!.name}\".",
+                                )
+                                isEmptyShelf && destination == DesktopDestination.BOOKS_DOWNLOADED -> t(
+                                    "No downloaded books on \"${selectedShelf!!.name}\" yet.",
+                                    "Todavía no hay libros descargados en \"${selectedShelf!!.name}\".",
+                                )
+                                isEmptyShelf -> t(
+                                    "No books are on \"${selectedShelf!!.name}\" yet.",
+                                    "Todavía no hay libros en \"${selectedShelf!!.name}\".",
+                                )
+                                else -> t(
                                     "Try clearing your search or adjusting filters.",
                                     "Prueba a borrar la búsqueda o ajustar los filtros.",
                                 )
@@ -227,6 +300,14 @@ fun DesktopBooksWorkspace(
                                 Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(t("Import Local Book", "Importar libro local"))
+                            }
+                        } else if (isEmptyShelf) {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { onSelectShelf(null) },
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(t("Show all books", "Mostrar todos los libros"))
                             }
                         }
                     }
@@ -286,8 +367,12 @@ fun DesktopBooksWorkspace(
             BooksFilterInspectorPanel(
                 widthDp = filterWidthDp,
                 allBooks = allBooks,
+                shelves = shelves,
+                shelfBookCounts = shelfAvailableCounts,
+                selectedShelfId = effectiveShelfId,
                 filter = filter,
                 preferences = preferences,
+                onSelectShelf = onSelectShelf,
                 onFilterChange = onFilterChange,
                 onUpdatePreferences = onUpdatePreferences,
                 onClose = onCloseFilterInspector,
@@ -307,6 +392,7 @@ fun DesktopBooksWorkspace(
             BookDetailInspectorPanel(
                 widthDp = detailWidthDp,
                 item = selectedBook,
+                shelves = shelvesByBookId[selectedBook.book.id].orEmpty(),
                 onOpen = { onOpenBook(selectedBook) },
                 onExport = { onExportBook(selectedBook) },
                 onDownload = { fmt -> onDownloadBook(selectedBook.book, fmt) },
@@ -316,6 +402,7 @@ fun DesktopBooksWorkspace(
                 onMarkUnread = { onMarkUnread(selectedBook.book.id) },
                 onUpdateLocalMetadata = onUpdateLocalMetadata,
                 onRefreshLocalMetadata = { onRefreshLocalMetadata(selectedBook.book.id) },
+                onFilterByShelf = { shelfId -> onSelectShelf(shelfId) },
                 onFilterByAuthor = { author -> onFilterChange(filter.copy(author = author)) },
                 onFilterBySeries = { series -> onFilterChange(filter.copy(series = series)) },
                 onFilterByTag = { tag -> onFilterChange(filter.copy(tag = tag)) },
@@ -472,6 +559,7 @@ private fun DesktopBookListRow(
 private fun BookDetailInspectorPanel(
     widthDp: Float,
     item: LibraryBook,
+    shelves: List<BookShelfEntity> = emptyList(),
     onOpen: () -> Unit,
     onExport: () -> Unit,
     onDownload: (BookFormat) -> Unit,
@@ -481,6 +569,7 @@ private fun BookDetailInspectorPanel(
     onMarkUnread: () -> Unit,
     onUpdateLocalMetadata: (String, String, List<String>, String, List<String>, String, String?) -> Unit,
     onRefreshLocalMetadata: () -> Unit,
+    onFilterByShelf: (String) -> Unit = {},
     onFilterByAuthor: (String) -> Unit,
     onFilterBySeries: (String) -> Unit,
     onFilterByTag: (String) -> Unit,
@@ -692,6 +781,26 @@ private fun BookDetailInspectorPanel(
                 }
             }
 
+            if (shelves.isNotEmpty()) {
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                Text(t("Shelves", "Estanterías"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    shelves.forEachIndexed { idx, shelf ->
+                        if (idx > 0) Text("·", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        Text(
+                            shelf.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.Accent,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onFilterByShelf(shelf.id) },
+                        )
+                    }
+                }
+            }
+
             if (book.tags.isNotEmpty()) {
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
                 Text(t("Tags", "Etiquetas"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
@@ -766,8 +875,12 @@ private fun BookDetailInspectorPanel(
 private fun BooksFilterInspectorPanel(
     widthDp: Float,
     allBooks: List<LibraryBook>,
+    shelves: List<BookShelfEntity> = emptyList(),
+    shelfBookCounts: Map<String, Int> = emptyMap(),
+    selectedShelfId: String? = null,
     filter: DesktopBookFilter,
     preferences: DesktopAppPreferences,
+    onSelectShelf: (String?) -> Unit = {},
     onFilterChange: (DesktopBookFilter) -> Unit,
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onClose: () -> Unit,
@@ -843,6 +956,38 @@ private fun BooksFilterInspectorPanel(
                 Switch(preferences.bookHideNonPdf, { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } })
             }
 
+            if (shelves.isNotEmpty()) {
+                DesktopSectionLabel(t("Shelf", "Estantería"))
+                shelves.forEach { shelf ->
+                    val active = selectedShelfId == shelf.id
+                    val count = shelfBookCounts[shelf.id] ?: 0
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onSelectShelf(if (active) null else shelf.id) }
+                            .padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            shelf.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (active) Ink.Accent else Ink.Text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            count.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Ink.Muted,
+                            modifier = Modifier.padding(end = if (active) 6.dp else 0.dp),
+                        )
+                        if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+
             if (authors.isNotEmpty()) {
                 DesktopSectionLabel(t("Author", "Autor"))
                 authors.forEach { a ->
@@ -880,6 +1025,22 @@ private fun BooksFilterInspectorPanel(
                         Text(tag, style = MaterialTheme.typography.bodySmall, color = if (active) Ink.Accent else Ink.Text)
                         if (active) Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
                     }
+                }
+            }
+
+            if (filter.hasActive || selectedShelfId != null || preferences.bookHideNonPdf) {
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        onFilterChange(DesktopBookFilter(query = filter.query))
+                        onSelectShelf(null)
+                        onUpdatePreferences { it.copy(bookHideNonPdf = false) }
+                    },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                ) {
+                    Text(t("Reset all filters", "Restablecer todos los filtros"), color = Ink.Error, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

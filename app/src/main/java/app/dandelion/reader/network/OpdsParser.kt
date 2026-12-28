@@ -85,7 +85,10 @@ class OpdsParser {
                     searchText = normalizeSearch(listOf(title, authors.joinToString(" "), tags.joinToString(" "), series, publisher, isbn, language, description).joinToString(" ")),
                 )
             } else {
-                navigation += navLinks
+                val entryTitle = entry.value("title")
+                navigation += navLinks.map { nav ->
+                    if (nav.title.isBlank() && entryTitle.isNotBlank()) nav.copy(title = entryTitle) else nav
+                }
             }
         }
         val search = links.firstOrNull { it.rel == "search" && it.type.contains("atom+xml") && it.href.contains("searchTerms", true) }

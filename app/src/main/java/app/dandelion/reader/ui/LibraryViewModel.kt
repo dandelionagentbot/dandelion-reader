@@ -49,6 +49,7 @@ data class LibraryQuery(
     val authorFilter: String = "",
     val tagFilter: String = "",
     val seriesFilter: String = "",
+    val shelfId: String? = null,
     val sort: BookSort = BookSort.ALPHABETICAL,
     val ascending: Boolean = true,
     val groupBySeries: Boolean = false,
@@ -97,12 +98,35 @@ data class LibraryUi(
     val stats: LibraryStats = LibraryStats(),
     val booksByDestination: Map<Destination, List<LibraryBook>> = emptyMap(),
     val gridColumns: Int = 3,
+    val shelves: List<BookShelfEntity> = emptyList(),
+    val selectedShelfId: String? = null,
+    val shelfBookIds: Map<String, Set<String>> = emptyMap(),
+    val shelvesByBookId: Map<String, List<BookShelfEntity>> = emptyMap(),
 ) {
+    val selectedShelf: BookShelfEntity?
+        get() = selectedShelfId?.let { sid -> shelves.firstOrNull { it.id == sid } }
+
     fun booksFor(destination: Destination): List<LibraryBook> =
         booksByDestination[destination] ?: if (destination == query.destination) books else emptyList()
+
+    fun shelfBookCount(shelfId: String?, destination: Destination): Int {
+        val scoped = when (destination) {
+            Destination.LIBRARY -> allBooks.filter { it.book.available }
+            Destination.READING -> allBooks.filter { it.progress?.let { p -> p.started && !p.finished } == true }
+            Destination.DOWNLOADED -> allBooks.filter { it.download?.state == DownloadEntity.READY }
+            Destination.BROWSE -> allBooks
+        }
+        if (shelfId == null) return scoped.size
+        val ids = shelfBookIds[shelfId].orEmpty()
+        return scoped.count { it.book.id in ids }
+    }
 }
 
-internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: LibraryQuery): Map<Destination, List<LibraryBook>> {
+internal fun partitionBooksByDestination(
+    all: List<LibraryBook>,
+    filter: LibraryQuery,
+    shelfBookIds: Set<String>? = null,
+): Map<Destination, List<LibraryBook>> {
     val search = SearchQuery(filter.text)
     val author = filter.effectiveAuthor
     val tag = filter.effectiveTag
@@ -110,6 +134,7 @@ internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: Library
     val status = filter.effectiveStatus
 
     val filtered = all.filter { item ->
+        val matchesShelf = shelfBookIds == null || item.book.id in shelfBookIds
         val matchesAuthor = author.isBlank() || item.book.authors.any { it.equals(author, ignoreCase = true) }
         val matchesTag = tag.isBlank() || item.book.tags.any { it.equals(tag, ignoreCase = true) }
         val matchesSeries = series.isBlank() || item.book.series.equals(series, ignoreCase = true)
@@ -121,7 +146,7 @@ internal fun partitionBooksByDestination(all: List<LibraryBook>, filter: Library
             BookStatusFilter.READING -> item.progress?.let { it.started && !it.finished } == true
             BookStatusFilter.UNREAD -> item.progress == null || !item.progress.started
         }
-        matchesAuthor && matchesTag && matchesSeries && matchesDownloaded && matchesPdf && matchesStatus &&
+        matchesShelf && matchesAuthor && matchesTag && matchesSeries && matchesDownloaded && matchesPdf && matchesStatus &&
             search.matches(item.book.searchText)
     }
 
@@ -232,17 +257,18 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         saved.getStateFlow("seriesFilter", ""),
         preferences,
     ) { author, tag, series, prefs ->
-        Triple(Triple(author, tag, series), prefs.bookSort, Triple(prefs.bookSortAscending, prefs.bookGroupBySeries, prefs.bookHideNonPdf))
+        Pair(Triple(author, tag, series), prefs)
     }
-    private val query = combine(baseFilters, facetFilters) { base, (facets, sort, sortMeta) ->
+    private val query = combine(baseFilters, facetFilters) { base, (facets, prefs) ->
         base.copy(
             authorFilter = facets.first,
             tagFilter = facets.second,
             seriesFilter = facets.third,
-            sort = sort,
-            ascending = sortMeta.first,
-            groupBySeries = sortMeta.second,
-            hideNonPdf = sortMeta.third,
+            shelfId = prefs.bookSelectedShelfId,
+            sort = prefs.bookSort,
+            ascending = prefs.bookSortAscending,
+            groupBySeries = prefs.bookGroupBySeries,
+            hideNonPdf = prefs.bookHideNonPdf,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LibraryQuery())
     private val books = connection.flatMapLatest { current ->
@@ -250,6 +276,16 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     }.onEach { list ->
         hasLocalBooks.value = list.any { it.book.isLocal }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val shelves = connection.flatMapLatest { current ->
+        if (current == null) flowOf(emptyList()) else repository.dao.observeShelves(current.libraryKey)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val shelfCrossRefs = connection.flatMapLatest { current ->
+        if (current == null) flowOf(emptyList()) else repository.dao.observeShelfCrossRefs(current.libraryKey)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val shelfData = combine(shelves, shelfCrossRefs) { list, refs -> list to refs }
 
     val allSessions = repository.dao.observeAllSessions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -266,9 +302,23 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         override fun onLost(network: Network) { online.value = connectivity.activeNetwork != null }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { online.value = connectivity.activeNetwork != null }
     }
-    val ui = combine(books, query, online, preferences) { all, filter, connected, prefs ->
-        val byDestination = partitionBooksByDestination(all, filter)
-        val visible = byDestination[filter.destination].orEmpty()
+    val ui = combine(books, shelfData, query, online, preferences) { all, (shelfList, refs), filter, connected, prefs ->
+        val effectiveShelf = effectiveBookShelfId(shelfList, filter.shelfId)
+        val shelfById = shelfList.associateBy { it.id }
+        val bookIdsByShelf = HashMap<String, MutableSet<String>>(shelfList.size)
+        val shelvesByBook = HashMap<String, MutableList<BookShelfEntity>>()
+        for (ref in refs) {
+            val shelfEntity = shelfById[ref.shelfId] ?: continue
+            bookIdsByShelf.getOrPut(ref.shelfId) { HashSet() }.add(ref.bookId)
+            shelvesByBook.getOrPut(ref.bookId) { ArrayList() }.add(shelfEntity)
+        }
+        val orderedShelvesByBook = shelvesByBook.mapValues { (_, list) ->
+            list.distinctBy { it.id }.sortedWith(compareBy<BookShelfEntity> { it.sortOrder }.thenBy { normalizeSearch(it.name) })
+        }
+        val activeShelfBookIds = effectiveShelf?.let { bookIdsByShelf[it] ?: emptySet() }
+        val effectiveQuery = filter.copy(shelfId = effectiveShelf)
+        val byDestination = partitionBooksByDestination(all, effectiveQuery, activeShelfBookIds)
+        val visible = byDestination[effectiveQuery.destination].orEmpty()
         val downloaded = all.filter { it.download?.state == DownloadEntity.READY }
         val removable = downloaded.filterNot { it.book.isLocal }
         val stats = LibraryStats(
@@ -280,7 +330,19 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             removableDownloadsCount = removable.size,
             removableDownloadsBytes = removable.sumOf { it.download?.bytes?.coerceAtLeast(0L) ?: 0L },
         )
-        LibraryUi(visible, all, filter, connected, stats, byDestination, prefs.bookGridColumns)
+        LibraryUi(
+            books = visible,
+            allBooks = all,
+            query = effectiveQuery,
+            online = connected,
+            stats = stats,
+            booksByDestination = byDestination,
+            gridColumns = prefs.bookGridColumns,
+            shelves = shelfList,
+            selectedShelfId = effectiveShelf,
+            shelfBookIds = bookIdsByShelf,
+            shelvesByBookId = orderedShelvesByBook,
+        )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
 
     init {
@@ -364,13 +426,19 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun setAuthorFilter(value: String) { saved["authorFilter"] = value }
     fun setTagFilter(value: String) { saved["tagFilter"] = value }
     fun setSeriesFilter(value: String) { saved["seriesFilter"] = value }
-    fun clearFilters() {
+    fun selectShelf(shelfId: String?) {
+        viewModelScope.launch { app.preferences.bookSelectedShelfId(shelfId) }
+    }
+    fun clearFilters(includeShelf: Boolean = false) {
         saved["statusFilter"] = BookStatusFilter.ALL.name
         saved["downloadedOnly"] = false
         saved["authorFilter"] = ""
         saved["tagFilter"] = ""
         saved["seriesFilter"] = ""
-        viewModelScope.launch { app.preferences.bookHideNonPdf(false) }
+        viewModelScope.launch {
+            app.preferences.bookHideNonPdf(false)
+            if (includeShelf) app.preferences.bookSelectedShelfId(null)
+        }
     }
     fun setBookGridColumns(columns: Int) { viewModelScope.launch { app.preferences.bookGridColumns(columns) } }
     fun setBookSort(sort: BookSort, ascending: Boolean) { viewModelScope.launch { app.preferences.bookSort(sort, ascending) } }
@@ -410,10 +478,14 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     }
     fun connect(routes: List<RouteDraft>, username: String, password: String, existingId: String?, name: String) {
         if (connectionBusy.value) return
+        val previousServerId = connection.value?.id
         viewModelScope.launch {
             connectionBusy.value = true; connectionError.value = null
             try {
-                repository.connect(routes, username, password, existingId, name)
+                val savedConn = repository.connect(routes, username, password, existingId, name)
+                if (previousServerId != savedConn.id) {
+                    app.preferences.bookSelectedShelfId(null)
+                }
                 editConnection(false); addServer(false); filter(); search(""); destination(Destination.LIBRARY)
                 repository.refresh()
             } catch (e: CancellationException) { throw e }
@@ -424,6 +496,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     fun selectServer(serverId: String) {
         if (connection.value?.id == serverId) return
         viewModelScope.launch {
+            app.preferences.bookSelectedShelfId(null)
             repository.selectServer(serverId)
             filter(); search(""); destination(Destination.LIBRARY)
             onResume()

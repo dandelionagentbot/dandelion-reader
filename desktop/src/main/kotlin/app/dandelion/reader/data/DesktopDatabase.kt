@@ -22,6 +22,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     @Volatile private var closed = false
     val isClosed: Boolean get() = closed
     private val booksSignal = MutableStateFlow(0L)
+    private val shelvesSignal = MutableStateFlow(0L)
     private val sessionsSignal = MutableStateFlow(0L)
     private val bookmarksSignal = MutableStateFlow(0L)
     private val highlightsSignal = MutableStateFlow(0L)
@@ -196,6 +197,34 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         )
         st.execute("CREATE INDEX IF NOT EXISTS index_pdf_drawings_bookId ON pdf_drawings(bookId)")
         st.execute("CREATE INDEX IF NOT EXISTS index_pdf_drawings_bookId_page ON pdf_drawings(bookId, page)")
+
+        st.execute(
+            """
+            CREATE TABLE IF NOT EXISTS book_shelves (
+                libraryKey TEXT NOT NULL,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                isMagic INTEGER NOT NULL DEFAULT 0,
+                sortOrder INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (libraryKey, id)
+            )
+            """.trimIndent(),
+        )
+        st.execute("CREATE INDEX IF NOT EXISTS index_book_shelves_libraryKey ON book_shelves(libraryKey)")
+
+        st.execute(
+            """
+            CREATE TABLE IF NOT EXISTS book_shelf_cross_ref (
+                libraryKey TEXT NOT NULL,
+                shelfId TEXT NOT NULL,
+                bookId TEXT NOT NULL,
+                PRIMARY KEY (libraryKey, shelfId, bookId)
+            )
+            """.trimIndent(),
+        )
+        st.execute("CREATE INDEX IF NOT EXISTS index_book_shelf_cross_ref_libraryKey ON book_shelf_cross_ref(libraryKey)")
+        st.execute("CREATE INDEX IF NOT EXISTS index_book_shelf_cross_ref_shelfId ON book_shelf_cross_ref(shelfId)")
+        st.execute("CREATE INDEX IF NOT EXISTS index_book_shelf_cross_ref_bookId ON book_shelf_cross_ref(bookId)")
 
         st.execute(
             """
@@ -692,6 +721,124 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         conn.prepareStatement("DELETE FROM downloads WHERE bookId = ?").use { ps ->
             ps.setString(1, bookId)
             ps.executeUpdate()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Calibre-Web / Calibre-Web-Automated Book Shelves
+    // -------------------------------------------------------------------------
+
+    fun observeBookShelves(libraryKey: String?): Flow<List<BookShelfEntity>> =
+        if (libraryKey.isNullOrBlank()) flowOf(emptyList())
+        else observeQuery(shelvesSignal) { queryBookShelves(libraryKey) }
+
+    fun queryBookShelves(libraryKey: String?): List<BookShelfEntity> = dbRead(emptyList()) {
+        if (libraryKey.isNullOrBlank()) return@dbRead emptyList()
+        conn.prepareStatement(
+            "SELECT libraryKey, id, name, isMagic, sortOrder FROM book_shelves WHERE libraryKey = ? ORDER BY sortOrder ASC, name COLLATE NOCASE ASC",
+        ).use { ps ->
+            ps.setString(1, libraryKey)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<BookShelfEntity>()
+                while (rs.next()) {
+                    out += BookShelfEntity(
+                        libraryKey = rs.getString("libraryKey"),
+                        id = rs.getString("id"),
+                        name = rs.getString("name"),
+                        isMagic = rs.getInt("isMagic") != 0,
+                        sortOrder = rs.getInt("sortOrder"),
+                    )
+                }
+                out
+            }
+        }
+    }
+
+    fun observeBookShelfCrossRefs(libraryKey: String?): Flow<List<BookShelfCrossRef>> =
+        if (libraryKey.isNullOrBlank()) flowOf(emptyList())
+        else observeQuery(shelvesSignal) { queryBookShelfCrossRefs(libraryKey) }
+
+    fun queryBookShelfCrossRefs(libraryKey: String?): List<BookShelfCrossRef> = dbRead(emptyList()) {
+        if (libraryKey.isNullOrBlank()) return@dbRead emptyList()
+        conn.prepareStatement(
+            "SELECT libraryKey, shelfId, bookId FROM book_shelf_cross_ref WHERE libraryKey = ?",
+        ).use { ps ->
+            ps.setString(1, libraryKey)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<BookShelfCrossRef>()
+                while (rs.next()) {
+                    out += BookShelfCrossRef(
+                        libraryKey = rs.getString("libraryKey"),
+                        shelfId = rs.getString("shelfId"),
+                        bookId = rs.getString("bookId"),
+                    )
+                }
+                out
+            }
+        }
+    }
+
+    fun replaceBookShelves(
+        libraryKey: String,
+        shelves: List<BookShelfEntity>,
+        refs: List<BookShelfCrossRef>,
+    ) = dbWrite(shelvesSignal) {
+        val prevAuto = conn.autoCommit
+        conn.autoCommit = false
+        try {
+            conn.prepareStatement("DELETE FROM book_shelf_cross_ref WHERE libraryKey = ?").use {
+                it.setString(1, libraryKey)
+                it.executeUpdate()
+            }
+            conn.prepareStatement("DELETE FROM book_shelves WHERE libraryKey = ?").use {
+                it.setString(1, libraryKey)
+                it.executeUpdate()
+            }
+            if (shelves.isNotEmpty()) {
+                conn.prepareStatement(
+                    "INSERT OR REPLACE INTO book_shelves (libraryKey, id, name, isMagic, sortOrder) VALUES (?, ?, ?, ?, ?)",
+                ).use { ps ->
+                    for (s in shelves) {
+                        ps.setString(1, libraryKey)
+                        ps.setString(2, s.id)
+                        ps.setString(3, s.name)
+                        ps.setInt(4, if (s.isMagic) 1 else 0)
+                        ps.setInt(5, s.sortOrder)
+                        ps.addBatch()
+                    }
+                    ps.executeBatch()
+                }
+            }
+            if (refs.isNotEmpty()) {
+                conn.prepareStatement(
+                    "INSERT OR REPLACE INTO book_shelf_cross_ref (libraryKey, shelfId, bookId) VALUES (?, ?, ?)",
+                ).use { ps ->
+                    for (r in refs) {
+                        ps.setString(1, libraryKey)
+                        ps.setString(2, r.shelfId)
+                        ps.setString(3, r.bookId)
+                        ps.addBatch()
+                    }
+                    ps.executeBatch()
+                }
+            }
+            conn.commit()
+        } catch (e: Throwable) {
+            runCatching { conn.rollback() }
+            throw e
+        } finally {
+            runCatching { conn.autoCommit = prevAuto }
+        }
+    }
+
+    fun deleteBookShelvesForLibrary(libraryKey: String) = dbWrite(shelvesSignal) {
+        conn.prepareStatement("DELETE FROM book_shelf_cross_ref WHERE libraryKey = ?").use {
+            it.setString(1, libraryKey)
+            it.executeUpdate()
+        }
+        conn.prepareStatement("DELETE FROM book_shelves WHERE libraryKey = ?").use {
+            it.setString(1, libraryKey)
+            it.executeUpdate()
         }
     }
 

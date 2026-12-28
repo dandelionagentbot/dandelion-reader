@@ -28,6 +28,7 @@ data class AppPreferences(
     val bookSortAscending: Boolean = true,
     val bookGroupBySeries: Boolean = false,
     val bookHideNonPdf: Boolean = false,
+    val bookSelectedShelfId: String? = null,
     val mode: ReadingMode = ReadingMode.CONTINUOUS,
     val pageTheme: PageTheme = PageTheme.ORIGINAL,
     val keepAwake: Boolean = true,
@@ -93,6 +94,7 @@ class Preferences(context: Context) {
             bookSortAscending = it[BOOK_SORT_ASC] ?: true,
             bookGroupBySeries = it[BOOK_GROUP_BY_SERIES] ?: false,
             bookHideNonPdf = it[BOOK_HIDE_NON_PDF] ?: false,
+            bookSelectedShelfId = it[BOOK_SELECTED_SHELF_ID]?.takeIf { s -> s.isNotBlank() },
             mode = ReadingMode.fromStored(it[MODE], ReadingMode.CONTINUOUS),
             pageTheme = runCatching { PageTheme.valueOf(it[PAGE_THEME].orEmpty()) }.getOrDefault(PageTheme.ORIGINAL),
             keepAwake = it[AWAKE] ?: true,
@@ -162,6 +164,13 @@ class Preferences(context: Context) {
     }
     suspend fun bookGroupBySeries(value: Boolean) { store.edit { it[BOOK_GROUP_BY_SERIES] = value } }
     suspend fun bookHideNonPdf(value: Boolean) { store.edit { it[BOOK_HIDE_NON_PDF] = value } }
+    suspend fun bookSelectedShelfId(shelfId: String?) {
+        store.edit { prefs ->
+            val cleaned = shelfId?.trim()?.takeIf { it.isNotBlank() }
+            if (cleaned == null) prefs.remove(BOOK_SELECTED_SHELF_ID)
+            else prefs[BOOK_SELECTED_SHELF_ID] = cleaned
+        }
+    }
     suspend fun mode(mode: ReadingMode) { store.edit { it[MODE] = mode.name } }
     suspend fun pageTheme(theme: PageTheme) { store.edit { it[PAGE_THEME] = theme.name } }
     suspend fun keepAwake(value: Boolean) { store.edit { it[AWAKE] = value } }
@@ -259,6 +268,7 @@ class Preferences(context: Context) {
         private val BOOK_SORT_ASC = booleanPreferencesKey("book_sort_asc")
         private val BOOK_GROUP_BY_SERIES = booleanPreferencesKey("book_group_by_series")
         private val BOOK_HIDE_NON_PDF = booleanPreferencesKey("book_hide_non_pdf")
+        private val BOOK_SELECTED_SHELF_ID = stringPreferencesKey("book_selected_shelf_id")
         private val MODE = stringPreferencesKey("mode")
         private val PAGE_THEME = stringPreferencesKey("page_theme")
         private val AWAKE = booleanPreferencesKey("keep_awake")

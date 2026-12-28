@@ -346,6 +346,7 @@ class SuwayomiMangaTest {
                 LibraryDatabase.MIGRATION_8_9,
                 LibraryDatabase.MIGRATION_9_10,
                 LibraryDatabase.MIGRATION_10_11,
+                LibraryDatabase.MIGRATION_11_12,
             )
             .allowMainThreadQueries()
             .build()

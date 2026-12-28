@@ -60,6 +60,14 @@ class DesktopLibraryRepository(
     val books: Flow<List<LibraryBook>> = connections.connection
         .flatMapLatest { conn -> db.observeBooks(conn?.libraryKey) }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val shelves: Flow<List<BookShelfEntity>> = connections.connection
+        .flatMapLatest { conn -> db.observeBookShelves(conn?.libraryKey) }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val shelfCrossRefs: Flow<List<BookShelfCrossRef>> = connections.connection
+        .flatMapLatest { conn -> db.observeBookShelfCrossRefs(conn?.libraryKey) }
+
     val sessions: Flow<List<ReadingSessionEntity>> = db.observeAllSessions()
 
     suspend fun testConnection(connection: Connection): Result<Connection> = withContext(Dispatchers.IO) {
@@ -91,6 +99,31 @@ class DesktopLibraryRepository(
             )
             if (!result.notModified) {
                 db.finishSync(connection.libraryKey, generation)
+                if (result.shelvesSynced) {
+                    val shelfEntities = result.shelves.map { shelf ->
+                        BookShelfEntity(
+                            libraryKey = connection.libraryKey,
+                            id = shelf.id,
+                            name = shelf.name,
+                            isMagic = shelf.isMagic,
+                            sortOrder = shelf.sortOrder,
+                        )
+                    }
+                    val shelfRefs = result.shelves.flatMap { shelf ->
+                        shelf.bookIds.map { bookId ->
+                            BookShelfCrossRef(
+                                libraryKey = connection.libraryKey,
+                                shelfId = shelf.id,
+                                bookId = bookId,
+                            )
+                        }
+                    }
+                    db.replaceBookShelves(connection.libraryKey, shelfEntities, shelfRefs)
+                    val persistedShelf = preferences.current.bookSelectedShelfId
+                    if (persistedShelf != null && shelfEntities.none { it.id == persistedShelf }) {
+                        preferences.update { it.copy(bookSelectedShelfId = null) }
+                    }
+                }
             }
             val nextValidators = prefs.syncValidators.toMutableMap()
             if (result.validator != null) {

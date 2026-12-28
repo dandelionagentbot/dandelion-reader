@@ -4,12 +4,12 @@
 
 Dandelion Reader is a two-module Gradle project sharing core networking, parsing, metadata extraction, AI, EPUB, i18n, vector icons, and the Mihon local extension API between Android and Desktop:
 
-- **`:app` (Android — Kotlin, Jetpack Compose, Room v11, minSdk 28, targetSdk 36)**
+- **`:app` (Android — Kotlin, Jetpack Compose, Room v12, minSdk 28, targetSdk 36)**
   - `MainActivity` hosts Books, Shelfmark, and Manga workspaces; `ReaderActivity` hosts PDF and EPUB readers (`PdfReaderView` native tiled `View` + Compose EPUB reader); `MangaReaderActivity` hosts the multi-chapter Manga/Manhwa/Manhua reader.
-  - Activity-scoped ViewModels expose `StateFlow` state backed by Room (`LibraryDatabase` v11), DataStore `Preferences`, Android Keystore connection stores, repositories, and WorkManager (`PdfDownloadWorker`, `MangaDownloadWorker`, `MangaUpdateCheckWorker`).
+  - Activity-scoped ViewModels expose `StateFlow` state backed by Room (`LibraryDatabase` v12), DataStore `Preferences`, Android Keystore connection stores, repositories, and WorkManager (`PdfDownloadWorker`, `MangaDownloadWorker`, `MangaUpdateCheckWorker`).
 - **`:desktop` (Windows x64 & Linux x64 — Compose Multiplatform JVM 21, SQLite JDBC, PDFium)**
   - `syncSharedSources` and `syncSharedResources` mirror shared pure-Kotlin/JVM packages from `:app` (`network/`, `ai/`, `translate/`, `epub/`, `localmanga/` except `AndroidExtensionLoader`, `eu/kanade/tachiyomi/**`, `tachiyomi/**`, `mihon/**`, `i18n/`, `Symbols`, `DrawingSupport`, `AnnotationExportDialog`, highlight/paper/metadata helpers, and bundled WASI Python assets).
-  - `DesktopDatabase` mirrors Room `LibraryDatabase` v11 in WAL-mode SQLite with reactive `MutableStateFlow` invalidation; `DesktopPreferences` persists JSON settings; `DesktopSecretStore` seals credentials via Windows DPAPI or Linux AES-256-GCM.
+  - `DesktopDatabase` mirrors Room `LibraryDatabase` v12 in WAL-mode SQLite with reactive `MutableStateFlow` invalidation; `DesktopPreferences` persists JSON settings; `DesktopSecretStore` seals credentials via Windows DPAPI or Linux AES-256-GCM.
   - Desktop UI (`DandelionDesktopApp`) organizes navigation into a configurable, collapsible left column and resizable right-hand book, series, filter, and server-queue inspectors, plus full-window PDF, EPUB, and Manga readers.
 
 ## Shared Mihon local manga runtime (`localmanga/`, `eu/kanade/tachiyomi/`, `tachiyomi/`, `mihon/`)
@@ -32,7 +32,7 @@ Local Manga mode (`mangaLocalMode = true` by default on both Android and Desktop
 
 ## Books: Calibre-Web OPDS, Local PDFs/EPUBs & Shelfmark
 
-- **OPDS & Incremental Sync**: `OpdsParser` handles Atom namespaces, `xml:base`, relative links, UUIDs, multiple authors, tags, Calibre-Web XHTML descriptions/series, dual PDF & EPUB acquisition links, and OpenSearch templates while rejecting DTD/entity declarations and HTML login pages. Incremental refresh reuses `ETag` and `Last-Modified` validators.
+- **OPDS & Incremental Sync**: `OpdsParser` handles Atom namespaces, `xml:base`, relative links, UUIDs, multiple authors, tags, Calibre-Web XHTML descriptions/series, dual PDF & EPUB acquisition links, navigation entry titles, and OpenSearch templates while rejecting DTD/entity declarations and HTML login pages. `OpdsClient` discovers and synchronizes Calibre-Web & Calibre-Web-Automated regular shelves (`/opds/shelfindex`, `/opds/shelf/<id>`, root `my_shelves`) and Magic Shelves (`/opds/magicshelfindex`, `/opds/magicshelf/<id>`) into `book_shelves` / `book_shelf_cross_ref`, persisting the user's selected shelf in `Preferences` / `DesktopPreferences` across app restarts. Incremental refresh reuses `ETag` and `Last-Modified` validators.
 - **Local Book Import & Metadata Extraction**: Local PDFs and EPUBs (`libraryKey = "__local__"`) are content-hashed for deterministic IDs (`local:<sha256[0..20]>`) and enriched via `LocalBookMetadataExtractor` (XMP, PDF Info, EPUB OPF, first-page academic paper layout/typography heuristics, and identifier-gated arXiv/Crossref lookup) paired with 2:3 archival cover framing (`LocalCoverFraming`).
 - **Shelfmark Integration**: `ShelfmarkClient` and `ShelfmarkRepository` provide metadata search, source/format/indexer release filtering, download queueing, live status polling, and dismissal/recovery, matched against the local/Calibre-Web library via `findMatchingLibraryBook`.
 - **Downloads**: Streams books into `.part` files, validates PDF/EPUB integrity before atomic promotion, and reconciles missing files on startup without dropping reading progress, bookmarks, or highlights.

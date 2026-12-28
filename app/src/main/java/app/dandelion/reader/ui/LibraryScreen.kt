@@ -125,7 +125,15 @@ fun LibraryScreen(
         ),
     )
 
-    val continueReading = remember(ui.allBooks) { ui.allBooks.filter { it.progress?.let { p -> p.started && !p.finished } == true }.maxByOrNull { it.progress?.lastRead ?: 0 } }
+    val continueReading = remember(ui.allBooks, ui.selectedShelfId, ui.shelfBookIds) {
+        val allowed = ui.selectedShelfId?.let { ui.shelfBookIds[it].orEmpty() }
+        ui.allBooks
+            .filter { item ->
+                (allowed == null || item.book.id in allowed) &&
+                    item.progress?.let { p -> p.started && !p.finished } == true
+            }
+            .maxByOrNull { it.progress?.lastRead ?: 0 }
+    }
     val activeTab = destinations[programmaticTarget ?: pagerState.currentPage]
     Scaffold(
         containerColor = Ink.Background,
@@ -225,6 +233,38 @@ fun LibraryScreen(
                                 filterActive = ui.query.hasActiveFilters || ui.query.groupBySeries,
                             )
 
+                            if (ui.shelves.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                val allLabel = t("All", "Todos")
+                                val shelfTabs = remember(ui.shelves, ui.allBooks, ui.shelfBookIds, pageDestination, allLabel) {
+                                    buildList {
+                                        add(
+                                            EditorialTab(
+                                                key = "all",
+                                                label = allLabel,
+                                                count = ui.shelfBookCount(null, pageDestination),
+                                            ),
+                                        )
+                                        ui.shelves.forEach { shelf ->
+                                            add(
+                                                EditorialTab(
+                                                    key = shelf.id,
+                                                    label = shelf.name,
+                                                    count = ui.shelfBookCount(shelf.id, pageDestination),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                                EditorialScrollableTabBar(
+                                    tabs = shelfTabs,
+                                    selectedKey = ui.selectedShelfId ?: "all",
+                                    onSelect = { key ->
+                                        vm.selectShelf(if (key == "all") null else key)
+                                    },
+                                )
+                            }
+
                             if (ui.query.hasActiveFilters || !ui.online || status.error != null || (status.active && ui.allBooks.isEmpty())) {
                                 Spacer(Modifier.height(12.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -313,10 +353,14 @@ fun LibraryScreen(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(when {
                                     ui.query.text.isNotEmpty() -> t("Search results", "Resultados de búsqueda")
-                                    pageDestination == Destination.LIBRARY -> if (showSeriesGroups) t("By series", "Por serie") else t("All books", "Todos los libros")
+                                    pageDestination == Destination.LIBRARY -> when {
+                                        showSeriesGroups -> t("By series", "Por serie")
+                                        ui.selectedShelf != null -> ui.selectedShelf!!.name
+                                        else -> t("All books", "Todos los libros")
+                                    }
                                     pageDestination == Destination.READING -> t("In progress", "En curso")
                                     else -> t("On this device", "En este dispositivo")
-                                }, style = MaterialTheme.typography.titleMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                                }, style = MaterialTheme.typography.titleMedium, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 Text("${pageBooks.size} · $sortLabel", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -326,6 +370,7 @@ fun LibraryScreen(
                         Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(when {
                                 ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> t("No books found", "No se han encontrado libros")
+                                ui.selectedShelf != null -> t("This shelf is quiet", "Esta estantería está vacía")
                                 status.active -> t("Your library is on its way", "Tu biblioteca está en camino")
                                 pageDestination == Destination.READING -> t("A fresh page awaits", "Te espera una página en blanco")
                                 pageDestination == Destination.DOWNLOADED -> t("Ready when you are", "Listo cuando quieras")
@@ -334,6 +379,9 @@ fun LibraryScreen(
                             Spacer(Modifier.height(10.dp))
                             Text(when {
                                 ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
+                                ui.selectedShelf != null && pageDestination == Destination.READING -> t("No books in progress on this shelf.", "No hay libros en curso en esta estantería.")
+                                ui.selectedShelf != null && pageDestination == Destination.DOWNLOADED -> t("No downloaded books on this shelf yet.", "Todavía no hay libros descargados en esta estantería.")
+                                ui.selectedShelf != null -> t("No books are on \"${ui.selectedShelf!!.name}\" yet.", "Todavía no hay libros en \"${ui.selectedShelf!!.name}\".")
                                 pageDestination == Destination.READING -> t("Books you start will appear here.", "Los libros que empieces aparecerán aquí.")
                                 pageDestination == Destination.DOWNLOADED -> t("Open a PDF or EPUB to keep it for offline reading.", "Abre un PDF o EPUB para guardarlo y leerlo sin conexión.")
                                 status.active -> t("You can browse as books arrive.", "Puedes ir explorando mientras llegan los libros.")
@@ -342,7 +390,10 @@ fun LibraryScreen(
                             }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
                             if (ui.query.hasActiveFilters) {
                                 Spacer(Modifier.height(14.dp))
-                                TextButton(vm::clearFilters) { Text(t("Clear filters", "Quitar filtros")) }
+                                TextButton({ vm.clearFilters() }) { Text(t("Clear filters", "Quitar filtros")) }
+                            } else if (ui.selectedShelf != null) {
+                                Spacer(Modifier.height(14.dp))
+                                TextButton({ vm.selectShelf(null) }) { Text(t("Show all books", "Mostrar todos los libros")) }
                             } else if (connection == null && pageDestination == Destination.LIBRARY) {
                                 Spacer(Modifier.height(16.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

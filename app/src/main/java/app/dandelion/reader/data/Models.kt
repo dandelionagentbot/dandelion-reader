@@ -184,6 +184,35 @@ data class LibraryBook(
 )
 
 @Entity(
+    tableName = "book_shelves",
+    primaryKeys = ["libraryKey", "id"],
+    indices = [Index("libraryKey")],
+)
+data class BookShelfEntity(
+    val libraryKey: String,
+    val id: String,
+    val name: String,
+    val isMagic: Boolean = false,
+    val sortOrder: Int = 0,
+)
+
+@Entity(
+    tableName = "book_shelf_cross_ref",
+    primaryKeys = ["libraryKey", "shelfId", "bookId"],
+    indices = [Index("libraryKey"), Index("shelfId"), Index("bookId")],
+)
+data class BookShelfCrossRef(
+    val libraryKey: String,
+    val shelfId: String,
+    val bookId: String,
+)
+
+fun effectiveBookShelfId(shelves: List<BookShelfEntity>, selectedShelfId: String?): String? {
+    if (selectedShelfId.isNullOrBlank()) return null
+    return selectedShelfId.takeIf { id -> shelves.any { it.id == id } }
+}
+
+@Entity(
     tableName = "reading_sessions",
     indices = [Index("bookId"), Index("endedAt"), Index("dayKey")],
 )

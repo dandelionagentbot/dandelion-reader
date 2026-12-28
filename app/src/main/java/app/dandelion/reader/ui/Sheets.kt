@@ -147,6 +147,7 @@ fun ReaderSheet(
 fun BookDetailSheet(
     item: LibraryBook,
     vm: LibraryViewModel,
+    shelves: List<BookShelfEntity> = emptyList(),
     onSharePdf: (LibraryBook) -> Unit = { vm.sharePdf(it) },
     onExportPdf: (LibraryBook) -> Unit = { vm.exportPdfToDownloads(it) },
     dismiss: () -> Unit,
@@ -334,6 +335,18 @@ fun BookDetailSheet(
             if (item.book.description.isNotBlank()) {
                 HorizontalDivider(Modifier.padding(vertical = 20.dp), color = Ink.Line)
                 Text(item.book.description.take(24_000), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (shelves.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 12.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+                Text(t("Shelves", "Estanterías"), color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                InlineTappableMetadataRow(
+                    items = shelves.map { it.name },
+                    onClickItem = { shelfName ->
+                        shelves.firstOrNull { it.name == shelfName }?.let { vm.selectShelf(it.id) }
+                        dismiss()
+                    },
+                )
             }
             if (item.book.tags.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 12.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
@@ -1413,26 +1426,38 @@ fun FilterSheet(
     ui: LibraryUi,
     dismiss: () -> Unit,
 ) {
-    var facet by rememberSaveable { mutableStateOf("author") }
+    val hasShelves = ui.shelves.isNotEmpty()
+    var facet by rememberSaveable(hasShelves) { mutableStateOf(if (hasShelves) "shelf" else "author") }
+    if (!hasShelves && facet == "shelf") facet = "author"
     val queryState = rememberTextFieldState()
     val searchText = queryState.text.toString()
     val books = ui.allBooks
     val currentQuery = ui.query
 
-    val facetEntries = remember(books, facet, searchText) {
+    val facetEntries = remember(books, ui.shelves, ui.shelfBookIds, facet, searchText) {
         val needle = normalizeSearch(searchText)
-        val counts = LinkedHashMap<String, Int>()
-        for (item in books) {
-            when (facet) {
-                "author" -> item.book.authors.filter { it.isNotBlank() }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
-                "tag" -> item.book.tags.filter { it.isNotBlank() }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
-                "series" -> item.book.series.takeIf { it.isNotBlank() }?.let { counts[it] = (counts[it] ?: 0) + 1 }
+        if (facet == "shelf") {
+            val availableIds = books.filter { it.book.available }.mapTo(HashSet()) { it.book.id }
+            ui.shelves
+                .filter { normalizeSearch(it.name).contains(needle) }
+                .map { shelf ->
+                    val count = ui.shelfBookIds[shelf.id]?.count { it in availableIds } ?: 0
+                    Triple(shelf.id, shelf.name, count)
+                }
+        } else {
+            val counts = LinkedHashMap<String, Int>()
+            for (item in books) {
+                when (facet) {
+                    "author" -> item.book.authors.filter { it.isNotBlank() }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+                    "tag" -> item.book.tags.filter { it.isNotBlank() }.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+                    "series" -> item.book.series.takeIf { it.isNotBlank() }?.let { counts[it] = (counts[it] ?: 0) + 1 }
+                }
             }
+            counts.entries
+                .filter { normalizeSearch(it.key).contains(needle) }
+                .sortedBy { normalizeSearch(it.key) }
+                .map { Triple(it.key, it.key, it.value) }
         }
-        counts.entries
-            .filter { normalizeSearch(it.key).contains(needle) }
-            .sortedBy { normalizeSearch(it.key) }
-            .map { it.key to it.value }
     }
 
     ReaderSheet(dismiss) {
@@ -1499,19 +1524,32 @@ fun FilterSheet(
             )
 
             Text(t("By facet", "Por categoría"), color = Ink.Accent, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
-            EditorialEqualTabBar(
-                tabs = listOf(
-                    EditorialTab("author", if (currentQuery.effectiveAuthor.isNotBlank()) t("Authors •", "Autores •") else t("Authors", "Autores")),
-                    EditorialTab("series", if (currentQuery.effectiveSeries.isNotBlank()) t("Series •", "Series •") else t("Series", "Series")),
-                    EditorialTab("tag", if (currentQuery.effectiveTag.isNotBlank()) t("Tags •", "Etiquetas •") else t("Tags", "Etiquetas")),
-                ),
-                selectedKey = facet,
-                onSelect = { facet = it; queryState.clearText() },
-            )
+            val facetTabs = buildList {
+                if (hasShelves) {
+                    add(EditorialTab("shelf", if (ui.selectedShelfId != null) t("Shelves •", "Estanterías •") else t("Shelves", "Estanterías")))
+                }
+                add(EditorialTab("author", if (currentQuery.effectiveAuthor.isNotBlank()) t("Authors •", "Autores •") else t("Authors", "Autores")))
+                add(EditorialTab("series", if (currentQuery.effectiveSeries.isNotBlank()) t("Series •", "Series •") else t("Series", "Series")))
+                add(EditorialTab("tag", if (currentQuery.effectiveTag.isNotBlank()) t("Tags •", "Etiquetas •") else t("Tags", "Etiquetas")))
+            }
+            if (hasShelves) {
+                EditorialScrollableTabBar(
+                    tabs = facetTabs,
+                    selectedKey = facet,
+                    onSelect = { facet = it; queryState.clearText() },
+                )
+            } else {
+                EditorialEqualTabBar(
+                    tabs = facetTabs,
+                    selectedKey = facet,
+                    onSelect = { facet = it; queryState.clearText() },
+                )
+            }
             Spacer(Modifier.height(10.dp))
             SearchField(
                 state = queryState,
                 placeholder = when (facet) {
+                    "shelf" -> t("Find a shelf", "Buscar una estantería")
                     "author" -> t("Find an author", "Buscar un autor")
                     "series" -> t("Find a series", "Buscar una serie")
                     else -> t("Find a tag", "Buscar una etiqueta")
@@ -1520,6 +1558,7 @@ fun FilterSheet(
             )
             Spacer(Modifier.height(8.dp))
             val selectedFacetValue = when (facet) {
+                "shelf" -> ui.selectedShelfId.orEmpty()
                 "author" -> currentQuery.effectiveAuthor
                 "series" -> currentQuery.effectiveSeries
                 else -> currentQuery.effectiveTag
@@ -1536,6 +1575,7 @@ fun FilterSheet(
                     ) {
                         Text(
                             when (facet) {
+                                "shelf" -> t("No matching shelves", "No hay estanterías que coincidan")
                                 "author" -> t("No matching authors", "No hay autores que coincidan")
                                 "series" -> t("No series found in this library", "No hay series en esta biblioteca")
                                 else -> t("No matching tags", "No hay etiquetas que coincidan")
@@ -1546,23 +1586,27 @@ fun FilterSheet(
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().height(200.dp)) {
-                        items(facetEntries, key = { "$facet:${it.first}" }) { (value, count) ->
-                            val isSelected = selectedFacetValue.equals(value, ignoreCase = true)
+                        items(facetEntries, key = { "$facet:${it.first}" }) { (key, label, count) ->
+                            val isSelected = selectedFacetValue.equals(key, ignoreCase = facet != "shelf")
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        val next = if (isSelected) "" else value
-                                        when (facet) {
-                                            "author" -> vm.setAuthorFilter(next)
-                                            "series" -> vm.setSeriesFilter(next)
-                                            else -> vm.setTagFilter(next)
+                                        if (facet == "shelf") {
+                                            vm.selectShelf(if (isSelected) null else key)
+                                        } else {
+                                            val next = if (isSelected) "" else key
+                                            when (facet) {
+                                                "author" -> vm.setAuthorFilter(next)
+                                                "series" -> vm.setSeriesFilter(next)
+                                                else -> vm.setTagFilter(next)
+                                            }
                                         }
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(value, Modifier.weight(1f), color = if (isSelected) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(label, Modifier.weight(1f), color = if (isSelected) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(count.toString(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 8.dp))
                                 if (isSelected) Icon(Symbols.Check, t("Selected", "Seleccionado"), Modifier.size(17.dp), tint = Ink.Accent)
                             }
@@ -1571,10 +1615,10 @@ fun FilterSheet(
                 }
             }
 
-            if (currentQuery.hasActiveFilters) {
+            if (currentQuery.hasActiveFilters || ui.selectedShelfId != null) {
                 Spacer(Modifier.height(14.dp))
                 HorizontalDivider(color = Ink.Line)
-                TextButton(vm::clearFilters) { Text(t("Reset all filters", "Restablecer todos los filtros"), color = Ink.Error) }
+                TextButton({ vm.clearFilters(includeShelf = true) }) { Text(t("Reset all filters", "Restablecer todos los filtros"), color = Ink.Error) }
             }
         }
     }

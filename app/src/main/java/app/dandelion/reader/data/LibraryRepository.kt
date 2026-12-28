@@ -170,8 +170,13 @@ class LibraryRepository(
             dao.deleteHighlightsForBook(book.id)
             dao.deleteDrawingsForBook(book.id)
         }
+        dao.deleteShelfCrossRefsForLibrary(serverId)
+        dao.deleteShelvesForLibrary(serverId)
         dao.deleteBooksForLibrary(serverId)
         preferences.clearValidator(serverId)
+        if (connections.connection.value?.id == serverId) {
+            preferences.bookSelectedShelfId(null)
+        }
         connections.remove(serverId)
     }
 
@@ -283,6 +288,31 @@ class LibraryRepository(
                     if (awaitCovers) job?.join()
                 } else {
                     dao.finishSync(connection.libraryKey, generation)
+                    if (result.shelvesSynced) {
+                        val shelfEntities = result.shelves.map { shelf ->
+                            BookShelfEntity(
+                                libraryKey = connection.libraryKey,
+                                id = shelf.id,
+                                name = shelf.name,
+                                isMagic = shelf.isMagic,
+                                sortOrder = shelf.sortOrder,
+                            )
+                        }
+                        val shelfRefs = result.shelves.flatMap { shelf ->
+                            shelf.bookIds.map { bookId ->
+                                BookShelfCrossRef(
+                                    libraryKey = connection.libraryKey,
+                                    shelfId = shelf.id,
+                                    bookId = bookId,
+                                )
+                            }
+                        }
+                        dao.replaceShelvesForLibrary(connection.libraryKey, shelfEntities, shelfRefs)
+                        val persistedShelf = preferences.values.first().bookSelectedShelfId
+                        if (persistedShelf != null && shelfEntities.none { it.id == persistedShelf }) {
+                            preferences.bookSelectedShelfId(null)
+                        }
+                    }
                     if (connections.connection.value?.id == connection.id &&
                         (routedConnection.endpoint != connection.endpoint || result.searchTemplate != routedConnection.searchTemplate)
                     ) {
