@@ -114,6 +114,7 @@ fun DandelionDesktopApp(
     initialDestination: DesktopDestination? = null,
     initialMangaBrowseSection: String = "sources",
     initialShowLeftCustomizer: Boolean = false,
+    initialShowFilterInspector: Boolean = false,
     initialSelectedBookId: String? = null,
     initialSelectedSeriesId: String? = null,
     initialActiveReader: ActiveReaderSession? = null,
@@ -125,6 +126,8 @@ fun DandelionDesktopApp(
     val scope = rememberCoroutineScope()
     val prefs by container.preferences.values.collectAsState()
     val books by container.libraryRepo.books.collectAsState(initial = emptyList())
+    val bookShelves by container.libraryRepo.shelves.collectAsState(initial = emptyList())
+    val bookShelfCrossRefs by container.libraryRepo.shelfCrossRefs.collectAsState(initial = emptyList())
     val sessions by container.libraryRepo.sessions.collectAsState(initial = emptyList())
     val booksSyncing by container.libraryRepo.syncing.collectAsState()
     val booksSyncError by container.libraryRepo.syncError.collectAsState()
@@ -162,7 +165,7 @@ fun DandelionDesktopApp(
     }
     var activeReader by remember { mutableStateOf<ActiveReaderSession?>(initialActiveReader) }
     var showLeftCustomizer by remember { mutableStateOf(initialShowLeftCustomizer) }
-    var showFilterInspector by remember { mutableStateOf(false) }
+    var showFilterInspector by remember { mutableStateOf(initialShowFilterInspector) }
     var serversTab by remember { mutableStateOf<String?>(null) }
 
     // Books state
@@ -642,7 +645,7 @@ fun DandelionDesktopApp(
                 onTriggerAction = { action ->
                     when (action) {
                         SidebarItemId.ACTION_SYNC -> scope.launch {
-                            if (prefs.appMode == AppMode.BOOKS) container.libraryRepo.refresh()
+                            if (prefs.appMode == AppMode.BOOKS) container.libraryRepo.refresh(forceFull = true)
                             else container.mangaRepo.syncLibrary()
                         }
                         SidebarItemId.ACTION_IMPORT_PDF -> scope.launch {
@@ -688,6 +691,9 @@ fun DandelionDesktopApp(
                     -> DesktopBooksWorkspace(
                         destination = destination,
                         allBooks = books,
+                        shelves = bookShelves,
+                        shelfCrossRefs = bookShelfCrossRefs,
+                        selectedShelfId = prefs.bookSelectedShelfId,
                         filter = bookFilter,
                         preferences = prefs,
                         syncing = booksSyncing,
@@ -695,6 +701,9 @@ fun DandelionDesktopApp(
                         downloadsDirLabel = container.paths.booksDownloadDir.absolutePath,
                         showFilterInspector = showFilterInspector,
                         selectedBookId = selectedBookId,
+                        onSelectShelf = { shelfId ->
+                            container.preferences.update { it.copy(bookSelectedShelfId = shelfId) }
+                        },
                         onFilterChange = { bookFilter = it },
                         onUpdatePreferences = container.preferences::update,
                         onSelectBook = { selectedBookId = it },
@@ -1047,16 +1056,28 @@ fun DandelionDesktopApp(
                                     lastErr = res.exceptionOrNull()
                                 }
                                 val finalConn = validated ?: throw (lastErr ?: IllegalStateException(tr("Unable to reach server.", "No se puede conectar con el servidor.")))
+                                val previousServerId = container.calibreStore.connection.value?.id
                                 container.calibreStore.save(finalConn, makeActive = true)
+                                if (previousServerId != finalConn.id) {
+                                    container.preferences.update { it.copy(bookSelectedShelfId = null) }
+                                }
                                 container.libraryRepo.refresh(forceFull = true)
                                 Unit
                             }
                         },
                         onSelectCalibre = { id ->
                             container.calibreStore.select(id)
-                            scope.launch { container.libraryRepo.refresh() }
+                            container.preferences.update { it.copy(bookSelectedShelfId = null) }
+                            scope.launch { container.libraryRepo.refresh(forceFull = true) }
                         },
-                        onRemoveCalibre = container.calibreStore::remove,
+                        onRemoveCalibre = { id ->
+                            val wasActive = container.calibreStore.connection.value?.id == id
+                            container.db.deleteBookShelvesForLibrary(id)
+                            if (wasActive) {
+                                container.preferences.update { it.copy(bookSelectedShelfId = null) }
+                            }
+                            container.calibreStore.remove(id)
+                        },
                         onSaveShelfmark = { name, rawUrl, apiKey, allowHttp ->
                             runCatching {
                                 val parsed = ShelfmarkAddress.parse(rawUrl, allowHttp)

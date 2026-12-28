@@ -183,6 +183,25 @@ data class LibraryBook(
     val download: DownloadEntity?,
 )
 
+data class BookShelfEntity(
+    val libraryKey: String,
+    val id: String,
+    val name: String,
+    val isMagic: Boolean = false,
+    val sortOrder: Int = 0,
+)
+
+data class BookShelfCrossRef(
+    val libraryKey: String,
+    val shelfId: String,
+    val bookId: String,
+)
+
+fun effectiveBookShelfId(shelves: List<BookShelfEntity>, selectedShelfId: String?): String? {
+    if (selectedShelfId.isNullOrBlank()) return null
+    return selectedShelfId.takeIf { id -> shelves.any { it.id == id } }
+}
+
 data class ReadingSessionEntity(
     val id: Long = 0,
     val bookId: String,

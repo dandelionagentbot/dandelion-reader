@@ -788,7 +788,25 @@ fun main(args: Array<String>) {
             }
         }
 
-        println("Rendered 29 desktop screenshots into ${outDir.absolutePath}")
+        // 30. Books Library — Calibre-Web-Automated Shelf Filtering (Persisted) + Filter Inspector
+        container.preferences.update {
+            it.copy(
+                appMode = AppMode.BOOKS,
+                appTheme = AppTheme.GREEN,
+                sidebarCollapsed = false,
+                bookSelectedShelfId = "shelf:1",
+            )
+        }
+        renderPng(File(outDir, "30-books-shelf-filtered.png"), width = 1440, height = 900, warmupFrames = 10, waitMs = 400L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.BOOKS_LIBRARY,
+                initialShowFilterInspector = true,
+            )
+        }
+        container.preferences.update { it.copy(bookSelectedShelfId = null) }
+
+        println("Rendered 30 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
@@ -950,6 +968,24 @@ private fun seedShowcaseData(container: DesktopAppContainer, samplePdf: File, sa
         ),
     )
     container.db.upsertBooks(books)
+    container.db.replaceBookShelves(
+        libraryKey = libKey,
+        shelves = listOf(
+            BookShelfEntity(libKey, "shelf:1", "Field Research", isMagic = false, sortOrder = 0),
+            BookShelfEntity(libKey, "shelf:2", "Cartography (Public)", isMagic = false, sortOrder = 1),
+            BookShelfEntity(libKey, "magicshelf:1", "Botany Picks (Magic)", isMagic = true, sortOrder = 2),
+        ),
+        refs = listOf(
+            BookShelfCrossRef(libKey, "shelf:1", "book:field-notes"),
+            BookShelfCrossRef(libKey, "shelf:1", "book:botanical-essays"),
+            BookShelfCrossRef(libKey, "shelf:1", "book:northern-trails"),
+            BookShelfCrossRef(libKey, "shelf:2", "book:quiet-atlas"),
+            BookShelfCrossRef(libKey, "shelf:2", "book:northern-trails"),
+            BookShelfCrossRef(libKey, "magicshelf:1", "book:field-notes"),
+            BookShelfCrossRef(libKey, "magicshelf:1", "book:botanical-essays"),
+            BookShelfCrossRef(libKey, "magicshelf:1", "book:wild-gardens"),
+        ),
+    )
     container.db.putDownload(DownloadEntity("book:field-notes", DownloadEntity.READY, samplePdf.length(), samplePdf.length(), samplePdf.absolutePath))
     container.db.putDownload(DownloadEntity("book:two-column-paper", DownloadEntity.READY, samplePaperPdf.length(), samplePaperPdf.length(), samplePaperPdf.absolutePath))
     val page0Words: List<PdfWord> = runBlocking {

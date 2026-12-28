@@ -135,6 +135,44 @@ interface LibraryDao {
     suspend fun deleteDrawingsForPage(bookId: String, page: Int)
     @Query("DELETE FROM pdf_drawings WHERE bookId = :bookId")
     suspend fun deleteDrawingsForBook(bookId: String)
+
+    // Calibre-Web / Calibre-Web-Automated shelves
+    @Query("SELECT * FROM book_shelves WHERE libraryKey = :libraryKey ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
+    fun observeShelves(libraryKey: String): Flow<List<BookShelfEntity>>
+
+    @Query("SELECT * FROM book_shelves WHERE libraryKey = :libraryKey ORDER BY sortOrder ASC, name COLLATE NOCASE ASC")
+    suspend fun shelves(libraryKey: String): List<BookShelfEntity>
+
+    @Query("SELECT * FROM book_shelf_cross_ref WHERE libraryKey = :libraryKey")
+    fun observeShelfCrossRefs(libraryKey: String): Flow<List<BookShelfCrossRef>>
+
+    @Query("SELECT * FROM book_shelf_cross_ref WHERE libraryKey = :libraryKey")
+    suspend fun shelfCrossRefs(libraryKey: String): List<BookShelfCrossRef>
+
+    @Upsert suspend fun upsertShelves(shelves: List<BookShelfEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertShelfCrossRefs(refs: List<BookShelfCrossRef>)
+
+    @Query("DELETE FROM book_shelves WHERE libraryKey = :libraryKey")
+    suspend fun deleteShelvesForLibrary(libraryKey: String)
+
+    @Query("DELETE FROM book_shelf_cross_ref WHERE libraryKey = :libraryKey")
+    suspend fun deleteShelfCrossRefsForLibrary(libraryKey: String)
+
+    @Transaction
+    suspend fun replaceShelvesForLibrary(
+        libraryKey: String,
+        shelves: List<BookShelfEntity>,
+        refs: List<BookShelfCrossRef>,
+    ) {
+        deleteShelfCrossRefsForLibrary(libraryKey)
+        deleteShelvesForLibrary(libraryKey)
+        if (shelves.isNotEmpty()) upsertShelves(shelves)
+        if (refs.isNotEmpty()) {
+            refs.chunked(500).forEach { chunk -> upsertShelfCrossRefs(chunk) }
+        }
+    }
 }
 
 @Dao
@@ -399,13 +437,15 @@ interface MangaDao {
         PdfBookmarkEntity::class,
         PdfHighlightEntity::class,
         PdfDrawingEntity::class,
+        BookShelfEntity::class,
+        BookShelfCrossRef::class,
         MangaCategoryEntity::class,
         MangaSeriesEntity::class,
         MangaCategoryCrossRef::class,
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -651,6 +691,37 @@ abstract class LibraryDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_drawings_bookId` ON `pdf_drawings` (`bookId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pdf_drawings_bookId_page` ON `pdf_drawings` (`bookId`, `page`)")
+            }
+        }
+
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_shelves` (
+                        `libraryKey` TEXT NOT NULL,
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `isMagic` INTEGER NOT NULL DEFAULT 0,
+                        `sortOrder` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`libraryKey`, `id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelves_libraryKey` ON `book_shelves` (`libraryKey`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_shelf_cross_ref` (
+                        `libraryKey` TEXT NOT NULL,
+                        `shelfId` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        PRIMARY KEY(`libraryKey`, `shelfId`, `bookId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelf_cross_ref_libraryKey` ON `book_shelf_cross_ref` (`libraryKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelf_cross_ref_shelfId` ON `book_shelf_cross_ref` (`shelfId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelf_cross_ref_bookId` ON `book_shelf_cross_ref` (`bookId`)")
             }
         }
 

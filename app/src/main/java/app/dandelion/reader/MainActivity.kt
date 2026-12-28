@@ -463,6 +463,7 @@ fun DandelionApp(
                     BookDetailSheet(
                         item = selectedBook,
                         vm = vm,
+                        shelves = ui.shelvesByBookId[selectedBook.book.id].orEmpty(),
                         onSharePdf = requestShareBook,
                         onExportPdf = requestExportBook,
                         dismiss = { sheet = null },

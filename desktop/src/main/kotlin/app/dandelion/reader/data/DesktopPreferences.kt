@@ -93,6 +93,7 @@ data class DesktopAppPreferences(
     val bookSortAscending: Boolean = true,
     val bookGroupBySeries: Boolean = false,
     val bookHideNonPdf: Boolean = false,
+    val bookSelectedShelfId: String? = null,
     val mode: ReadingMode = ReadingMode.DOUBLE_PAGE,
     val pageTheme: PageTheme = PageTheme.ORIGINAL,
     val keepAwake: Boolean = true,
@@ -261,6 +262,9 @@ class DesktopPreferences(private val file: File) {
                 bookSortAscending = j.optBoolean("bookSortAscending", true),
                 bookGroupBySeries = j.optBoolean("bookGroupBySeries", false),
                 bookHideNonPdf = j.optBoolean("bookHideNonPdf", false),
+                bookSelectedShelfId = if (j.has("bookSelectedShelfId") && !j.isNull("bookSelectedShelfId")) {
+                    j.optString("bookSelectedShelfId", "").takeIf { it.isNotBlank() }
+                } else null,
                 mode = ReadingMode.fromStored(j.optString("mode"), ReadingMode.DOUBLE_PAGE),
                 pageTheme = runCatching { PageTheme.valueOf(j.optString("pageTheme")) }.getOrDefault(PageTheme.ORIGINAL),
                 keepAwake = j.optBoolean("keepAwake", true),
@@ -350,6 +354,7 @@ class DesktopPreferences(private val file: File) {
             .put("bookSortAscending", p.bookSortAscending)
             .put("bookGroupBySeries", p.bookGroupBySeries)
             .put("bookHideNonPdf", p.bookHideNonPdf)
+            .put("bookSelectedShelfId", p.bookSelectedShelfId ?: JSONObject.NULL)
             .put("mode", p.mode.name)
             .put("pageTheme", p.pageTheme.name)
             .put("keepAwake", p.keepAwake)

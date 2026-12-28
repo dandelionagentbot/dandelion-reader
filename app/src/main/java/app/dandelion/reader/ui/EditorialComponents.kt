@@ -13,6 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -41,11 +44,29 @@ fun EditorialScrollableTabBar(
     tabSpacing: Dp = 20.dp,
     showDivider: Boolean = true,
 ) {
+    val scrollState = rememberScrollState()
+    val tabBounds = remember { mutableStateMapOf<String, Pair<Int, Int>>() }
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    val selectedBounds = tabBounds[selectedKey]
+    LaunchedEffect(selectedKey, viewportWidthPx, selectedBounds) {
+        val bounds = selectedBounds ?: return@LaunchedEffect
+        if (viewportWidthPx <= 0) return@LaunchedEffect
+        val (left, right) = bounds
+        val current = scrollState.value
+        val marginPx = 24
+        val target = when {
+            left < current -> (left - marginPx).coerceAtLeast(0)
+            right > current + viewportWidthPx -> (right - viewportWidthPx + marginPx).coerceAtLeast(0)
+            else -> return@LaunchedEffect
+        }
+        scrollState.animateScrollTo(target.coerceIn(0, scrollState.maxValue.coerceAtLeast(target)))
+    }
     Column(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .onSizeChanged { viewportWidthPx = it.width }
+                .horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.spacedBy(tabSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -57,6 +78,12 @@ fun EditorialScrollableTabBar(
                     countTint = tab.countTint,
                     selected = isSelected,
                     onClick = { onSelect(tab.key) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val left = coords.positionInParent().x.toInt()
+                        val right = left + coords.size.width
+                        val next = left to right
+                        if (tabBounds[tab.key] != next) tabBounds[tab.key] = next
+                    },
                 )
             }
         }

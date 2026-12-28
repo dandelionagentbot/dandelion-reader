@@ -22,6 +22,9 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -163,7 +166,14 @@ fun <T> CleanSegmentedTray(
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
                     .clickable { onSelect(option) }
-                    .padding(horizontal = if (compactText) 4.dp else 10.dp, vertical = 7.dp),
+                    .padding(
+                        horizontal = when {
+                            compactText -> 4.dp
+                            options.size >= 4 -> 5.dp
+                            else -> 10.dp
+                        },
+                        vertical = 7.dp,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -475,9 +485,28 @@ fun DesktopUnderlineTabBar(
     showDivider: Boolean = true,
     tabSpacing: androidx.compose.ui.unit.Dp = 20.dp,
 ) {
+    val scrollState = rememberScrollState()
+    val tabBounds = remember { mutableStateMapOf<String, Pair<Int, Int>>() }
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    val selectedBounds = tabBounds[selectedKey]
+    LaunchedEffect(selectedKey, viewportWidthPx, selectedBounds) {
+        val bounds = selectedBounds ?: return@LaunchedEffect
+        if (viewportWidthPx <= 0) return@LaunchedEffect
+        val (left, right) = bounds
+        val current = scrollState.value
+        val marginPx = 24
+        val target = when {
+            left < current -> (left - marginPx).coerceAtLeast(0)
+            right > current + viewportWidthPx -> (right - viewportWidthPx + marginPx).coerceAtLeast(0)
+            else -> return@LaunchedEffect
+        }
+        scrollState.animateScrollTo(target.coerceIn(0, scrollState.maxValue.coerceAtLeast(target)))
+    }
     Column(modifier = modifier) {
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            modifier = Modifier
+                .onSizeChanged { viewportWidthPx = it.width }
+                .horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.spacedBy(tabSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -485,6 +514,12 @@ fun DesktopUnderlineTabBar(
                 val selected = tab.key == selectedKey
                 Column(
                     modifier = Modifier
+                        .onGloballyPositioned { coords ->
+                            val left = coords.positionInParent().x.toInt()
+                            val right = left + coords.size.width
+                            val next = left to right
+                            if (tabBounds[tab.key] != next) tabBounds[tab.key] = next
+                        }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable { onSelect(tab.key) }
                         .padding(top = 6.dp),

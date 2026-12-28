@@ -217,9 +217,11 @@ CREATE INDEX IF NOT EXISTS idx_sessions_endedAt ON reading_sessions(endedAt);
 
 ### Other Tables (Metadata, Local Files, Caches, Manga)
 
-#### 5. `books` — Catalog Metadata (Calibre-Web OPDS + Local PDFs & EPUBs)
+#### 5. `books`, `book_shelves` & `book_shelf_cross_ref` — Catalog Metadata & Calibre-Web Shelves
 
-Columns: `id` (PK), `libraryKey`, `remoteId`, `title`, `authors` (JSON string array), `description`, `tags` (JSON array), `series`, `coverUrl`, `coverPath` *(OS-specific)*, `pdfUrl`, `pdfBytes`, `epubUrl`, `epubBytes`, `revision`, `searchText`, `seenAt` (epoch ms), `available` (`0`/`1`), `publishedAt` (epoch ms), `language`, `publisher`, `isbn`, `formats` (JSON array, e.g. `'["PDF","EPUB"]'`).
+Columns (`books`): `id` (PK), `libraryKey`, `remoteId`, `title`, `authors` (JSON string array), `description`, `tags` (JSON array), `series`, `coverUrl`, `coverPath` *(OS-specific)*, `pdfUrl`, `pdfBytes`, `epubUrl`, `epubBytes`, `revision`, `searchText`, `seenAt` (epoch ms), `available` (`0`/`1`), `publishedAt` (epoch ms), `language`, `publisher`, `isbn`, `formats` (JSON array, e.g. `'["PDF","EPUB"]'`).
+
+Calibre-Web & Calibre-Web-Automated regular and Magic Shelves are cached in `book_shelves(libraryKey, id, name, isMagic, sortOrder)` and `book_shelf_cross_ref(libraryKey, shelfId, bookId)`. The user's active shelf filter (`bookSelectedShelfId`) is stored in `preferences.json`.
 
 A book is displayed in the library only when `(libraryKey = <activeServerLibraryKey> OR libraryKey = '__local__')` **and** `(available = 1 OR downloads.state = 'ready')`.
 
