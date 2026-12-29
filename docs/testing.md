@@ -45,6 +45,19 @@ python3 tools/calibre_fixture_server.py --port 8765
 
 On an emulator, connect to `http://10.0.2.2:8765/calibre`, with `reader` / `test-password`, explicitly approving HTTP. This server exists only for verification; no fixture endpoint or credentials enter production builds.
 
+## Verification record (v3.13.2)
+
+Verified on **2026-12-29** using Linux x64, JDK 21 (Desktop) / JDK 17 target (Android), Android SDK/Build Tools 36, and the checked-in Gradle wrapper.
+
+| Check | Result |
+| --- | --- |
+| Android JUnit/Robolectric suite (`:app:testDebugUnitTest`) | **233 passed** across 32 suites; 0 failures, 0 errors, 0 skipped |
+| Desktop JVM test suite (`:desktop:test`) | **61 passed** across 8 suites (incl. expanded `unifiedDesktopIconsMatchAndroidSvgAndBrandMarkRenders` verifying 1024×1024 master artwork, 512×512 Desktop PNG, multi-res 7-entry Windows ICO, synchronized SVG, `DandelionBrandMark` rendering, all 5 Android adaptive foreground mipmap densities `108`–`432` px, and 512×512 Android in-app `dandelion_mark.png`); 0 failures, 0 errors, 0 skipped |
+| Android lint (`:app:lintDebug`, `:app:lintVitalRelease`) | **0 errors**, 0 icon/drawable/mipmap warnings |
+| Windows classpath verification (`:desktop:stageWindowsLibs`) | Verified 97 staged Windows JARs (Skiko, PDFium, ONNX Runtime, Mihon `source-api`, `dex2jar`, updated icons) |
+| Desktop packaging (`tools/package_desktop.py`) | Built & verified Linux `.AppImage`, Linux `.deb` (`3.13.2`), and Windows `.exe` installer (`3.13.2`) |
+| Release artifacts (`v3.13.2`) | Signed R8-minified Android `.apk` (`versionCode=52`, `versionName=3.13.2`), Linux `.AppImage`, Linux `.deb`, Windows `.exe` installer, and `SHA256SUMS` |
+
 ## Verification record (v3.13.1)
 
 Verified on **2026-12-29** using Linux x64, JDK 21 (Desktop) / JDK 17 target (Android), Android SDK/Build Tools 36, and the checked-in Gradle wrapper.

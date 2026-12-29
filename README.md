@@ -89,6 +89,6 @@ Release builds use R8 minification and resource shrinking (with ProGuard keep ru
 - [Architecture and design](docs/architecture.md) — module structure, shared Mihon runtime, PDF/EPUB/Manga engines, AI tooling, and security boundaries.
 - [Testing and verification](docs/testing.md) — Android & Desktop unit/integration suites, headless screenshot rendering, device journeys, and verification records.
 - [Desktop database guide](docs/desktop-database.md) — SQLite schema, file paths, and cross-machine progress sync recipes for Linux and Windows.
-- Original editable logo variants live in [branding](branding); [tools/generate_branding.py](tools/generate_branding.py) reproduces VectorDrawable and adaptive/themed icon assets.
+- Master icon artwork and branding variants live in [branding](branding); [tools/generate_branding.py](tools/generate_branding.py) and `./gradlew :desktop:generateWindowsIcon` reproduce the Android adaptive/monochrome icons and Desktop PNG/ICO/SVG assets.
 
 Credentials are encrypted via Android Keystore AES-GCM, Windows DPAPI, or a local Linux AES-256-GCM vault and strictly origin-isolated per service. Metadata, covers, downloads, extensions, and reading history stay local with `allowBackup="false"` on Android, zero analytics, and no extra backend. Password-protected PDFs require an unprotected copy.

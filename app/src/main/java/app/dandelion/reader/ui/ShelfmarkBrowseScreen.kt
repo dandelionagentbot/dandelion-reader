@@ -445,8 +445,8 @@ private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
             .border(.5.dp, Ink.Line.copy(alpha = .7f), RoundedCornerShape(20.dp))
             .padding(24.dp),
     ) {
-        Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(64.dp).offset(x = (-10).dp))
-        Spacer(Modifier.height(6.dp))
+        Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(48.dp))
+        Spacer(Modifier.height(12.dp))
         Text("SHELFMARK", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
         Spacer(Modifier.height(8.dp))
         Text(t("Find books without leaving Dandelion", "Encuentra libros sin salir de Dandelion"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)

@@ -223,7 +223,7 @@ def main() -> int:
     version = read_version()
     print(f"Packaging Dandelion Reader v{version} -> {args.out_dir}")
 
-    # Always regenerate icons from branding/dandelion-reader.svg first
+    # Always regenerate icons from branding/dandelion-reader.png first
     run(["./gradlew", ":desktop:generateWindowsIcon"])
 
     if not args.skip_linux:

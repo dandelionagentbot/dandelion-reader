@@ -403,6 +403,37 @@ class DesktopPortTest {
         val entryCount = (icoRes[4].toInt() and 0xFF) or ((icoRes[5].toInt() and 0xFF) shl 8)
         assertTrue("Windows ICO must include multi-resolution entries, got $entryCount", entryCount >= 7)
 
+        val brandingMaster = listOf(File("branding/dandelion-reader.png"), File("../branding/dandelion-reader.png"))
+            .firstOrNull { it.isFile }
+        assertNotNull("branding/dandelion-reader.png master artwork must exist", brandingMaster)
+        val decodedMaster = org.jetbrains.skia.Image.makeFromEncoded(brandingMaster!!.readBytes())
+        assertEquals(1024, decodedMaster.width)
+        assertEquals(1024, decodedMaster.height)
+        decodedMaster.close()
+
+        val repoRoot = brandingMaster.canonicalFile.parentFile!!.parentFile!!
+        val expectedMipmaps = listOf(
+            "mipmap-mdpi" to 108,
+            "mipmap-hdpi" to 162,
+            "mipmap-xhdpi" to 216,
+            "mipmap-xxhdpi" to 324,
+            "mipmap-xxxhdpi" to 432,
+        )
+        for ((bucket, expectedPx) in expectedMipmaps) {
+            val fgFile = File(repoRoot, "app/src/main/res/$bucket/ic_launcher_foreground.png")
+            assertTrue("Android adaptive foreground $bucket must exist", fgFile.isFile)
+            val fgImg = org.jetbrains.skia.Image.makeFromEncoded(fgFile.readBytes())
+            assertEquals("Expected $bucket width $expectedPx", expectedPx, fgImg.width)
+            assertEquals("Expected $bucket height $expectedPx", expectedPx, fgImg.height)
+            fgImg.close()
+        }
+        val inAppMark = File(repoRoot, "app/src/main/res/drawable-nodpi/dandelion_mark.png")
+        assertTrue("Android in-app brand mark must exist", inAppMark.isFile)
+        val markImg = org.jetbrains.skia.Image.makeFromEncoded(inAppMark.readBytes())
+        assertEquals(512, markImg.width)
+        assertEquals(512, markImg.height)
+        markImg.close()
+
         val scene = androidx.compose.ui.ImageComposeScene(width = 128, height = 128, density = androidx.compose.ui.unit.Density(2f)) {
             app.dandelion.reader.ui.DandelionBrandMark(modifier = androidx.compose.ui.Modifier.fillMaxSize())
         }
