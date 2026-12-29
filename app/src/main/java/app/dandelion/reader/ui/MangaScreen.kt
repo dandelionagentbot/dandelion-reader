@@ -174,6 +174,8 @@ fun MangaMainScreen(
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
     onDisplayFilter: () -> Unit,
+    onImportLocalComic: () -> Unit = {},
+    onAddLocalComicFolder: () -> Unit = {},
 ) {
     val ui by vm.libraryUi.collectAsStateWithLifecycle()
     val sync by vm.sync.collectAsStateWithLifecycle()
@@ -280,6 +282,8 @@ fun MangaMainScreen(
                             onSwitchMode = onSwitchMode,
                             onSettings = onSettings,
                             onDisplayFilter = onDisplayFilter,
+                            onImportLocalComic = onImportLocalComic,
+                            onAddLocalComicFolder = onAddLocalComicFolder,
                         )
                         MangaDestination.UPDATES -> MangaUpdatesTab(
                             vm = vm,
@@ -421,9 +425,12 @@ private fun MangaLibraryTab(
     onSwitchMode: (AppMode) -> Unit,
     onSettings: () -> Unit,
     onDisplayFilter: () -> Unit,
+    onImportLocalComic: () -> Unit = {},
+    onAddLocalComicFolder: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val localRepos by vm.localRepos.collectAsStateWithLifecycle()
+    val importingLocalComic by vm.importingLocalComic.collectAsStateWithLifecycle()
     val pullState = rememberSmoothPullToRefreshState(
         isRefreshing = sync.active,
         isRefreshingNow = { vm.sync.value.active },
@@ -449,6 +456,7 @@ private fun MangaLibraryTab(
         },
     ) {
         val headerContent: @Composable () -> Unit = {
+            var addMenuExpanded by remember { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth()) {
                 MangaTabHeader(
                     title = "Manga",
@@ -456,6 +464,33 @@ private fun MangaLibraryTab(
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
+                    leadingActions = {
+                        Box {
+                            IconButton({ addMenuExpanded = true }, enabled = !importingLocalComic) {
+                                if (importingLocalComic) {
+                                    CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
+                                } else {
+                                    Icon(Symbols.Add, t("Add local comic or folder", "Añadir cómic o carpeta local"), tint = Ink.Accent, modifier = Modifier.size(22.dp))
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = addMenuExpanded,
+                                onDismissRequest = { addMenuExpanded = false },
+                                containerColor = Ink.Raised,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(t("Import comic (CBZ / CBR / PDF / EPUB)", "Importar cómic (CBZ / CBR / PDF / EPUB)"), color = Ink.Text) },
+                                    leadingIcon = { Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Muted) },
+                                    onClick = { addMenuExpanded = false; onImportLocalComic() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(t("Add comic folder", "Añadir carpeta de cómics"), color = Ink.Text) },
+                                    leadingIcon = { Icon(Symbols.FolderAdd, null, Modifier.size(18.dp), tint = Ink.Accent) },
+                                    onClick = { addMenuExpanded = false; onAddLocalComicFolder() },
+                                )
+                            }
+                        }
+                    },
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -602,7 +637,7 @@ private fun MangaLibraryTab(
                 ) {
                     item(key = "header", contentType = "header") { headerContent() }
                     if (ui.series.isEmpty()) {
-                        item(key = "empty", contentType = "empty") { MangaLibraryEmptyState(ui, sync.active, localMode, localRepos.isNotEmpty(), vm, onSettings) }
+                        item(key = "empty", contentType = "empty") { MangaLibraryEmptyState(ui, sync.active, localMode, localRepos.isNotEmpty(), vm, onSettings, onImportLocalComic, onAddLocalComicFolder) }
                     }
                     items(ui.series, key = { it.series.id }, contentType = { "series-row" }) { entry ->
                         MangaSeriesListRow(
@@ -639,7 +674,7 @@ private fun MangaLibraryTab(
                     item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") { headerContent() }
                     if (ui.series.isEmpty()) {
                         item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
-                            MangaLibraryEmptyState(ui, sync.active, localMode, localRepos.isNotEmpty(), vm, onSettings)
+                            MangaLibraryEmptyState(ui, sync.active, localMode, localRepos.isNotEmpty(), vm, onSettings, onImportLocalComic, onAddLocalComicFolder)
                         }
                     }
                     items(ui.series, key = { it.series.id }, contentType = { "series-tile" }) { entry ->
@@ -840,6 +875,8 @@ private fun MangaLibraryEmptyState(
     hasRepos: Boolean,
     vm: MangaViewModel,
     onSettings: () -> Unit,
+    onImportLocalComic: () -> Unit = {},
+    onAddLocalComicFolder: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
@@ -856,9 +893,9 @@ private fun MangaLibraryEmptyState(
             when {
                 ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
                 syncing -> if (localMode) t("Rechecking your library entries for new chapters.", "Comprobando nuevos capítulos en tus series.") else t("Fetching categories and series from Suwayomi.", "Obteniendo categorías y series desde Suwayomi.")
-                localMode && !hasRepos -> t("Add an extension repository in Manga settings, then install sources in Browse → Extensions.", "Añade un repositorio de extensiones en Ajustes de manga e instala fuentes en Explorar → Extensiones.")
-                localMode -> t("Install sources in Browse → Extensions and search for entries to add.", "Instala fuentes en Explorar → Extensiones y busca series para añadir.")
-                else -> t("Browse sources to add series, or pull down to refresh.", "Explora fuentes para añadir series o desliza hacia abajo para actualizar.")
+                localMode && !hasRepos -> t("Import local comics (CBZ, CBR, PDF, EPUB), add a comic folder, or add an extension repository in Manga settings.", "Importa cómics locales (CBZ, CBR, PDF, EPUB), añade una carpeta de cómics o configura un repositorio en Ajustes de manga.")
+                localMode -> t("Import local comics/folders or install sources in Browse → Extensions.", "Importa cómics o carpetas locales, o instala fuentes en Explorar → Extensiones.")
+                else -> t("Import local comics/folders, browse sources, or pull down to refresh.", "Importa cómics o carpetas locales, explora fuentes o desliza hacia abajo para actualizar.")
             },
             color = Ink.Muted,
             style = MaterialTheme.typography.bodyMedium,
@@ -866,21 +903,37 @@ private fun MangaLibraryEmptyState(
         if (ui.filter.hasActiveFilters) {
             Spacer(Modifier.height(14.dp))
             TextButton(vm::clearFilters) { Text(t("Clear filters", "Quitar filtros")) }
-        } else if (localMode && !syncing && ui.allLibraryCount == 0) {
+        } else if (!syncing && ui.allLibraryCount == 0) {
             Spacer(Modifier.height(16.dp))
-            if (!hasRepos) {
-                OutlinedButton(onClick = onSettings, shape = RoundedCornerShape(14.dp)) {
-                    Text(t("Open Manga settings", "Abrir ajustes de manga"))
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(onClick = onAddLocalComicFolder, shape = RoundedCornerShape(12.dp)) {
+                        Icon(Symbols.FolderAdd, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(t("Add folder", "Añadir carpeta"))
+                    }
+                    FilledTonalButton(onClick = onImportLocalComic, shape = RoundedCornerShape(12.dp)) {
+                        Icon(Symbols.File, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(t("Import comic", "Importar cómic"))
+                    }
                 }
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        vm.requestBrowseSection(BrowseSection.EXTENSIONS)
-                        vm.destination(MangaDestination.BROWSE)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(t("Browse extensions", "Ver extensiones"))
+                if (localMode) {
+                    if (!hasRepos) {
+                        OutlinedButton(onClick = onSettings, shape = RoundedCornerShape(12.dp)) {
+                            Text(t("Open Manga settings", "Abrir ajustes de manga"))
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                vm.requestBrowseSection(BrowseSection.EXTENSIONS)
+                                vm.destination(MangaDestination.BROWSE)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(t("Browse extensions", "Ver extensiones"))
+                        }
+                    }
                 }
             }
         }

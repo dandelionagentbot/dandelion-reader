@@ -1,6 +1,7 @@
 package app.dandelion.reader.data
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -10,6 +11,7 @@ import app.dandelion.reader.epub.InvalidEpub
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.graphics.createBitmap
 import androidx.work.*
@@ -20,16 +22,25 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import app.dandelion.reader.i18n.tr
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ExecutionException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-data class SyncStatus(val active: Boolean = false, val count: Int = 0, val error: String? = null, val needsAuthentication: Boolean = false)
+data class SyncStatus(
+    val active: Boolean = false,
+    val count: Int = 0,
+    val error: String? = null,
+    val needsAuthentication: Boolean = false,
+    val statusMessage: String? = null,
+)
 
 class LibraryRepository(
     private val context: Context,
@@ -44,17 +55,29 @@ class LibraryRepository(
     private val syncMutex = Mutex()
     private val progressMutex = Mutex()
     private val downloadMutation = Mutex()
+    private val academicEnrichSemaphore = Semaphore(3)
     private val downloadOwners = HashMap<String, String>()
     private var refreshJob: Job? = null
     private var coverSyncJob: Job? = null
     private val coversInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val reconcileMutex = Mutex()
     @Volatile private var lastReconcileAt = 0L
+    @Volatile private var hasLocalFoldersCache = false
     private val mutableSync = MutableStateFlow(SyncStatus())
     val sync = mutableSync.asStateFlow()
     private val pdfDirectory = File(context.filesDir, "pdfs").apply { mkdirs() }
     private val coverDirectory = File(context.filesDir, "covers").apply { mkdirs() }
     private val work get() = WorkManager.getInstance(context)
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            hasLocalFoldersCache = runCatching { dao.localFolders().isNotEmpty() }.getOrDefault(false)
+        }
+    }
+
+    internal fun updateLocalFoldersPresence(present: Boolean) {
+        hasLocalFoldersCache = present
+    }
 
     suspend fun connect(address: String, username: String, password: String, allowHttp: Boolean): Connection =
         connect(listOf(RouteDraft(address, allowHttp)), username, password)
@@ -230,7 +253,7 @@ class LibraryRepository(
 
     @Synchronized fun refresh(forceFull: Boolean) {
         if (refreshJob?.isActive == true || mutableSync.value.active) return
-        if (connections.connection.value == null) return
+        if (connections.connection.value == null && !hasLocalFoldersCache) return
         mutableSync.value = SyncStatus(active = true)
         refreshJob = scope.launch {
             try {
@@ -241,93 +264,150 @@ class LibraryRepository(
         }
     }
 
+    private data class CalibreSyncOutcome(
+        val count: Int = 0,
+        val error: String? = null,
+        val needsAuthentication: Boolean = false,
+        val coverJob: Job? = null,
+    )
+
     suspend fun synchronize(forceFull: Boolean = true, awaitCovers: Boolean = true) = syncMutex.withLock {
-        val connection = connections.connection.value ?: run {
+        val connection = connections.connection.value
+        val folders = withContext(Dispatchers.IO) { dao.localFolders() }
+        hasLocalFoldersCache = folders.isNotEmpty()
+        if (connection == null && folders.isEmpty()) {
             if (mutableSync.value.active) mutableSync.value = SyncStatus()
             return@withLock
         }
-        val generation = System.currentTimeMillis()
         mutableSync.value = SyncStatus(active = true)
         try {
             withContext(Dispatchers.IO) {
-                val old = dao.books(connection.libraryKey).associateBy { it.id }
-                val prefs = preferences.values.first()
-                val validator = if (!forceFull && old.isNotEmpty() && old.values.none { "EPUB" in it.formats && it.epubUrl == null }) prefs.syncValidators[connection.libraryKey] else null
-                val covers = ArrayList<BookEntity>()
-                var count = 0
-                val (routedConnection, http, result) = withFailover(connection) { routed, clientHttp ->
-                    covers.clear()
-                    count = 0
-                    val syncResult = OpdsClient(clientHttp).synchronizeIncremental(generation, validator) { batch ->
-                        currentCoroutineContext().ensureActive()
-                        val merged = batch.map { book ->
-                            val prev = old[book.id]
-                            val effectivePublishedAt = when {
-                                book.publishedAt > 0L -> book.publishedAt
-                                prev != null && prev.publishedAt > 0L -> prev.publishedAt
-                                prev != null && prev.seenAt > 0L -> prev.seenAt
-                                else -> generation
-                            }
-                            book.copy(
-                                coverPath = prev?.coverPath?.takeIf { File(it).isFile },
-                                publishedAt = effectivePublishedAt,
-                            )
-                        }
-                        dao.upsertBooks(merged)
-                        count += batch.size
-                        mutableSync.value = SyncStatus(active = true, count = count)
-                        covers += merged.filter { it.coverUrl != null && it.coverPath != coverFile(it).path }
-                    }
-                    Triple(routed, clientHttp, syncResult)
-                }
-                if (result.notModified) {
-                    val missingCovers = old.values.filter { it.available && it.coverUrl != null && it.coverPath?.let(::File)?.isFile != true }
-                    preferences.synced(connection.libraryKey, result.validator)
-                    mutableSync.value = SyncStatus(count = old.size)
-                    val job = scheduleCoverSync(http, missingCovers)
-                    if (awaitCovers) job?.join()
-                } else {
-                    dao.finishSync(connection.libraryKey, generation)
-                    if (result.shelvesSynced) {
-                        val shelfEntities = result.shelves.map { shelf ->
-                            BookShelfEntity(
-                                libraryKey = connection.libraryKey,
-                                id = shelf.id,
-                                name = shelf.name,
-                                isMagic = shelf.isMagic,
-                                sortOrder = shelf.sortOrder,
-                            )
-                        }
-                        val shelfRefs = result.shelves.flatMap { shelf ->
-                            shelf.bookIds.map { bookId ->
-                                BookShelfCrossRef(
-                                    libraryKey = connection.libraryKey,
-                                    shelfId = shelf.id,
-                                    bookId = bookId,
-                                )
+                coroutineScope {
+                    val calibreDeferred = if (connection != null) {
+                        async { synchronizeCalibreInternal(connection, forceFull) }
+                    } else null
+                    val foldersDeferred = if (folders.isNotEmpty()) {
+                        async {
+                            try {
+                                Result.success(scanLocalFoldersLocked(folders))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Result.failure<LocalFolderScanSummary>(e)
                             }
                         }
-                        dao.replaceShelvesForLibrary(connection.libraryKey, shelfEntities, shelfRefs)
-                        val persistedShelf = preferences.values.first().bookSelectedShelfId
-                        if (persistedShelf != null && shelfEntities.none { it.id == persistedShelf }) {
-                            preferences.bookSelectedShelfId(null)
-                        }
-                    }
-                    if (connections.connection.value?.id == connection.id &&
-                        (routedConnection.endpoint != connection.endpoint || result.searchTemplate != routedConnection.searchTemplate)
-                    ) {
-                        connections.updateActiveRoute(connection.id, routedConnection.activeRoute.at(routedConnection.endpoint, result.searchTemplate))
-                    }
-                    val uniqueCovers = covers.distinctBy { it.id }
-                    preferences.synced(connection.libraryKey, result.validator)
-                    // Metadata is complete in Room; finish the sync spinner immediately and fill covers concurrently.
-                    mutableSync.value = SyncStatus(count = count)
-                    val job = scheduleCoverSync(http, uniqueCovers)
-                    if (awaitCovers) job?.join()
+                    } else null
+
+                    val calibreOutcome = calibreDeferred?.await()
+                    val folderResult = foldersDeferred?.await()
+                    val folderSummary = folderResult?.getOrNull()
+                    val folderError = folderResult?.exceptionOrNull()?.let(::userMessage)
+                        ?: folderSummary?.folderErrors?.firstOrNull()
+
+                    val totalCount = (calibreOutcome?.count ?: 0) + (folderSummary?.totalMatchedFiles ?: 0)
+                    val combinedError = calibreOutcome?.error ?: folderError
+                    val needsAuth = calibreOutcome?.needsAuthentication == true
+
+                    mutableSync.value = SyncStatus(
+                        active = false,
+                        count = totalCount,
+                        error = combinedError,
+                        needsAuthentication = needsAuth,
+                    )
+                    if (awaitCovers) calibreOutcome?.coverJob?.join()
                 }
             }
-        } catch (e: CancellationException) { mutableSync.value = SyncStatus(); throw e }
-        catch (e: Exception) { mutableSync.value = SyncStatus(error = userMessage(e), needsAuthentication = e is AuthenticationException) }
+        } catch (e: CancellationException) {
+            mutableSync.value = SyncStatus()
+            throw e
+        } catch (e: Exception) {
+            mutableSync.value = SyncStatus(error = userMessage(e), needsAuthentication = e is AuthenticationException)
+        }
+    }
+
+    private suspend fun synchronizeCalibreInternal(
+        connection: Connection,
+        forceFull: Boolean,
+    ): CalibreSyncOutcome {
+        val generation = System.currentTimeMillis()
+        return try {
+            val old = dao.books(connection.libraryKey).associateBy { it.id }
+            val prefs = preferences.values.first()
+            val validator = if (!forceFull && old.isNotEmpty() && old.values.none { "EPUB" in it.formats && it.epubUrl == null }) prefs.syncValidators[connection.libraryKey] else null
+            val covers = ArrayList<BookEntity>()
+            var count = 0
+            val (routedConnection, http, result) = withFailover(connection) { routed, clientHttp ->
+                covers.clear()
+                count = 0
+                val syncResult = OpdsClient(clientHttp).synchronizeIncremental(generation, validator) { batch ->
+                    currentCoroutineContext().ensureActive()
+                    val merged = batch.map { book ->
+                        val prev = old[book.id]
+                        val effectivePublishedAt = when {
+                            book.publishedAt > 0L -> book.publishedAt
+                            prev != null && prev.publishedAt > 0L -> prev.publishedAt
+                            prev != null && prev.seenAt > 0L -> prev.seenAt
+                            else -> generation
+                        }
+                        book.copy(
+                            coverPath = prev?.coverPath?.takeIf { File(it).isFile },
+                            publishedAt = effectivePublishedAt,
+                        )
+                    }
+                    dao.upsertBooks(merged)
+                    count += batch.size
+                    mutableSync.value = SyncStatus(active = true, count = count)
+                    covers += merged.filter { it.coverUrl != null && it.coverPath != coverFile(it).path }
+                }
+                Triple(routed, clientHttp, syncResult)
+            }
+            if (result.notModified) {
+                val missingCovers = old.values.filter { it.available && it.coverUrl != null && it.coverPath?.let(::File)?.isFile != true }
+                preferences.synced(connection.libraryKey, result.validator)
+                val job = scheduleCoverSync(http, missingCovers)
+                CalibreSyncOutcome(count = old.size, coverJob = job)
+            } else {
+                dao.finishSync(connection.libraryKey, generation)
+                if (result.shelvesSynced) {
+                    val shelfEntities = result.shelves.map { shelf ->
+                        BookShelfEntity(
+                            libraryKey = connection.libraryKey,
+                            id = shelf.id,
+                            name = shelf.name,
+                            isMagic = shelf.isMagic,
+                            sortOrder = shelf.sortOrder,
+                        )
+                    }
+                    val shelfRefs = result.shelves.flatMap { shelf ->
+                        shelf.bookIds.map { bookId ->
+                            BookShelfCrossRef(
+                                libraryKey = connection.libraryKey,
+                                shelfId = shelf.id,
+                                bookId = bookId,
+                            )
+                        }
+                    }
+                    dao.replaceShelvesForLibrary(connection.libraryKey, shelfEntities, shelfRefs)
+                    val persistedShelf = preferences.values.first().bookSelectedShelfId
+                    if (persistedShelf != null && shelfEntities.none { it.id == persistedShelf }) {
+                        preferences.bookSelectedShelfId(null)
+                    }
+                }
+                if (connections.connection.value?.id == connection.id &&
+                    (routedConnection.endpoint != connection.endpoint || result.searchTemplate != routedConnection.searchTemplate)
+                ) {
+                    connections.updateActiveRoute(connection.id, routedConnection.activeRoute.at(routedConnection.endpoint, result.searchTemplate))
+                }
+                val uniqueCovers = covers.distinctBy { it.id }
+                preferences.synced(connection.libraryKey, result.validator)
+                val job = scheduleCoverSync(http, uniqueCovers)
+                CalibreSyncOutcome(count = count, coverJob = job)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CalibreSyncOutcome(error = userMessage(e), needsAuthentication = e is AuthenticationException)
+        }
     }
 
     private fun scheduleCoverSync(http: TrustedHttp, covers: List<BookEntity>): Job? {
@@ -479,7 +559,9 @@ class LibraryRepository(
     }
 
     suspend fun cancelDownload(id: String) = withContext(Dispatchers.IO) {
-        work.cancelUniqueWork(workName(id)).result.awaitResult()
+        if (!id.startsWith("local:")) {
+            runCatching { work.cancelUniqueWork(workName(id)).result.awaitResult() }
+        }
         downloadMutation.withLock {
             downloadOwners.remove(id)
             deletePartialFiles(id)
@@ -505,12 +587,18 @@ class LibraryRepository(
     }
 
     suspend fun importLocalPdf(uri: Uri): BookEntity = withContext(Dispatchers.IO) {
-        val displayName = resolveDisplayName(uri)
+        importLocalStream(resolveDisplayName(uri)) { context.contentResolver.openInputStream(uri) }
+    }
+
+    private suspend fun importLocalStream(
+        displayName: String,
+        openInput: () -> InputStream?,
+    ): BookEntity = withContext(Dispatchers.IO) {
         val temp = File(pdfDirectory, "import-${java.util.UUID.randomUUID()}.part")
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             var copied = 0L
-            val input = context.contentResolver.openInputStream(uri)
+            val input = openInput()
                 ?: throw IOException("Could not read the selected book.")
             input.use { stream ->
                 temp.outputStream().use { out ->
@@ -623,6 +711,417 @@ class LibraryRepository(
         }
     }
 
+    private data class ScannedLocalDocument(
+        val sourceUri: String,
+        val displayName: String,
+        val relativePath: String,
+        val fileSize: Long,
+        val lastModified: Long,
+        val openInput: () -> InputStream?,
+    )
+
+    suspend fun addLocalFolder(treeUri: Uri): Pair<LocalFolderEntity, LocalFolderScanSummary> = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (treeUri.scheme.equals("content", ignoreCase = true)) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            }
+            val normalizedUri = normalizeFolderUri(treeUri)
+            val folderId = stableHash("$LOCAL_FOLDER_SCOPE_BOOKS|$normalizedUri")
+            val existing = dao.localFolder(folderId)
+            val queriedName = queryFolderDisplayName(treeUri)
+            val (displayName, pathLabel) = LocalFolderSupport.describeTreeUri(normalizedUri, queriedName)
+            val now = System.currentTimeMillis()
+            val folder = LocalFolderEntity(
+                id = folderId,
+                uri = normalizedUri,
+                displayName = displayName,
+                pathLabel = pathLabel,
+                addedAt = existing?.addedAt ?: now,
+                lastScannedAt = existing?.lastScannedAt ?: 0L,
+                bookCount = existing?.bookCount ?: 0,
+                lastError = null,
+                scope = LOCAL_FOLDER_SCOPE_BOOKS,
+            )
+            dao.upsertLocalFolder(folder)
+            hasLocalFoldersCache = true
+            mutableSync.value = SyncStatus(
+                active = true,
+                statusMessage = tr("Scanning \"$displayName\"…", "Escaneando \"$displayName\"…"),
+            )
+            try {
+                val summary = scanLocalFoldersLocked(listOf(folder))
+                val updated = dao.localFolder(folderId) ?: folder
+                mutableSync.value = SyncStatus(active = false, count = summary.totalMatchedFiles)
+                updated to summary
+            } catch (e: CancellationException) {
+                mutableSync.value = SyncStatus()
+                throw e
+            } catch (e: Exception) {
+                mutableSync.value = SyncStatus(error = userMessage(e))
+                throw e
+            }
+        }
+    }
+
+    suspend fun scanLocalFolders(): LocalFolderScanSummary = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val folders = dao.localFolders()
+            hasLocalFoldersCache = folders.isNotEmpty()
+            if (folders.isEmpty()) return@withContext LocalFolderScanSummary()
+            mutableSync.value = SyncStatus(
+                active = true,
+                statusMessage = tr("Scanning local folders…", "Escaneando carpetas locales…"),
+            )
+            try {
+                val summary = scanLocalFoldersLocked(folders)
+                mutableSync.value = SyncStatus(
+                    active = false,
+                    count = summary.totalMatchedFiles,
+                    error = summary.folderErrors.firstOrNull(),
+                )
+                summary
+            } catch (e: CancellationException) {
+                mutableSync.value = SyncStatus()
+                throw e
+            } catch (e: Exception) {
+                mutableSync.value = SyncStatus(error = userMessage(e))
+                throw e
+            }
+        }
+    }
+
+    suspend fun removeLocalFolder(folderId: String) = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val folder = dao.localFolder(folderId) ?: return@withContext
+            val entries = dao.localFolderEntries(folderId)
+            if (folder.uri.startsWith("content://", ignoreCase = true)) {
+                runCatching {
+                    context.contentResolver.releasePersistableUriPermission(
+                        Uri.parse(folder.uri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            }
+            dao.deleteLocalFolderEntries(folderId)
+            dao.deleteLocalFolder(folderId)
+            hasLocalFoldersCache = dao.localFolders().isNotEmpty()
+            val candidateBookIds = entries.map { it.bookId }.distinct()
+            for (bookId in candidateBookIds) {
+                if (dao.localFolderEntryCountForBook(bookId) == 0) {
+                    removeFolderOrphanBook(bookId)
+                }
+            }
+        }
+    }
+
+    private suspend fun scanLocalFoldersLocked(folders: List<LocalFolderEntity>): LocalFolderScanSummary {
+        var total = LocalFolderScanSummary()
+        for (folder in folders) {
+            currentCoroutineContext().ensureActive()
+            total += scanSingleLocalFolder(folder)
+        }
+        return total
+    }
+
+    private suspend fun scanSingleLocalFolder(folder: LocalFolderEntity): LocalFolderScanSummary {
+        val scanGen = System.currentTimeMillis()
+        val discovered = try {
+            enumerateLocalFolder(Uri.parse(folder.uri))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val errMsg = e.message?.takeIf { it.isNotBlank() }
+                ?: tr("Could not read folder \"${folder.displayName}\".", "No se pudo leer la carpeta \"${folder.displayName}\".")
+            dao.upsertLocalFolder(folder.copy(lastError = errMsg))
+            return LocalFolderScanSummary(foldersScanned = 1, folderErrors = listOf(errMsg))
+        }
+
+        val existingBySource = dao.localFolderEntries(folder.id).associateBy { it.sourceUri }
+        val existingLocalBookIds = dao.books(LOCAL_LIBRARY_KEY).mapTo(HashSet()) { it.id }
+        val seenSources = HashSet<String>(discovered.size)
+        val activeBookIds = HashSet<String>(discovered.size)
+        var added = 0
+        var updated = 0
+        var skippedInvalid = 0
+
+        for (doc in discovered) {
+            currentCoroutineContext().ensureActive()
+            seenSources += doc.sourceUri
+            val prev = existingBySource[doc.sourceUri]
+            val unchanged = prev != null &&
+                doc.fileSize > 0L &&
+                prev.fileSize == doc.fileSize &&
+                prev.lastModified > 0L &&
+                prev.lastModified == doc.lastModified &&
+                dao.book(prev.bookId) != null &&
+                localPdf(prev.bookId) != null
+            if (unchanged) {
+                if (prev.relativePath != doc.relativePath) {
+                    dao.upsertLocalFolderEntry(prev.copy(relativePath = doc.relativePath, scannedAt = scanGen))
+                }
+                activeBookIds += prev.bookId
+                continue
+            }
+
+            try {
+                val existedBySourceBefore = prev != null
+                val cleanedName = cleanDisplayName(doc.displayName)
+                val imported = importLocalStream(cleanedName, doc.openInput)
+                if (existingLocalBookIds.add(imported.id)) {
+                    added++
+                } else if (existedBySourceBefore) {
+                    updated++
+                }
+                dao.upsertLocalFolderEntry(
+                    LocalFolderEntryEntity(
+                        folderId = folder.id,
+                        sourceUri = doc.sourceUri,
+                        bookId = imported.id,
+                        relativePath = doc.relativePath,
+                        fileSize = doc.fileSize,
+                        lastModified = doc.lastModified,
+                        scannedAt = scanGen,
+                    ),
+                )
+                activeBookIds += imported.id
+                if (prev != null && prev.bookId != imported.id && dao.localFolderEntryCountForBook(prev.bookId) == 0) {
+                    removeFolderOrphanBook(prev.bookId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                skippedInvalid++
+            }
+        }
+
+        var removed = 0
+        for ((sourceUri, stale) in existingBySource) {
+            if (sourceUri !in seenSources) {
+                dao.deleteLocalFolderEntry(folder.id, sourceUri)
+                if (dao.localFolderEntryCountForBook(stale.bookId) == 0) {
+                    removeFolderOrphanBook(stale.bookId)
+                    removed++
+                }
+            }
+        }
+
+        dao.upsertLocalFolder(
+            folder.copy(
+                lastScannedAt = scanGen,
+                bookCount = activeBookIds.size,
+                lastError = null,
+            ),
+        )
+        return LocalFolderScanSummary(
+            foldersScanned = 1,
+            booksAdded = added,
+            booksUpdated = updated,
+            booksRemoved = removed,
+            totalMatchedFiles = activeBookIds.size,
+            skippedInvalid = skippedInvalid,
+        )
+    }
+
+    /**
+     * Removes a folder-indexed book and its app-private cached copy while preserving reading
+     * progress, bookmarks, highlights, and drawings so moving the file retains reading state.
+     */
+    private suspend fun removeFolderOrphanBook(bookId: String) {
+        val book = dao.book(bookId) ?: return
+        if (!book.isLocal) return
+        removeDownload(bookId)
+        book.coverPath?.let { File(it).delete() }
+        dao.deleteBook(bookId)
+    }
+
+    private fun normalizeFolderUri(uri: Uri): String {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return uri.toString()
+            val canonical = runCatching { File(path).canonicalFile }.getOrDefault(File(path))
+            return Uri.fromFile(canonical).toString()
+        }
+        return uri.toString()
+    }
+
+    private fun queryFolderDisplayName(treeUri: Uri): String? {
+        if (treeUri.scheme.equals("file", ignoreCase = true)) {
+            return treeUri.path?.let { File(it).name }?.takeIf { it.isNotBlank() }
+        }
+        return runCatching {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            context.contentResolver.query(
+                rootDocUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun enumerateLocalFolder(treeUri: Uri): List<ScannedLocalDocument> {
+        if (treeUri.scheme.equals("file", ignoreCase = true)) {
+            val rootPath = treeUri.path ?: throw IOException(tr("Invalid folder path.", "Ruta de carpeta no válida."))
+            return enumerateFilesystemFolder(File(rootPath))
+        }
+        return enumerateSafDocumentTree(treeUri)
+    }
+
+    private fun enumerateFilesystemFolder(rootDir: File): List<ScannedLocalDocument> {
+        if (!rootDir.isDirectory || !rootDir.canRead()) {
+            throw IOException(tr("Folder is no longer accessible.", "La carpeta ya no está accesible."))
+        }
+        val results = ArrayList<ScannedLocalDocument>()
+        val visitedDirs = HashSet<String>()
+        val queue = ArrayDeque<Triple<File, String, Int>>()
+        val canonicalRoot = runCatching { rootDir.canonicalFile }.getOrDefault(rootDir)
+        visitedDirs += canonicalRoot.path
+        queue.addLast(Triple(canonicalRoot, "", 0))
+
+        while (queue.isNotEmpty() && results.size < LocalFolderSupport.MAX_FILES_PER_FOLDER) {
+            val (dir, relPrefix, depth) = queue.removeFirst()
+            val children = dir.listFiles()?.sortedBy { it.name.lowercase() } ?: continue
+            for (child in children) {
+                if (results.size >= LocalFolderSupport.MAX_FILES_PER_FOLDER) break
+                if (child.isDirectory) {
+                    if (depth >= LocalFolderSupport.MAX_SCAN_DEPTH) continue
+                    if (LocalFolderSupport.shouldSkipDirectoryName(child.name)) continue
+                    val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+                    if (visitedDirs.add(canonicalChild.path)) {
+                        val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, child.name)
+                        queue.addLast(Triple(canonicalChild, childRel, depth + 1))
+                    }
+                } else if (child.isFile) {
+                    if (!LocalFolderSupport.isSupportedBookFileName(child.name)) continue
+                    val canonicalFile = runCatching { child.canonicalFile }.getOrDefault(child)
+                    val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, child.name)
+                    results += ScannedLocalDocument(
+                        sourceUri = Uri.fromFile(canonicalFile).toString(),
+                        displayName = child.name,
+                        relativePath = childRel,
+                        fileSize = canonicalFile.length(),
+                        lastModified = canonicalFile.lastModified(),
+                        openInput = { canonicalFile.inputStream() },
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    private fun enumerateSafDocumentTree(treeUri: Uri): List<ScannedLocalDocument> {
+        val rootDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Exception) {
+            throw IOException(tr("Invalid folder permission.", "Permiso de carpeta no válido."))
+        }
+        val resolver = context.contentResolver
+        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        try {
+            val probe = resolver.query(
+                rootDocUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            )
+            if (probe == null) {
+                throw IOException(tr("Folder is no longer accessible.", "La carpeta ya no está accesible."))
+            }
+            probe.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    throw IOException(tr("Folder is no longer accessible.", "La carpeta ya no está accesible."))
+                }
+            }
+        } catch (se: SecurityException) {
+            throw IOException(
+                tr(
+                    "Folder permission expired. Remove and re-add the folder.",
+                    "El permiso de la carpeta ha caducado. Quita la carpeta y vuelve a añadirla.",
+                ),
+                se,
+            )
+        }
+
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        val results = ArrayList<ScannedLocalDocument>()
+        val visitedIds = HashSet<String>().apply { add(rootDocId) }
+        val queue = ArrayDeque<Triple<String, String, Int>>()
+        queue.addLast(Triple(rootDocId, "", 0))
+
+        while (queue.isNotEmpty() && results.size < LocalFolderSupport.MAX_FILES_PER_FOLDER) {
+            val (dirDocId, relPrefix, depth) = queue.removeFirst()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
+            val cursor = try {
+                resolver.query(childrenUri, projection, null, null, null)
+            } catch (se: SecurityException) {
+                if (dirDocId == rootDocId) {
+                    throw IOException(
+                        tr(
+                            "Folder permission expired. Remove and re-add the folder.",
+                            "El permiso de la carpeta ha caducado. Quita la carpeta y vuelve a añadirla.",
+                        ),
+                        se,
+                    )
+                }
+                null
+            } catch (_: Exception) {
+                null
+            } ?: continue
+
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (c.moveToNext() && results.size < LocalFolderSupport.MAX_FILES_PER_FOLDER) {
+                    val childId = if (idIdx >= 0) c.getString(idIdx) else null
+                    val childName = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                    val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                    val lastMod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
+                    if (childId.isNullOrBlank() || childName.isNullOrBlank()) continue
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth >= LocalFolderSupport.MAX_SCAN_DEPTH) continue
+                        if (LocalFolderSupport.shouldSkipDirectoryName(childName)) continue
+                        if (visitedIds.add(childId)) {
+                            val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, childName)
+                            queue.addLast(Triple(childId, childRel, depth + 1))
+                        }
+                    } else if (LocalFolderSupport.isSupportedBookFileName(childName, mime)) {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, childName)
+                        results += ScannedLocalDocument(
+                            sourceUri = docUri.toString(),
+                            displayName = childName,
+                            relativePath = childRel,
+                            fileSize = size,
+                            lastModified = lastMod,
+                            openInput = { resolver.openInputStream(docUri) },
+                        )
+                    }
+                }
+            }
+        }
+        results.sortBy { it.relativePath.lowercase() }
+        return results
+    }
+
     private fun scheduleAcademicEnrichment(
         bookId: String,
         expectedRevision: String,
@@ -631,7 +1130,9 @@ class LibraryRepository(
     ) {
         scope.launch(Dispatchers.IO) {
             try {
-                val enriched = runCatching { academicLookup.enrich(localMeta, fallbackFileName) }.getOrNull() ?: return@launch
+                val enriched = academicEnrichSemaphore.withPermit {
+                    runCatching { academicLookup.enrich(localMeta, fallbackFileName) }.getOrNull()
+                } ?: return@launch
                 val current = dao.book(bookId) ?: return@launch
                 if (current.revision != expectedRevision || current.revision.startsWith("edited:")) return@launch
                 val effectivePublishedAt = enriched.publishedAt.takeIf { it > 0L } ?: current.publishedAt
@@ -776,6 +1277,13 @@ class LibraryRepository(
 
     suspend fun removeLocalBook(id: String) = withContext(Dispatchers.IO) {
         val book = dao.book(id) ?: return@withContext
+        val affectedFolderIds = dao.localFolderEntriesForBook(id).map { it.folderId }.distinct()
+        dao.deleteLocalFolderEntriesForBook(id)
+        for (folderId in affectedFolderIds) {
+            val folder = dao.localFolder(folderId) ?: continue
+            val remaining = dao.localFolderEntries(folderId).map { it.bookId }.distinct().size
+            dao.upsertLocalFolder(folder.copy(bookCount = remaining))
+        }
         removeDownload(id)
         book.coverPath?.let { File(it).delete() }
         markUnread(id)
@@ -837,6 +1345,9 @@ class LibraryRepository(
         }
     }
 
+    private fun cleanDisplayName(raw: String): String =
+        raw.replace(Regex("(?i)[.](pdf|epub)$"), "").replace('_', ' ').trim().ifBlank { "Imported book" }
+
     private fun resolveDisplayName(uri: Uri): String {
         val queried = runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -846,7 +1357,7 @@ class LibraryRepository(
         val raw = queried?.takeIf { it.isNotBlank() }
             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "Imported book"
-        return raw.replace(Regex("(?i)[.](pdf|epub)$"), "").replace('_', ' ').trim().ifBlank { "Imported book" }
+        return cleanDisplayName(raw)
     }
 
     private fun renderLocalCover(bookId: String, pdf: File): File? = runCatching {

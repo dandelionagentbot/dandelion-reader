@@ -173,6 +173,46 @@ interface LibraryDao {
             refs.chunked(500).forEach { chunk -> upsertShelfCrossRefs(chunk) }
         }
     }
+
+    // Local watched folders (scoped by "books" or "manga")
+    @Query("SELECT * FROM local_folders WHERE scope = :scope ORDER BY addedAt ASC, displayName COLLATE NOCASE ASC")
+    fun observeLocalFolders(scope: String = LOCAL_FOLDER_SCOPE_BOOKS): Flow<List<LocalFolderEntity>>
+
+    @Query("SELECT * FROM local_folders WHERE scope = :scope ORDER BY addedAt ASC, displayName COLLATE NOCASE ASC")
+    suspend fun localFolders(scope: String = LOCAL_FOLDER_SCOPE_BOOKS): List<LocalFolderEntity>
+
+    @Query("SELECT * FROM local_folders WHERE id = :id")
+    suspend fun localFolder(id: String): LocalFolderEntity?
+
+    @Upsert suspend fun upsertLocalFolder(folder: LocalFolderEntity)
+
+    @Query("DELETE FROM local_folders WHERE id = :id")
+    suspend fun deleteLocalFolder(id: String)
+
+    @Query("SELECT * FROM local_folder_entries")
+    fun observeAllLocalFolderEntries(): Flow<List<LocalFolderEntryEntity>>
+
+    @Query("SELECT * FROM local_folder_entries WHERE folderId = :folderId")
+    suspend fun localFolderEntries(folderId: String): List<LocalFolderEntryEntity>
+
+    @Query("SELECT * FROM local_folder_entries WHERE bookId = :bookId")
+    suspend fun localFolderEntriesForBook(bookId: String): List<LocalFolderEntryEntity>
+
+    @Query("SELECT COUNT(*) FROM local_folder_entries WHERE bookId = :bookId")
+    suspend fun localFolderEntryCountForBook(bookId: String): Int
+
+    @Upsert suspend fun upsertLocalFolderEntry(entry: LocalFolderEntryEntity)
+
+    @Upsert suspend fun upsertLocalFolderEntries(entries: List<LocalFolderEntryEntity>)
+
+    @Query("DELETE FROM local_folder_entries WHERE folderId = :folderId AND sourceUri = :sourceUri")
+    suspend fun deleteLocalFolderEntry(folderId: String, sourceUri: String)
+
+    @Query("DELETE FROM local_folder_entries WHERE folderId = :folderId")
+    suspend fun deleteLocalFolderEntries(folderId: String)
+
+    @Query("DELETE FROM local_folder_entries WHERE bookId = :bookId")
+    suspend fun deleteLocalFolderEntriesForBook(bookId: String)
 }
 
 @Dao
@@ -214,8 +254,11 @@ interface MangaDao {
     suspend fun setCategoryHidden(serverId: String, categoryId: Int, hidden: Boolean)
 
     // Series
-    @Query("SELECT * FROM manga_series WHERE serverId = :serverId AND inLibrary = 1")
+    @Query("SELECT * FROM manga_series WHERE (serverId = :serverId OR serverId = '$LOCAL_COMIC_SERVER_ID') AND inLibrary = 1")
     fun observeLibrarySeries(serverId: String): Flow<List<MangaSeriesEntity>>
+
+    @Query("SELECT * FROM manga_series WHERE serverId = '$LOCAL_COMIC_SERVER_ID' AND inLibrary = 1")
+    fun observeLocalComicSeries(): Flow<List<MangaSeriesEntity>>
 
     @Query("SELECT * FROM manga_series WHERE id = :seriesId")
     fun observeSeries(seriesId: String): Flow<MangaSeriesEntity?>
@@ -225,6 +268,12 @@ interface MangaDao {
 
     @Query("SELECT * FROM manga_series WHERE serverId = :serverId")
     suspend fun allSeriesForServer(serverId: String): List<MangaSeriesEntity>
+
+    @Query("DELETE FROM manga_series WHERE id = :seriesId")
+    suspend fun deleteSeries(seriesId: String)
+
+    @Query("DELETE FROM manga_chapters WHERE seriesId = :seriesId")
+    suspend fun deleteChaptersForSeries(seriesId: String)
 
     @Upsert suspend fun upsertSeries(series: List<MangaSeriesEntity>)
 
@@ -279,7 +328,7 @@ interface MangaDao {
     @Query(
         "SELECT r.* FROM manga_category_cross_ref r " +
             "INNER JOIN manga_series s ON s.id = r.seriesId " +
-            "WHERE s.serverId = :serverId",
+            "WHERE s.serverId = :serverId OR s.serverId = '$LOCAL_COMIC_SERVER_ID'",
     )
     fun observeCategoryCrossRefs(serverId: String): Flow<List<MangaCategoryCrossRef>>
 
@@ -376,14 +425,14 @@ interface MangaDao {
     )
     suspend fun allChapterIdsForServer(serverId: String): List<String>
 
-    @Query("SELECT DISTINCT seriesId FROM manga_chapters WHERE isBookmarked = 1 AND seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId)")
+    @Query("SELECT DISTINCT seriesId FROM manga_chapters WHERE isBookmarked = 1 AND seriesId IN (SELECT id FROM manga_series WHERE serverId = :serverId OR serverId = '$LOCAL_COMIC_SERVER_ID')")
     fun observeBookmarkedSeriesIds(serverId: String): Flow<List<String>>
 
     @Transaction
     @Query(
         "SELECT c.* FROM manga_chapters c " +
             "INNER JOIN manga_series s ON s.id = c.seriesId " +
-            "WHERE s.serverId = :serverId AND s.inLibrary = 1 " +
+            "WHERE (s.serverId = :serverId OR s.serverId = '$LOCAL_COMIC_SERVER_ID') AND s.inLibrary = 1 " +
             "ORDER BY CASE WHEN c.fetchedAt > 0 THEN c.fetchedAt ELSE c.uploadDate END DESC, c.remoteId DESC " +
             "LIMIT :limit",
     )
@@ -393,7 +442,7 @@ interface MangaDao {
     @Query(
         "SELECT c.* FROM manga_chapters c " +
             "INNER JOIN manga_series s ON s.id = c.seriesId " +
-            "WHERE s.serverId = :serverId AND c.localState != 'none' " +
+            "WHERE (s.serverId = :serverId OR s.serverId = '$LOCAL_COMIC_SERVER_ID') AND c.localState != 'none' " +
             "ORDER BY CASE c.localState WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END ASC, c.remoteId DESC",
     )
     fun observeDownloadedAndQueuedChapters(serverId: String): Flow<List<MangaChapterWithSeries>>
@@ -439,13 +488,15 @@ interface MangaDao {
         PdfDrawingEntity::class,
         BookShelfEntity::class,
         BookShelfCrossRef::class,
+        LocalFolderEntity::class,
+        LocalFolderEntryEntity::class,
         MangaCategoryEntity::class,
         MangaSeriesEntity::class,
         MangaCategoryCrossRef::class,
         MangaChapterEntity::class,
         PendingMangaSyncEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -722,6 +773,43 @@ abstract class LibraryDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelf_cross_ref_libraryKey` ON `book_shelf_cross_ref` (`libraryKey`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelf_cross_ref_shelfId` ON `book_shelf_cross_ref` (`shelfId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_shelf_cross_ref_bookId` ON `book_shelf_cross_ref` (`bookId`)")
+            }
+        }
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_folders` (
+                        `id` TEXT NOT NULL,
+                        `uri` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `pathLabel` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        `lastScannedAt` INTEGER NOT NULL,
+                        `bookCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `scope` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_folder_entries` (
+                        `folderId` TEXT NOT NULL,
+                        `sourceUri` TEXT NOT NULL,
+                        `bookId` TEXT NOT NULL,
+                        `relativePath` TEXT NOT NULL,
+                        `fileSize` INTEGER NOT NULL,
+                        `lastModified` INTEGER NOT NULL,
+                        `scannedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`folderId`, `sourceUri`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_folder_entries_folderId` ON `local_folder_entries` (`folderId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_folder_entries_bookId` ON `local_folder_entries` (`bookId`)")
             }
         }
 

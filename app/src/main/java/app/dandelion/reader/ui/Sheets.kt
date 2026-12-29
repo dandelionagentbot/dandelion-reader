@@ -148,6 +148,7 @@ fun BookDetailSheet(
     item: LibraryBook,
     vm: LibraryViewModel,
     shelves: List<BookShelfEntity> = emptyList(),
+    folderSource: String? = null,
     onSharePdf: (LibraryBook) -> Unit = { vm.sharePdf(it) },
     onExportPdf: (LibraryBook) -> Unit = { vm.exportPdfToDownloads(it) },
     dismiss: () -> Unit,
@@ -198,6 +199,22 @@ fun BookDetailSheet(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (!folderSource.isNullOrBlank()) {
+                        Row(
+                            Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Symbols.Folder, null, Modifier.size(13.dp), tint = Ink.Muted)
+                            Text(
+                                folderSource,
+                                color = Ink.Muted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     if (item.book.formats.isNotEmpty()) {
                         Row(
@@ -371,10 +388,17 @@ fun BookDetailSheet(
             },
             text = {
                 Text(
-                    t(
-                        "Removes \"${item.book.title}\", its reading progress, and bookmarks from Dandelion Reader.",
-                        "Elimina \"${item.book.title}\", su progreso de lectura y sus marcadores de Dandelion Reader.",
-                    ),
+                    if (!folderSource.isNullOrBlank()) {
+                        t(
+                            "Removes \"${item.book.title}\", its reading progress, and bookmarks from Dandelion Reader. Your original file in \"$folderSource\" is kept and will reappear on rescan unless moved or removed.",
+                            "Elimina \"${item.book.title}\", su progreso de lectura y sus marcadores de Dandelion Reader. El archivo original en \"$folderSource\" se conserva y volverá a aparecer al reescanear salvo que lo muevas o elimines.",
+                        )
+                    } else {
+                        t(
+                            "Removes \"${item.book.title}\", its reading progress, and bookmarks from Dandelion Reader.",
+                            "Elimina \"${item.book.title}\", su progreso de lectura y sus marcadores de Dandelion Reader.",
+                        )
+                    },
                 )
             },
             confirmButton = {
@@ -485,15 +509,18 @@ fun SettingsSheet(
     history: ReadingHistorySummary = ReadingHistorySummary(),
     onOpenStats: () -> Unit = {},
     onOpenLocalPdf: () -> Unit = {},
+    onAddLocalFolder: () -> Unit = {},
     dismiss: () -> Unit,
 ) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
+    val localFolders by vm.localFolders.collectAsStateWithLifecycle()
     val shelfmarkConnection by shelfmarkVm.connection.collectAsStateWithLifecycle()
     val shelfmarkSources by shelfmarkVm.sources.collectAsStateWithLifecycle()
     val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
     var confirmRemoveAll by remember { mutableStateOf(false) }
+    var confirmRemoveFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
     var showOpenRouterSheet by rememberSaveable { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
@@ -610,6 +637,65 @@ fun SettingsSheet(
                 ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
             }
 
+            SectionLabel(t("Local folders", "Carpetas locales"))
+            if (localFolders.isEmpty()) {
+                Text(
+                    t(
+                        "Add a folder to scan PDFs & EPUBs across subfolders. Pull down in Library to rescan folders and update Calibre together.",
+                        "Añade una carpeta para escanear PDF y EPUB en subcarpetas. Desliza hacia abajo en la Biblioteca para reescanear carpetas y actualizar Calibre a la vez.",
+                    ),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(4.dp))
+            } else {
+                val lang = LocalAppLanguage.current
+                localFolders.forEach { folder ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Symbols.Folder, null, Modifier.size(19.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                folder.displayName,
+                                color = Ink.Text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val countText = LocalFolderSupport.formatBookCount(folder.bookCount, lang)
+                            val subtitle = folder.lastError
+                                ?: listOf(countText, folder.pathLabel).filter { it.isNotBlank() }.joinToString(" · ")
+                            Text(
+                                subtitle,
+                                color = if (folder.lastError != null) Ink.Error else Ink.Muted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { confirmRemoveFolder = folder }) {
+                            Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), Modifier.size(18.dp), tint = Ink.Muted)
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            }
+            ActionRow(
+                t("Add local folder", "Añadir carpeta local"),
+                Symbols.FolderAdd,
+                t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
+            ) { onAddLocalFolder() }
+            if (localFolders.isNotEmpty()) {
+                ActionRow(
+                    t("Rescan local folders", "Reescanear carpetas locales"),
+                    Symbols.Refresh,
+                    t("Also runs when pulling down in Library", "También se ejecuta al deslizar en la Biblioteca"),
+                ) { dismiss(); vm.rescanLocalFolders() }
+            }
+
             SectionLabel("Shelfmark")
             if (shelfmarkConnection == null) {
                 Text(t("Search and send books straight to Calibre-Web-Automated", "Busca y envía libros directamente a Calibre-Web-Automated"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -681,6 +767,31 @@ fun SettingsSheet(
                 }
             },
             dismissButton = { TextButton({ confirmRemoveAll = false }) { Text(t("Cancel", "Cancelar")) } },
+            containerColor = Ink.Surface,
+        )
+    }
+
+    confirmRemoveFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveFolder = null },
+            title = { Text(t("Remove local folder?", "¿Quitar carpeta local?")) },
+            text = {
+                Text(
+                    t(
+                        "Stops scanning \"${folder.displayName}\" on refresh and removes its books from Dandelion Reader. Your original files are never deleted and reading progress is kept.",
+                        "Deja de escanear \"${folder.displayName}\" al actualizar y quita sus libros de Dandelion Reader. Tus archivos originales nunca se eliminan y tu progreso de lectura se conserva.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    confirmRemoveFolder = null
+                    vm.removeLocalFolder(folder.id)
+                }) {
+                    Text(t("Remove", "Quitar"), color = Ink.Error)
+                }
+            },
+            dismissButton = { TextButton({ confirmRemoveFolder = null }) { Text(t("Cancel", "Cancelar")) } },
             containerColor = Ink.Surface,
         )
     }

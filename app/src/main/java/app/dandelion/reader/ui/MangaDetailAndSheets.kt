@@ -86,6 +86,7 @@ fun MangaSeriesDetailScreen(
     var showChapterFilterSheet by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
     var showReaderModeSheet by remember { mutableStateOf(false) }
+    var confirmRemoveLocalComic by remember { mutableStateOf(false) }
     var selectedChapterIds by remember(series?.id) { mutableStateOf<Set<String>>(emptySet()) }
     val multiSelect = selectedChapterIds.isNotEmpty()
 
@@ -226,6 +227,11 @@ fun MangaSeriesDetailScreen(
                                         selectedChapterIds = if (selectedChapterIds.size == detail.chapters.size) emptySet()
                                         else detail.chapters.map { it.id }.toSet()
                                     }) { Text(if (selectedChapterIds.size == detail.chapters.size) t("None", "Ninguno") else t("All", "Todos")) }
+                                } else if (series.isLocalComic) {
+                                    Spacer(Modifier.weight(1f))
+                                    IconButton({ confirmRemoveLocalComic = true }) {
+                                        Icon(Symbols.Delete, t("Remove from library", "Quitar de la biblioteca"), tint = Ink.Error, modifier = Modifier.size(21.dp))
+                                    }
                                 } else {
                                     Spacer(Modifier.weight(1f))
                                     IconButton({ showDownloadSheet = true }) {
@@ -279,20 +285,22 @@ fun MangaSeriesDetailScreen(
                                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    SeriesActionBarButton(
-                                        icon = if (series.inLibrary) Symbols.Check else Symbols.Add,
-                                        label = if (series.inLibrary) t("In library", "En la biblioteca") else t("Add to library", "Añadir"),
-                                        active = series.inLibrary,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            if (!series.inLibrary && allCategories.size > 1) {
-                                                showCategoriesSheet = true
-                                            } else {
-                                                val defaultIds = allCategories.filter { it.isDefault }.map { it.id }.toSet()
-                                                vm.toggleSeriesInLibrary(series.id, series.inLibrary, defaultIds)
-                                            }
-                                        },
-                                    )
+                                    if (!series.isLocalComic) {
+                                        SeriesActionBarButton(
+                                            icon = if (series.inLibrary) Symbols.Check else Symbols.Add,
+                                            label = if (series.inLibrary) t("In library", "En la biblioteca") else t("Add to library", "Añadir"),
+                                            active = series.inLibrary,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                if (!series.inLibrary && allCategories.size > 1) {
+                                                    showCategoriesSheet = true
+                                                } else {
+                                                    val defaultIds = allCategories.filter { it.isDefault }.map { it.id }.toSet()
+                                                    vm.toggleSeriesInLibrary(series.id, series.inLibrary, defaultIds)
+                                                }
+                                            },
+                                        )
+                                    }
                                     if (allCategories.isNotEmpty()) {
                                         val shelfNames = allCategories.filter { it.id in detail.categoryIds }.map { it.name }
                                         SeriesActionBarButton(
@@ -525,6 +533,32 @@ fun MangaSeriesDetailScreen(
             }
         }
     }
+
+    if (confirmRemoveLocalComic && series != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveLocalComic = false },
+            title = { Text(t("Remove local comic?", "¿Quitar cómic local?")) },
+            text = {
+                Text(
+                    t(
+                        "Removes \"${series.title}\" from your library. If it lives in a watched comic folder, your original file is kept and will reappear on rescan unless moved or removed.",
+                        "Elimina \"${series.title}\" de tu biblioteca. Si está en una carpeta local vigilada, el archivo original se conserva y volverá a aparecer al reescanear salvo que lo muevas o elimines.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    confirmRemoveLocalComic = false
+                    vm.removeLocalComicSeries(series.id)
+                    onBack()
+                }) { Text(t("Remove", "Quitar"), color = Ink.Error) }
+            },
+            dismissButton = {
+                TextButton({ confirmRemoveLocalComic = false }) { Text(t("Cancel", "Cancelar")) }
+            },
+            containerColor = Ink.Surface,
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -682,13 +716,15 @@ private fun ChapterRowItem(
                         )
                     }
                 }
-                ChapterDownloadButton(
-                    chapter = chapter,
-                    progress = progress,
-                    onDownload = onDownload,
-                    onCancel = onCancelDownload,
-                    onDelete = onDeleteDownload,
-                )
+                if (!chapter.isLocalComicFile) {
+                    ChapterDownloadButton(
+                        chapter = chapter,
+                        progress = progress,
+                        onDownload = onDownload,
+                        onCancel = onCancelDownload,
+                        onDelete = onDeleteDownload,
+                    )
+                }
                 Box {
                     IconButton({ menuOpen = true }, modifier = Modifier.size(44.dp)) {
                         Icon(Symbols.More, t("Chapter actions", "Acciones del capítulo"), Modifier.size(17.dp), tint = Ink.Muted)
@@ -706,28 +742,30 @@ private fun ChapterRowItem(
                             text = { Text(if (chapter.isBookmarked) t("Remove bookmark", "Quitar marcador") else t("Bookmark", "Añadir marcador")) },
                             onClick = { menuOpen = false; onBookmark() },
                         )
-                        if (chapter.isDownloaded) {
-                            DropdownMenuItem(
-                                text = { Text(t("Delete local download", "Eliminar descarga local"), color = Ink.Error) },
-                                onClick = { menuOpen = false; onDeleteDownload() },
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text(t("Download to device", "Descargar en el dispositivo")) },
-                                onClick = { menuOpen = false; onDownload() },
-                            )
-                        }
-                        if (!localMode) {
-                            if (chapter.serverDownloaded) {
+                        if (!chapter.isLocalComicFile) {
+                            if (chapter.isDownloaded) {
                                 DropdownMenuItem(
-                                    text = { Text(t("Delete server download", "Eliminar descarga del servidor"), color = Ink.Error) },
-                                    onClick = { menuOpen = false; onDeleteServerDownload() },
+                                    text = { Text(t("Delete local download", "Eliminar descarga local"), color = Ink.Error) },
+                                    onClick = { menuOpen = false; onDeleteDownload() },
                                 )
                             } else {
                                 DropdownMenuItem(
-                                    text = { Text(t("Download on server", "Descargar en el servidor")) },
-                                    onClick = { menuOpen = false; onDownloadServer() },
+                                    text = { Text(t("Download to device", "Descargar en el dispositivo")) },
+                                    onClick = { menuOpen = false; onDownload() },
                                 )
+                            }
+                            if (!localMode) {
+                                if (chapter.serverDownloaded) {
+                                    DropdownMenuItem(
+                                        text = { Text(t("Delete server download", "Eliminar descarga del servidor"), color = Ink.Error) },
+                                        onClick = { menuOpen = false; onDeleteServerDownload() },
+                                    )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = { Text(t("Download on server", "Descargar en el servidor")) },
+                                        onClick = { menuOpen = false; onDownloadServer() },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1047,20 +1085,24 @@ fun MangaSettingsSheet(
     history: ReadingHistorySummary,
     onOpenStats: () -> Unit,
     onManageShelves: () -> Unit,
+    onImportLocalComic: () -> Unit = {},
+    onAddLocalComicFolder: () -> Unit = {},
     dismiss: () -> Unit,
 ) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val localRepos by vm.localRepos.collectAsStateWithLifecycle()
+    val localComicFolders by vm.localComicFolders.collectAsStateWithLifecycle()
     val connection by vm.connection.collectAsStateWithLifecycle()
     val servers by vm.servers.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
-    val downloadedChapters = remember(downloads) { downloads.map { it.chapter }.filter { it.isDownloaded } }
+    val downloadedChapters = remember(downloads) { downloads.map { it.chapter }.filter { it.isDownloaded && !it.isLocalComicFile } }
     val serverDownloadedCount by vm.serverDownloadedCount.collectAsStateWithLifecycle()
     val serverDownloadStatus by vm.serverDownloadStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showRemoveDownloads by remember { mutableStateOf(false) }
     var showServerQueue by remember { mutableStateOf(false) }
     var showLocalRepos by remember { mutableStateOf(false) }
+    var confirmRemoveComicFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -1292,6 +1334,70 @@ fun MangaSettingsSheet(
                 }
             }
 
+            SectionLabel(t("Local comics & folders", "Cómics y carpetas locales"))
+            if (localComicFolders.isEmpty()) {
+                Text(
+                    t(
+                        "Import CBZ, CBR, PDF, or EPUB comics directly, or add a folder to scan subfolders automatically when pulling down to refresh.",
+                        "Importa cómics CBZ, CBR, PDF o EPUB directamente, o añade una carpeta para escanear subcarpetas automáticamente al deslizar para actualizar.",
+                    ),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(4.dp))
+            } else {
+                val lang = LocalAppLanguage.current
+                localComicFolders.forEach { folder ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Symbols.Folder, null, Modifier.size(19.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                folder.displayName,
+                                color = Ink.Text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val countText = LocalComicSupport.formatComicCount(folder.bookCount, lang)
+                            val subtitle = folder.lastError
+                                ?: listOf(countText, folder.pathLabel).filter { it.isNotBlank() }.joinToString(" · ")
+                            Text(
+                                subtitle,
+                                color = if (folder.lastError != null) Ink.Error else Ink.Muted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { confirmRemoveComicFolder = folder }) {
+                            Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), Modifier.size(18.dp), tint = Ink.Muted)
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            }
+            ActionRow(
+                t("Import local comic", "Importar cómic local"),
+                Symbols.File,
+                t("Open CBZ, CBR, PDF, or EPUB files from this device", "Abre archivos CBZ, CBR, PDF o EPUB desde este dispositivo"),
+            ) { onImportLocalComic() }
+            ActionRow(
+                t("Add local comic folder", "Añadir carpeta local de cómics"),
+                Symbols.FolderAdd,
+                t("Scan a folder and subfolders for CBZ, CBR, PDF & EPUB", "Escanea una carpeta y subcarpetas con CBZ, CBR, PDF y EPUB"),
+            ) { onAddLocalComicFolder() }
+            if (localComicFolders.isNotEmpty()) {
+                ActionRow(
+                    t("Rescan comic folders", "Reescanear carpetas de cómics"),
+                    Symbols.Refresh,
+                    t("Also runs when pulling down in Library", "También se ejecuta al deslizar en la Biblioteca"),
+                ) { dismiss(); vm.rescanLocalComicFolders() }
+            }
+
             GlobalSettingsSection(
                 prefs = prefs,
                 onSelectTheme = vm::setAppTheme,
@@ -1303,6 +1409,33 @@ fun MangaSettingsSheet(
 
             AboutSettingsSection()
         }
+    }
+
+    confirmRemoveComicFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveComicFolder = null },
+            title = { Text(t("Remove comic folder?", "¿Quitar carpeta de cómics?")) },
+            text = {
+                Text(
+                    t(
+                        "Remove \"${folder.displayName}\" from Dandelion Reader? Comics imported from this folder will be removed from your library, while the original files on your device stay untouched.",
+                        "¿Quitar \"${folder.displayName}\" de Dandelion Reader? Los cómics importados desde esta carpeta se eliminarán de tu biblioteca, mientras los archivos originales de tu dispositivo permanecerán intactos.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveComicFolder = null
+                        vm.removeLocalComicFolder(folder.id)
+                    },
+                ) { Text(t("Remove", "Quitar"), color = Ink.Error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveComicFolder = null }) { Text(t("Cancel", "Cancelar")) }
+            },
+            containerColor = Ink.Surface,
+        )
     }
 
     if (showRemoveDownloads) {

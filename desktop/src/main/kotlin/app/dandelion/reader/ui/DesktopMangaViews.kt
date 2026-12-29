@@ -78,6 +78,8 @@ fun DesktopMangaWorkspace(
     preferences: DesktopAppPreferences,
     syncing: Boolean,
     syncError: String?,
+    syncMessage: String? = null,
+    localComicFolders: List<LocalFolderEntity> = emptyList(),
     localUpdateStatus: SuwayomiLibraryUpdateStatus = SuwayomiLibraryUpdateStatus(),
     selectedSeriesId: String?,
     selectedSeries: MangaSeriesEntity?,
@@ -92,6 +94,10 @@ fun DesktopMangaWorkspace(
     sourceBrowse: DesktopSourceBrowseState?,
     showFilterInspector: Boolean,
     downloadsDirLabel: String,
+    onDismissSyncMessage: () -> Unit = {},
+    onImportLocalComic: () -> Unit = {},
+    onAddComicFolder: () -> Unit = {},
+    onRemoveLocalComicSeries: (MangaSeriesEntity) -> Unit = {},
     onFilterChange: (MangaLibraryFilter) -> Unit,
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onSelectSeries: (String?) -> Unit,
@@ -134,15 +140,15 @@ fun DesktopMangaWorkspace(
         library.firstOrNull { it.series.id == activeSelectedSeries?.id }?.categoryIds.orEmpty()
     }
 
-    if (!localMode && !connected && library.isEmpty()) {
+    if (!localMode && !connected && library.isEmpty() && localComicFolders.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DesktopMangaModeIcon(localMode = false, tint = Ink.Muted.copy(alpha = 0.65f), size = 42.dp, badgeRingColor = Ink.Background)
                 Text(t("Connect Suwayomi-Server", "Conectar Suwayomi-Server"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
                 Text(
                     t(
-                        "Sync shelves, manga/manhwa/manhua libraries, chapters, extensions, and reading progress.",
-                        "Sincroniza estanterías, bibliotecas de manga, manhwa y manhua, capítulos, extensiones y progreso de lectura.",
+                        "Sync shelves, manga/manhwa/manhua libraries, chapters, extensions, or read local CBZ, CBR, PDF & EPUB comics.",
+                        "Sincroniza estanterías, bibliotecas de manga, manhwa y manhua, capítulos, extensiones o lee cómics locales CBZ, CBR, PDF y EPUB.",
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Ink.Muted,
@@ -161,6 +167,18 @@ fun DesktopMangaWorkspace(
                         shape = RoundedCornerShape(8.dp),
                     ) {
                         Text(t("Use local mode", "Usar modo local"), color = Ink.Accent)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(onClick = onImportLocalComic) {
+                        Icon(Symbols.File, null, Modifier.size(15.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(6.dp))
+                        Text(t("Import comic", "Importar cómic"), color = Ink.Accent)
+                    }
+                    TextButton(onClick = onAddComicFolder) {
+                        Icon(Symbols.FolderAdd, null, Modifier.size(15.dp), tint = Ink.Accent)
+                        Spacer(Modifier.width(6.dp))
+                        Text(t("Add comic folder", "Añadir carpeta"), color = Ink.Accent)
                     }
                 }
             }
@@ -314,6 +332,29 @@ fun DesktopMangaWorkspace(
                     if (syncError != null) {
                         Spacer(Modifier.height(8.dp))
                         Text(syncError, style = MaterialTheme.typography.bodySmall, color = Ink.Error)
+                    } else if (!syncMessage.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            color = Ink.Surface,
+                            border = BorderStroke(0.75.dp, Ink.Accent.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = syncMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ink.Text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = onDismissSyncMessage, modifier = Modifier.size(22.dp)) {
+                                    Icon(Symbols.Close, t("Dismiss", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(16.dp))
@@ -331,33 +372,48 @@ fun DesktopMangaWorkspace(
                                 Text(
                                     when {
                                         filter.query.isNotBlank() || filter.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
-                                        localMode && !hasLocalRepos -> t("Add a Mihon repository in Manga settings, then install sources in Browse → Extensions.", "Añade un repositorio Mihon en Ajustes de manga e instala fuentes en Explorar → Extensiones.")
-                                        localMode -> t("Install sources in Browse → Extensions and search for entries to add.", "Instala fuentes en Explorar → Extensiones y busca series para añadir.")
-                                        else -> t("Browse sources to add series, or refresh your library.", "Explora fuentes para añadir series o actualiza tu biblioteca.")
+                                        localMode && !hasLocalRepos -> t("Import CBZ, CBR, PDF, or EPUB comics, add a comic folder, or add a Mihon repository in Manga settings.", "Importa cómics CBZ, CBR, PDF o EPUB, añade una carpeta de cómics o configura un repositorio Mihon en Ajustes de manga.")
+                                        localMode -> t("Import local comics, add a comic folder, or install sources in Browse → Extensions.", "Importa cómics locales, añade una carpeta de cómics o instala fuentes en Explorar → Extensiones.")
+                                        else -> t("Import local comics, add a comic folder, or browse sources to add series.", "Importa cómics locales, añade una carpeta de cómics o explora fuentes para añadir series.")
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Ink.Muted,
                                 )
-                                if (localMode && library.isEmpty()) {
+                                if (library.isEmpty() && !filter.hasActiveFilters && filter.query.isBlank()) {
                                     Spacer(Modifier.height(4.dp))
-                                    if (!hasLocalRepos) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Button(
-                                            onClick = onOpenSettings,
+                                            onClick = onImportLocalComic,
                                             shape = RoundedCornerShape(8.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                                         ) {
-                                            Text(t("Open Manga settings", "Abrir ajustes de manga"))
+                                            Icon(Symbols.File, null, Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(t("Import comic", "Importar cómic"))
                                         }
-                                    } else {
-                                        Button(
-                                            onClick = {
-                                                browseSection = "extensions"
-                                                onOpenBrowseExtensions()
-                                            },
+                                        OutlinedButton(
+                                            onClick = onAddComicFolder,
                                             shape = RoundedCornerShape(8.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
                                         ) {
-                                            Text(t("Browse extensions", "Ver extensiones"))
+                                            Icon(Symbols.FolderAdd, null, Modifier.size(15.dp), tint = Ink.Accent)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(t("Add comic folder", "Añadir carpeta"), color = Ink.Accent)
+                                        }
+                                    }
+                                    if (localMode) {
+                                        if (!hasLocalRepos) {
+                                            TextButton(onClick = onOpenSettings) {
+                                                Text(t("Open Manga settings", "Abrir ajustes de manga"), color = Ink.Muted)
+                                            }
+                                        } else {
+                                            TextButton(
+                                                onClick = {
+                                                    browseSection = "extensions"
+                                                    onOpenBrowseExtensions()
+                                                },
+                                            ) {
+                                                Text(t("Browse extensions", "Ver extensiones"), color = Ink.Muted)
+                                            }
                                         }
                                     }
                                 }
@@ -1117,6 +1173,7 @@ fun DesktopMangaWorkspace(
                 onSetReaderMode = { m -> onSetSeriesReaderMode(activeSelectedSeries.id, m) },
                 onRefreshChapters = { onRefreshSeriesChapters(activeSelectedSeries) },
                 onToggleInLibrary = { onToggleSeriesInLibrary(activeSelectedSeries) },
+                onRemoveLocalComic = { onRemoveLocalComicSeries(activeSelectedSeries) },
                 onAssignCategories = { nextIds -> onAssignSeriesCategories(activeSelectedSeries, nextIds) },
                 onClose = { onSelectSeries(null) },
             )
@@ -1484,20 +1541,29 @@ private fun MangaSeriesInspectorPanel(
     onSetReaderMode: (MangaReaderMode?) -> Unit,
     onRefreshChapters: () -> Unit,
     onToggleInLibrary: () -> Unit,
+    onRemoveLocalComic: () -> Unit = {},
     onAssignCategories: (Set<Int>) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val sortedDesc = remember(chapters) { sortMangaChaptersDescending(chapters) }
     val nextUnread = remember(chapters) { sortMangaChaptersAscending(chapters).firstOrNull { !it.isRead } ?: chapters.firstOrNull() }
+    var confirmRemoveComic by remember(series.id) { mutableStateOf(false) }
 
     Surface(color = Ink.Surface, modifier = Modifier.width(widthDp.dp).fillMaxHeight()) {
         val lang = LocalAppLanguage.current
         Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
             Row(Modifier.fillMaxWidth().height(32.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Series details", "Detalles de la serie"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Text(
+                    if (series.isLocalComic) t("Local comic details", "Detalles del cómic local")
+                    else t("Series details", "Detalles de la serie"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Ink.Muted,
+                )
                 Row {
-                    IconButton(onClick = onRefreshChapters, modifier = Modifier.size(28.dp)) {
-                        Icon(Symbols.Refresh, t("Refresh chapters", "Actualizar capítulos"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                    if (!series.isLocalComic) {
+                        IconButton(onClick = onRefreshChapters, modifier = Modifier.size(28.dp)) {
+                            Icon(Symbols.Refresh, t("Refresh chapters", "Actualizar capítulos"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                        }
                     }
                     IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
                         Icon(Symbols.Close, t("Close", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(16.dp))
@@ -1510,30 +1576,56 @@ private fun MangaSeriesInspectorPanel(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(series.title, style = MaterialTheme.typography.titleLarge, color = Ink.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (series.author.isNotBlank()) Text(series.author, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
-                    Text("${series.localizedStatusLabel()} · ${t("${maxOf(series.totalChapters, chapters.size)} chapters", "${maxOf(series.totalChapters, chapters.size)} capítulos")}", style = MaterialTheme.typography.labelSmall, color = Ink.Warm)
+                    val chCount = maxOf(series.totalChapters, chapters.size)
+                    val chLabel = if (chCount == 1) t("1 chapter", "1 capítulo") else t("$chCount chapters", "$chCount capítulos")
+                    Text(
+                        if (series.isLocalComic) chLabel else "${series.localizedStatusLabel()} · $chLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ink.Warm,
+                    )
                     if (series.sourceName.isNotBlank()) Text(series.sourceName, style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
                     Spacer(Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(onClick = onToggleInLibrary)
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            if (series.inLibrary) Symbols.Check else Symbols.Add,
-                            null,
-                            tint = if (series.inLibrary) Ink.Accent else Ink.Muted,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            if (series.inLibrary) t("In library", "En biblioteca") else t("Add to library", "Añadir a biblioteca"),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (series.inLibrary) Ink.Accent else Ink.Text,
-                            maxLines = 1,
-                        )
+                    if (series.isLocalComic) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { confirmRemoveComic = true }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Symbols.Delete, null, tint = Ink.Error, modifier = Modifier.size(14.dp))
+                            Text(
+                                t("Remove from library", "Quitar de la biblioteca"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Ink.Error,
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = onToggleInLibrary)
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                if (series.inLibrary) Symbols.Check else Symbols.Add,
+                                null,
+                                tint = if (series.inLibrary) Ink.Accent else Ink.Muted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                if (series.inLibrary) t("In library", "En biblioteca") else t("Add to library", "Añadir a biblioteca"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (series.inLibrary) Ink.Accent else Ink.Text,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -1613,11 +1705,15 @@ private fun MangaSeriesInspectorPanel(
                             )
                             val meta = buildList {
                                 if (ch.scanlator.isNotBlank()) add(ch.scanlator)
-                                if (ch.isDownloaded) add(tr("Downloaded", "Descargado", lang))
-                                else if (ch.isDownloadActive) add(tr("Downloading…", "Descargando…", lang))
+                                if (ch.isLocalComicFile) {
+                                    if (ch.localBytes > 0L) add(formatBytes(ch.localBytes))
+                                } else {
+                                    if (ch.isDownloaded) add(tr("Downloaded", "Descargado", lang))
+                                    else if (ch.isDownloadActive) add(tr("Downloading…", "Descargando…", lang))
+                                }
                             }.joinToString(" · ")
                             if (meta.isNotBlank()) {
-                                Text(meta, style = MaterialTheme.typography.labelSmall, color = if (ch.isDownloaded) Ink.Accent else Ink.Muted, maxLines = 1)
+                                Text(meta, style = MaterialTheme.typography.labelSmall, color = if (!ch.isLocalComicFile && ch.isDownloaded) Ink.Accent else Ink.Muted, maxLines = 1)
                             }
                         }
                         IconButton(onClick = { onMarkChapterRead(ch, !ch.isRead) }, modifier = Modifier.size(28.dp)) {
@@ -1626,22 +1722,33 @@ private fun MangaSeriesInspectorPanel(
                         IconButton(onClick = { onToggleChapterBookmark(ch) }, modifier = Modifier.size(28.dp)) {
                             Icon(Symbols.Bookmark, t("Bookmark", "Marcador"), tint = if (ch.isBookmarked) Ink.Warm else Ink.Muted, modifier = Modifier.size(15.dp))
                         }
-                        IconButton(
-                            onClick = {
-                                if (ch.isDownloaded && !ch.localPath.isNullOrBlank()) {
-                                    WindowsPlatform.openInFileManager(File(ch.localPath))
-                                } else {
-                                    onDownloadChapter(ch)
+                        if (ch.isLocalComicFile) {
+                            if (!ch.localPath.isNullOrBlank()) {
+                                IconButton(
+                                    onClick = { WindowsPlatform.openInFileManager(File(ch.localPath)) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Symbols.Export, t("Show in folder", "Mostrar en carpeta"), tint = Ink.Muted, modifier = Modifier.size(15.dp))
                                 }
-                            },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                if (ch.isDownloaded) Symbols.Downloaded else Symbols.Download,
-                                t("Download chapter", "Descargar capítulo"),
-                                tint = if (ch.isDownloaded) Ink.Accent else Ink.Muted,
-                                modifier = Modifier.size(15.dp),
-                            )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    if (ch.isDownloaded && !ch.localPath.isNullOrBlank()) {
+                                        WindowsPlatform.openInFileManager(File(ch.localPath))
+                                    } else {
+                                        onDownloadChapter(ch)
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    if (ch.isDownloaded) Symbols.Downloaded else Symbols.Download,
+                                    t("Download chapter", "Descargar capítulo"),
+                                    tint = if (ch.isDownloaded) Ink.Accent else Ink.Muted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     }
                     if (idx < sortedDesc.lastIndex) {
@@ -1650,6 +1757,32 @@ private fun MangaSeriesInspectorPanel(
                 }
             }
         }
+    }
+
+    if (confirmRemoveComic) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveComic = false },
+            title = { Text(t("Remove local comic?", "¿Quitar cómic local?")) },
+            text = {
+                Text(
+                    t(
+                        "Remove \"${series.title}\" from your library? Original files in watched folders stay untouched on disk.",
+                        "¿Quitar \"${series.title}\" de tu biblioteca? Los archivos originales en carpetas locales permanecerán intactos en disco.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveComic = false
+                        onRemoveLocalComic()
+                    },
+                ) { Text(t("Remove", "Quitar"), color = Ink.Error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveComic = false }) { Text(t("Cancel", "Cancelar")) }
+            },
+        )
     }
 }
 

@@ -85,6 +85,9 @@ data class MangaSeriesEntity(
     val isLocalManga: Boolean
         get() = serverId == app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
 
+    val isLocalComic: Boolean
+        get() = serverId == LOCAL_COMIC_SERVER_ID
+
     val genres: List<String> get() = decodeGenresJson(genresJson)
     val readerModeOverride: MangaReaderMode?
         get() = preferredReaderMode?.let { raw -> runCatching { MangaReaderMode.valueOf(raw) }.getOrNull() }
@@ -119,6 +122,8 @@ data class MangaChapterEntity(
 ) {
     val isDownloaded: Boolean get() = localState == READY && !localPath.isNullOrBlank()
     val isDownloadActive: Boolean get() = localState == QUEUED || localState == RUNNING
+    val isLocalComicFile: Boolean get() = localState == READY && !localPath.isNullOrBlank() && remoteUrl.startsWith("local-comic:")
+    val isLocalComicEpubText: Boolean get() = isLocalComicFile && remoteUrl == LOCAL_COMIC_EPUB_TEXT_MARKER
 
     companion object {
         const val NONE = "none"

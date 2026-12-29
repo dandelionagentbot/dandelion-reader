@@ -76,6 +76,9 @@ fun sidebarIconFor(id: SidebarItemId): ImageVector = when (id) {
     SidebarItemId.NAV_MANGA_DOWNLOADED -> Symbols.Downloaded
     SidebarItemId.ACTION_SYNC -> Symbols.Refresh
     SidebarItemId.ACTION_IMPORT_PDF -> Symbols.File
+    SidebarItemId.ACTION_ADD_FOLDER -> Symbols.FolderAdd
+    SidebarItemId.ACTION_IMPORT_COMIC -> Symbols.File
+    SidebarItemId.ACTION_ADD_COMIC_FOLDER -> Symbols.FolderAdd
     SidebarItemId.ACTION_FILTERS -> Symbols.Filter
     SidebarItemId.ACTION_INCOGNITO -> Symbols.Incognito
     SidebarItemId.ACTION_OPEN_DOWNLOADS -> Symbols.Export

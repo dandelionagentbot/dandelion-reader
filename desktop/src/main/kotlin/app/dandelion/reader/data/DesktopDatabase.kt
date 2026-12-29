@@ -23,6 +23,7 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
     val isClosed: Boolean get() = closed
     private val booksSignal = MutableStateFlow(0L)
     private val shelvesSignal = MutableStateFlow(0L)
+    private val localFoldersSignal = MutableStateFlow(0L)
     private val sessionsSignal = MutableStateFlow(0L)
     private val bookmarksSignal = MutableStateFlow(0L)
     private val highlightsSignal = MutableStateFlow(0L)
@@ -225,6 +226,45 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         st.execute("CREATE INDEX IF NOT EXISTS index_book_shelf_cross_ref_libraryKey ON book_shelf_cross_ref(libraryKey)")
         st.execute("CREATE INDEX IF NOT EXISTS index_book_shelf_cross_ref_shelfId ON book_shelf_cross_ref(shelfId)")
         st.execute("CREATE INDEX IF NOT EXISTS index_book_shelf_cross_ref_bookId ON book_shelf_cross_ref(bookId)")
+
+        st.execute(
+            """
+            CREATE TABLE IF NOT EXISTS local_folders (
+                id TEXT PRIMARY KEY NOT NULL,
+                uri TEXT NOT NULL,
+                displayName TEXT NOT NULL,
+                pathLabel TEXT NOT NULL DEFAULT '',
+                addedAt INTEGER NOT NULL DEFAULT 0,
+                lastScannedAt INTEGER NOT NULL DEFAULT 0,
+                bookCount INTEGER NOT NULL DEFAULT 0,
+                lastError TEXT,
+                scope TEXT NOT NULL DEFAULT 'books'
+            )
+            """.trimIndent(),
+        )
+        val localFolderCols = st.executeQuery("PRAGMA table_info(local_folders)").use { rows ->
+            buildSet { while (rows.next()) add(rows.getString("name")) }
+        }
+        if ("scope" !in localFolderCols) {
+            st.execute("ALTER TABLE local_folders ADD COLUMN scope TEXT NOT NULL DEFAULT 'books'")
+        }
+
+        st.execute(
+            """
+            CREATE TABLE IF NOT EXISTS local_folder_entries (
+                folderId TEXT NOT NULL,
+                sourceUri TEXT NOT NULL,
+                bookId TEXT NOT NULL,
+                relativePath TEXT NOT NULL DEFAULT '',
+                fileSize INTEGER NOT NULL DEFAULT 0,
+                lastModified INTEGER NOT NULL DEFAULT 0,
+                scannedAt INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (folderId, sourceUri)
+            )
+            """.trimIndent(),
+        )
+        st.execute("CREATE INDEX IF NOT EXISTS index_local_folder_entries_folderId ON local_folder_entries(folderId)")
+        st.execute("CREATE INDEX IF NOT EXISTS index_local_folder_entries_bookId ON local_folder_entries(bookId)")
 
         st.execute(
             """
@@ -627,6 +667,41 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         conn.prepareStatement("DELETE FROM pdf_drawings WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_page_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
         conn.prepareStatement("DELETE FROM pdf_crop_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        conn.prepareStatement("DELETE FROM local_folder_entries WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        if (!closed) localFoldersSignal.value = localFoldersSignal.value + 1L
+    }
+
+    /**
+     * Removes a folder-indexed book entry & its download/cache rows without deleting
+     * user reading progress, bookmarks, highlights, or drawings (so moving a file to
+     * another folder preserves all user annotations and reading position).
+     */
+    fun deleteBookCatalogOnly(bookId: String) = dbWrite(booksSignal) {
+        conn.prepareStatement("DELETE FROM books WHERE id = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        conn.prepareStatement("DELETE FROM downloads WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        conn.prepareStatement("DELETE FROM pdf_page_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+        conn.prepareStatement("DELETE FROM pdf_crop_cache WHERE bookId = ?").use { it.setString(1, bookId); it.executeUpdate() }
+    }
+
+    fun getProgress(bookId: String): ReadingProgress? = dbRead(null) {
+        conn.prepareStatement(
+            "SELECT bookId, page, pageCount, offset, mode, started, finished, lastRead FROM progress WHERE bookId = ?",
+        ).use { ps ->
+            ps.setString(1, bookId)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) return@use null
+                ReadingProgress(
+                    bookId = rs.getString(1),
+                    page = rs.getInt(2),
+                    pageCount = rs.getInt(3),
+                    offset = rs.getFloat(4),
+                    mode = runCatching { ReadingMode.valueOf(rs.getString(5)) }.getOrDefault(ReadingMode.CONTINUOUS),
+                    started = rs.getInt(6) != 0,
+                    finished = rs.getInt(7) != 0,
+                    lastRead = rs.getLong(8),
+                )
+            }
+        }
     }
 
     fun saveProgress(progress: ReadingProgress) = dbWrite(booksSignal) {
@@ -840,6 +915,175 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             it.setString(1, libraryKey)
             it.executeUpdate()
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Local Watched Folders & Folder Entries
+    // -------------------------------------------------------------------------
+
+    fun observeLocalFolders(scope: String = LOCAL_FOLDER_SCOPE_BOOKS): Flow<List<LocalFolderEntity>> =
+        observeQuery(localFoldersSignal) { queryLocalFolders(scope) }
+
+    fun queryLocalFolders(scope: String = LOCAL_FOLDER_SCOPE_BOOKS): List<LocalFolderEntity> = dbRead(emptyList()) {
+        conn.prepareStatement(
+            "SELECT id, uri, displayName, pathLabel, addedAt, lastScannedAt, bookCount, lastError, scope FROM local_folders WHERE scope = ? ORDER BY addedAt ASC, displayName COLLATE NOCASE ASC",
+        ).use { ps ->
+            ps.setString(1, scope)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<LocalFolderEntity>()
+                while (rs.next()) {
+                    out += LocalFolderEntity(
+                        id = rs.getString("id"),
+                        uri = rs.getString("uri"),
+                        displayName = rs.getString("displayName"),
+                        pathLabel = rs.getString("pathLabel"),
+                        addedAt = rs.getLong("addedAt"),
+                        lastScannedAt = rs.getLong("lastScannedAt"),
+                        bookCount = rs.getInt("bookCount"),
+                        lastError = rs.getString("lastError"),
+                        scope = rs.getString("scope").ifBlank { LOCAL_FOLDER_SCOPE_BOOKS },
+                    )
+                }
+                out
+            }
+        }
+    }
+
+    fun getLocalFolder(id: String): LocalFolderEntity? = dbRead(null) {
+        conn.prepareStatement(
+            "SELECT id, uri, displayName, pathLabel, addedAt, lastScannedAt, bookCount, lastError, scope FROM local_folders WHERE id = ?",
+        ).use { ps ->
+            ps.setString(1, id)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) null
+                else LocalFolderEntity(
+                    id = rs.getString("id"),
+                    uri = rs.getString("uri"),
+                    displayName = rs.getString("displayName"),
+                    pathLabel = rs.getString("pathLabel"),
+                    addedAt = rs.getLong("addedAt"),
+                    lastScannedAt = rs.getLong("lastScannedAt"),
+                    bookCount = rs.getInt("bookCount"),
+                    lastError = rs.getString("lastError"),
+                    scope = rs.getString("scope").ifBlank { LOCAL_FOLDER_SCOPE_BOOKS },
+                )
+            }
+        }
+    }
+
+    fun upsertLocalFolder(folder: LocalFolderEntity) = dbWrite(localFoldersSignal) {
+        val sql = """
+            INSERT INTO local_folders (id, uri, displayName, pathLabel, addedAt, lastScannedAt, bookCount, lastError, scope)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                uri=excluded.uri, displayName=excluded.displayName, pathLabel=excluded.pathLabel,
+                addedAt=excluded.addedAt, lastScannedAt=excluded.lastScannedAt,
+                bookCount=excluded.bookCount, lastError=excluded.lastError, scope=excluded.scope
+        """.trimIndent()
+        conn.prepareStatement(sql).use { ps ->
+            ps.setString(1, folder.id)
+            ps.setString(2, folder.uri)
+            ps.setString(3, folder.displayName)
+            ps.setString(4, folder.pathLabel)
+            ps.setLong(5, folder.addedAt)
+            ps.setLong(6, folder.lastScannedAt)
+            ps.setInt(7, folder.bookCount)
+            ps.setString(8, folder.lastError)
+            ps.setString(9, folder.scope)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteLocalFolder(id: String) = dbWrite(localFoldersSignal) {
+        conn.prepareStatement("DELETE FROM local_folder_entries WHERE folderId = ?").use {
+            it.setString(1, id)
+            it.executeUpdate()
+        }
+        conn.prepareStatement("DELETE FROM local_folders WHERE id = ?").use {
+            it.setString(1, id)
+            it.executeUpdate()
+        }
+    }
+
+    fun observeAllLocalFolderEntries(): Flow<List<LocalFolderEntryEntity>> =
+        observeQuery(localFoldersSignal) { queryAllLocalFolderEntries() }
+
+    fun queryAllLocalFolderEntries(): List<LocalFolderEntryEntity> = dbRead(emptyList()) {
+        conn.prepareStatement(
+            "SELECT folderId, sourceUri, bookId, relativePath, fileSize, lastModified, scannedAt FROM local_folder_entries",
+        ).use { ps ->
+            ps.executeQuery().use { rs -> readLocalFolderEntries(rs) }
+        }
+    }
+
+    fun queryLocalFolderEntries(folderId: String): List<LocalFolderEntryEntity> = dbRead(emptyList()) {
+        conn.prepareStatement(
+            "SELECT folderId, sourceUri, bookId, relativePath, fileSize, lastModified, scannedAt FROM local_folder_entries WHERE folderId = ?",
+        ).use { ps ->
+            ps.setString(1, folderId)
+            ps.executeQuery().use { rs -> readLocalFolderEntries(rs) }
+        }
+    }
+
+    fun queryLocalFolderEntriesForBook(bookId: String): List<LocalFolderEntryEntity> = dbRead(emptyList()) {
+        conn.prepareStatement(
+            "SELECT folderId, sourceUri, bookId, relativePath, fileSize, lastModified, scannedAt FROM local_folder_entries WHERE bookId = ?",
+        ).use { ps ->
+            ps.setString(1, bookId)
+            ps.executeQuery().use { rs -> readLocalFolderEntries(rs) }
+        }
+    }
+
+    fun upsertLocalFolderEntry(entry: LocalFolderEntryEntity) = dbWrite(localFoldersSignal) {
+        val sql = """
+            INSERT INTO local_folder_entries (folderId, sourceUri, bookId, relativePath, fileSize, lastModified, scannedAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(folderId, sourceUri) DO UPDATE SET
+                bookId=excluded.bookId, relativePath=excluded.relativePath,
+                fileSize=excluded.fileSize, lastModified=excluded.lastModified,
+                scannedAt=excluded.scannedAt
+        """.trimIndent()
+        conn.prepareStatement(sql).use { ps ->
+            ps.setString(1, entry.folderId)
+            ps.setString(2, entry.sourceUri)
+            ps.setString(3, entry.bookId)
+            ps.setString(4, entry.relativePath)
+            ps.setLong(5, entry.fileSize)
+            ps.setLong(6, entry.lastModified)
+            ps.setLong(7, entry.scannedAt)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteLocalFolderEntry(folderId: String, sourceUri: String) = dbWrite(localFoldersSignal) {
+        conn.prepareStatement("DELETE FROM local_folder_entries WHERE folderId = ? AND sourceUri = ?").use { ps ->
+            ps.setString(1, folderId)
+            ps.setString(2, sourceUri)
+            ps.executeUpdate()
+        }
+    }
+
+    fun deleteLocalFolderEntriesForBook(bookId: String) = dbWrite(localFoldersSignal) {
+        conn.prepareStatement("DELETE FROM local_folder_entries WHERE bookId = ?").use { ps ->
+            ps.setString(1, bookId)
+            ps.executeUpdate()
+        }
+    }
+
+    private fun readLocalFolderEntries(rs: ResultSet): List<LocalFolderEntryEntity> {
+        val out = ArrayList<LocalFolderEntryEntity>()
+        while (rs.next()) {
+            out += LocalFolderEntryEntity(
+                folderId = rs.getString("folderId"),
+                sourceUri = rs.getString("sourceUri"),
+                bookId = rs.getString("bookId"),
+                relativePath = rs.getString("relativePath"),
+                fileSize = rs.getLong("fileSize"),
+                lastModified = rs.getLong("lastModified"),
+                scannedAt = rs.getLong("scannedAt"),
+            )
+        }
+        return out
     }
 
     // -------------------------------------------------------------------------
@@ -1224,16 +1468,28 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeMangaLibrary(serverId: String): Flow<List<MangaSeriesWithCategories>> =
+    fun observeMangaLibrary(serverId: String?): Flow<List<MangaSeriesWithCategories>> =
         observeQuery(mangaSignal) { queryMangaLibrary(serverId) }
 
-    fun queryMangaLibrary(serverId: String): List<MangaSeriesWithCategories> = dbRead(emptyList()) {
-        val seriesList = conn.prepareStatement("SELECT * FROM manga_series WHERE serverId = ? AND inLibrary = 1").use { ps ->
-            ps.setString(1, serverId)
-            ps.executeQuery().use { rs ->
-                val out = ArrayList<MangaSeriesEntity>()
-                while (rs.next()) out += readMangaSeries(rs)
-                out
+    fun queryMangaLibrary(serverId: String?): List<MangaSeriesWithCategories> = dbRead(emptyList()) {
+        val seriesList = if (serverId.isNullOrBlank()) {
+            conn.prepareStatement("SELECT * FROM manga_series WHERE serverId = ? AND inLibrary = 1").use { ps ->
+                ps.setString(1, LOCAL_COMIC_SERVER_ID)
+                ps.executeQuery().use { rs ->
+                    val out = ArrayList<MangaSeriesEntity>()
+                    while (rs.next()) out += readMangaSeries(rs)
+                    out
+                }
+            }
+        } else {
+            conn.prepareStatement("SELECT * FROM manga_series WHERE (serverId = ? OR serverId = ?) AND inLibrary = 1").use { ps ->
+                ps.setString(1, serverId)
+                ps.setString(2, LOCAL_COMIC_SERVER_ID)
+                ps.executeQuery().use { rs ->
+                    val out = ArrayList<MangaSeriesEntity>()
+                    while (rs.next()) out += readMangaSeries(rs)
+                    out
+                }
             }
         }
         val refs = HashMap<String, MutableSet<Int>>()
@@ -1256,6 +1512,51 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 categoryIds = refs[s.id].orEmpty(),
                 hasBookmarkedChapters = s.id in bookmarkedSeries,
             )
+        }
+    }
+
+    fun queryMangaSeriesForServer(serverId: String): List<MangaSeriesEntity> = dbRead(emptyList()) {
+        conn.prepareStatement("SELECT * FROM manga_series WHERE serverId = ?").use { ps ->
+            ps.setString(1, serverId)
+            ps.executeQuery().use { rs ->
+                val out = ArrayList<MangaSeriesEntity>()
+                while (rs.next()) out += readMangaSeries(rs)
+                out
+            }
+        }
+    }
+
+    fun getMangaChapter(chapterId: String): MangaChapterEntity? = dbRead(null) {
+        conn.prepareStatement("SELECT * FROM manga_chapters WHERE id = ?").use { ps ->
+            ps.setString(1, chapterId)
+            ps.executeQuery().use { rs -> if (rs.next()) readMangaChapter(rs) else null }
+        }
+    }
+
+    fun deleteMangaChapter(chapterId: String) = dbWrite(mangaSignal) {
+        val seriesId = conn.prepareStatement("SELECT seriesId FROM manga_chapters WHERE id = ?").use { ps ->
+            ps.setString(1, chapterId)
+            ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+        }
+        conn.prepareStatement("DELETE FROM manga_chapters WHERE id = ?").use { ps ->
+            ps.setString(1, chapterId)
+            ps.executeUpdate()
+        }
+        if (seriesId != null) recomputeSeriesCounts(seriesId)
+    }
+
+    fun deleteMangaSeries(seriesId: String) = dbWrite(mangaSignal) {
+        conn.prepareStatement("DELETE FROM manga_chapters WHERE seriesId = ?").use { ps ->
+            ps.setString(1, seriesId)
+            ps.executeUpdate()
+        }
+        conn.prepareStatement("DELETE FROM manga_category_cross_ref WHERE seriesId = ?").use { ps ->
+            ps.setString(1, seriesId)
+            ps.executeUpdate()
+        }
+        conn.prepareStatement("DELETE FROM manga_series WHERE id = ?").use { ps ->
+            ps.setString(1, seriesId)
+            ps.executeUpdate()
         }
     }
 
@@ -1420,11 +1721,12 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
         }
     }
 
-    fun observeRecentMangaUpdates(serverId: String, limit: Int = 120): Flow<List<MangaChapterWithSeries>> =
+    fun observeRecentMangaUpdates(serverId: String?, limit: Int = 120): Flow<List<MangaChapterWithSeries>> =
         observeQuery(mangaSignal) { queryRecentMangaUpdates(serverId, limit) }
 
-    fun queryRecentMangaUpdates(serverId: String, limit: Int = 120): List<MangaChapterWithSeries> = dbRead(emptyList()) {
-        val sql = """
+    fun queryRecentMangaUpdates(serverId: String?, limit: Int = 120): List<MangaChapterWithSeries> = dbRead(emptyList()) {
+        val sql = if (serverId.isNullOrBlank()) {
+            """
             SELECT c.*, s.id AS s_id, s.serverId AS s_serverId, s.remoteId AS s_remoteId, s.title AS s_title,
                    s.author AS s_author, s.artist AS s_artist, s.description AS s_description, s.status AS s_status,
                    s.genresJson AS s_genresJson, s.sourceId AS s_sourceId, s.sourceName AS s_sourceName,
@@ -1438,10 +1740,33 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
             WHERE s.serverId = ? AND s.inLibrary = 1
             ORDER BY c.fetchedAt DESC, c.uploadDate DESC
             LIMIT ?
-        """.trimIndent()
+            """.trimIndent()
+        } else {
+            """
+            SELECT c.*, s.id AS s_id, s.serverId AS s_serverId, s.remoteId AS s_remoteId, s.title AS s_title,
+                   s.author AS s_author, s.artist AS s_artist, s.description AS s_description, s.status AS s_status,
+                   s.genresJson AS s_genresJson, s.sourceId AS s_sourceId, s.sourceName AS s_sourceName,
+                   s.thumbnailUrl AS s_thumbnailUrl, s.coverPath AS s_coverPath, s.inLibrary AS s_inLibrary,
+                   s.unreadCount AS s_unreadCount, s.downloadedCount AS s_downloadedCount,
+                   s.totalChapters AS s_totalChapters, s.lastReadAt AS s_lastReadAt,
+                   s.latestChapterAt AS s_latestChapterAt, s.preferredReaderMode AS s_preferredReaderMode,
+                   s.searchText AS s_searchText, s.remoteUrl AS s_remoteUrl
+            FROM manga_chapters c
+            INNER JOIN manga_series s ON c.seriesId = s.id
+            WHERE (s.serverId = ? OR s.serverId = ?) AND s.inLibrary = 1
+            ORDER BY c.fetchedAt DESC, c.uploadDate DESC
+            LIMIT ?
+            """.trimIndent()
+        }
         conn.prepareStatement(sql).use { ps ->
-            ps.setString(1, serverId)
-            ps.setInt(2, limit)
+            if (serverId.isNullOrBlank()) {
+                ps.setString(1, LOCAL_COMIC_SERVER_ID)
+                ps.setInt(2, limit)
+            } else {
+                ps.setString(1, serverId)
+                ps.setString(2, LOCAL_COMIC_SERVER_ID)
+                ps.setInt(3, limit)
+            }
             ps.executeQuery().use { rs ->
                 val out = ArrayList<MangaChapterWithSeries>()
                 while (rs.next()) {
@@ -1783,13 +2108,6 @@ class DesktopDatabase(private val dbFile: File) : AutoCloseable {
                 while (rs.next()) out += rs.getInt(1)
                 out
             }
-        }
-    }
-
-    fun deleteMangaChapter(chapterId: String) = dbWrite(mangaSignal) {
-        conn.prepareStatement("DELETE FROM manga_chapters WHERE id = ?").use { ps ->
-            ps.setString(1, chapterId)
-            ps.executeUpdate()
         }
     }
 

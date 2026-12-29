@@ -113,6 +113,8 @@ where `remoteId` is the Atom `<entry><id>` returned by Calibre-Web (typically `u
   manga_series.id   = "__local_manga__:" + remoteId
   manga_chapters.id = "__local_manga__:ch:" + remoteId
   ```
+- **Local Comics (`__local_comic__`):** Single-file imports (stored in `Documents/DandelionReader/Manga/Local/`) and direct-linked watched comic folders (`local_folders` with `scope = 'manga'` and `local_folder_entries`) use `serverId = '__local_comic__'`, coexisting alongside both Local Mode and Suwayomi-Server libraries.
+- **Local Book Folders:** Watched book folders are stored in `local_folders` (`scope = 'books'`) and `local_folder_entries`, direct-linking PDFs & EPUBs in place without copying or deleting user files on disk.
 - **Suwayomi-Server Mode:** Reading progress syncs automatically through **Suwayomi-Server** via GraphQL (`updateChapter`), with offline edits queued in `pending_manga_sync`. IDs are:
   ```text
   serverId          = sha256_hex("suwayomi:" + endpoint.trimEnd('/'))   # without /api/graphql

@@ -114,6 +114,12 @@ class SecureConnectionStore(context: Context) {
     val connection = mutable.asStateFlow()
     var unreadable = false; private set
 
+    @Synchronized internal fun setActiveForTest(connection: Connection?) {
+        mutableServers.value = listOfNotNull(connection)
+        mutable.value = connection
+        unreadable = false
+    }
+
     @Synchronized fun load() {
         val saved = prefs.getString("sealed", null) ?: return
         try {

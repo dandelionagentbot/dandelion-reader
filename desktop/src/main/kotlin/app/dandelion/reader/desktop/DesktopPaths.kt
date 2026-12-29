@@ -48,11 +48,15 @@ class DesktopPaths(
     /** `<Documents>\DandelionReader\Manga` */
     val mangaDownloadDir: File get() = File(downloadsRootDir, "Manga").apply { mkdirs() }
 
+    /** `<Documents>\DandelionReader\Manga\Local` for individually imported comic files */
+    val localComicsDir: File get() = File(mangaDownloadDir, "Local").apply { mkdirs() }
+
     fun ensureDirectories() {
         appDataDir.mkdirs()
         downloadsRootDir.mkdirs()
         booksDownloadDir.mkdirs()
         mangaDownloadDir.mkdirs()
+        localComicsDir.mkdirs()
         secretsDir.mkdirs()
         coversDir.mkdirs()
         renderCacheDir.mkdirs()
@@ -270,6 +274,56 @@ object WindowsPlatform {
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Picks a local folder containing PDF/EPUB books (scanned recursively including subfolders).
+     *
+     * On Linux, uses out-of-process `zenity` / `kdialog` / `qarma` directory dialogs to avoid
+     * Skiko FreeType/GTK3 symbol collisions, falling back to Swing `JFileChooser(DIRECTORIES_ONLY)`.
+     */
+    fun pickFolder(parent: Frame? = null): File? {
+        if (DesktopPaths.isLinux) {
+            val (handled, picked) = tryLinuxExternalFolderPicker()
+            if (handled) return picked
+            return pickFolderWithSwing(parent)
+        }
+        if (DesktopPaths.isMac) {
+            return runCatching {
+                val prev = System.getProperty("apple.awt.fileDialogForDirectories")
+                System.setProperty("apple.awt.fileDialogForDirectories", "true")
+                try {
+                    val dialog = FileDialog(parent, "Add Local Book Folder", FileDialog.LOAD).apply {
+                        isVisible = true
+                    }
+                    val dir = dialog.directory ?: return@runCatching null
+                    val file = dialog.file ?: return@runCatching null
+                    File(dir, file).takeIf { it.isDirectory }
+                } finally {
+                    if (prev == null) System.clearProperty("apple.awt.fileDialogForDirectories")
+                    else System.setProperty("apple.awt.fileDialogForDirectories", prev)
+                }
+            }.getOrNull()
+        }
+        return pickFolderWithSwing(parent)
+    }
+
+    /** Picks one or more local comic/manga files (CBZ, CBR, PDF, EPUB). */
+    fun pickComicFiles(parent: Frame? = null): List<File> {
+        val allowed = setOf("cbz", "cbr", "pdf", "epub")
+        if (DesktopPaths.isLinux) {
+            tryLinuxExternalOpenComicPicker()?.let { return it }
+            return pickComicFilesWithSwing(parent)
+        }
+        return runCatching {
+            val dialog = FileDialog(parent, "Import Local Comics (CBZ, CBR, PDF, EPUB)", FileDialog.LOAD).apply {
+                isMultipleMode = true
+                setFilenameFilter { _, name -> name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+                file = "*.cbz;*.cbr;*.pdf;*.epub"
+                isVisible = true
+            }
+            dialog.files.filter { it.isFile && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+        }.getOrDefault(emptyList())
+    }
+
     /** Picks one or more local `.ttf` (or `.otf`) font files for custom EPUB typography. */
     fun pickFontFiles(parent: Frame? = null): List<File> {
         val allowed = setOf("ttf", "otf")
@@ -318,6 +372,130 @@ object WindowsPlatform {
         val ext = ".${format.extension}"
         return if (file.name.endsWith(ext, ignoreCase = true)) file
         else File(file.parentFile, "${file.name}$ext")
+    }
+
+    private fun tryLinuxExternalFolderPicker(): Pair<Boolean, File?> {
+        val homeDir = File(System.getProperty("user.home", ".")).absolutePath
+        val candidates = listOf(
+            "zenity" to listOf(
+                "--file-selection",
+                "--directory",
+                "--title=Add Local Book Folder",
+            ),
+            "kdialog" to listOf(
+                "--title", "Add Local Book Folder",
+                "--getexistingdirectory", homeDir,
+            ),
+            "qarma" to listOf(
+                "--file-selection",
+                "--directory",
+                "--title=Add Local Book Folder",
+            ),
+        )
+        for ((tool, args) in candidates) {
+            val bin = findExecutableOnPath(tool) ?: continue
+            val result = runExternalPicker(bin.absolutePath, args) ?: continue
+            val (exitCode, stdout) = result
+            if (exitCode == 0) {
+                val chosen = parsePickerOutputPaths(stdout).firstOrNull()?.takeIf { it.isDirectory }
+                return true to chosen
+            }
+            if (exitCode == 1 || exitCode == 5) {
+                return true to null
+            }
+        }
+        return false to null
+    }
+
+    private fun pickFolderWithSwing(parent: Frame?): File? {
+        var result: File? = null
+        val task = Runnable {
+            runCatching {
+                if (DesktopPaths.isWindows) {
+                    runCatching {
+                        javax.swing.UIManager.setLookAndFeel(javax.swing.UIManager.getSystemLookAndFeelClassName())
+                    }
+                }
+                val chooser = JFileChooser(DesktopPaths.resolveUserDocumentsDir()).apply {
+                    dialogTitle = "Add Local Book Folder"
+                    isMultiSelectionEnabled = false
+                    fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                    isAcceptAllFileFilterUsed = false
+                }
+                if (chooser.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) {
+                    chooser.selectedFile?.takeIf { it.isDirectory }?.let { result = it }
+                }
+            }
+        }
+        runOnEdtAndWait(task)
+        return result
+    }
+
+    private fun tryLinuxExternalOpenComicPicker(): List<File>? {
+        val allowed = setOf("cbz", "cbr", "pdf", "epub")
+        val homeDir = File(System.getProperty("user.home", ".")).absolutePath
+        val candidates = listOf(
+            "zenity" to listOf(
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Import Local Comics",
+                "--file-filter=Comics & Manga | *.cbz *.cbr *.pdf *.epub *.CBZ *.CBR *.PDF *.EPUB",
+                "--file-filter=All files | *",
+            ),
+            "kdialog" to listOf(
+                "--title", "Import Local Comics",
+                "--multiple",
+                "--separate-output",
+                "--getopenfilename", homeDir,
+                "*.cbz *.cbr *.pdf *.epub",
+            ),
+            "qarma" to listOf(
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=Import Local Comics",
+                "--file-filter=Comics & Manga | *.cbz *.cbr *.pdf *.epub *.CBZ *.CBR *.PDF *.EPUB",
+                "--file-filter=All files | *",
+            ),
+        )
+        for ((tool, args) in candidates) {
+            val bin = findExecutableOnPath(tool) ?: continue
+            val result = runExternalPicker(bin.absolutePath, args) ?: continue
+            val (exitCode, stdout) = result
+            if (exitCode == 0) {
+                return parsePickerOutputPaths(stdout)
+                    .filter { it.isFile && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+            }
+            if (exitCode == 1 || exitCode == 5) {
+                return emptyList()
+            }
+        }
+        return null
+    }
+
+    private fun pickComicFilesWithSwing(parent: Frame?): List<File> {
+        val allowed = setOf("cbz", "cbr", "pdf", "epub")
+        var result: List<File> = emptyList()
+        val task = Runnable {
+            runCatching {
+                val chooser = JFileChooser(DesktopPaths.resolveUserDocumentsDir()).apply {
+                    dialogTitle = "Import Local Comics (CBZ, CBR, PDF, EPUB)"
+                    isMultiSelectionEnabled = true
+                    fileSelectionMode = JFileChooser.FILES_ONLY
+                    fileFilter = FileNameExtensionFilter("Comics & Manga (*.cbz, *.cbr, *.pdf, *.epub)", "cbz", "cbr", "pdf", "epub")
+                    isAcceptAllFileFilterUsed = true
+                }
+                if (chooser.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) {
+                    val selected = chooser.selectedFiles.takeIf { it.isNotEmpty() }
+                        ?: chooser.selectedFile?.let { arrayOf(it) }
+                        ?: emptyArray()
+                    result = selected.filter { it.isFile && it.name.substringAfterLast('.').lowercase(Locale.ROOT) in allowed }
+                }
+            }
+        }
+        runOnEdtAndWait(task)
+        return result
     }
 
     private fun tryLinuxExternalOpenPdfPicker(): List<File>? {

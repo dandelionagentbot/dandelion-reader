@@ -806,11 +806,119 @@ fun main(args: Array<String>) {
         }
         container.preferences.update { it.copy(bookSelectedShelfId = null) }
 
-        println("Rendered 30 desktop screenshots into ${outDir.absolutePath}")
+        // 31. Books Library — Local Folders Recursive Scan + Folder Source Provenance Inspector
+        val localBooksFolder = File(sandbox, "LocalLibrary").apply { mkdirs() }
+        val localBotanySub = File(localBooksFolder, "Botany").apply { mkdirs() }
+        val localEssaysSub = File(localBooksFolder, "Essays").apply { mkdirs() }
+        samplePdf.copyTo(File(localBotanySub, "Alpine Flora Monograph.pdf"), overwrite = true)
+        sampleEpub.copyTo(File(localEssaysSub, "Meadow Letters.epub"), overwrite = true)
+        runBlocking { container.libraryRepo.addLocalFolder(localBooksFolder) }
+        val localFolderBookId = container.db.queryAllLocalFolderEntries()
+            .firstOrNull { it.relativePath.endsWith(".pdf", ignoreCase = true) }?.bookId
+        container.preferences.update {
+            it.copy(appMode = AppMode.BOOKS, appTheme = AppTheme.GREEN, sidebarCollapsed = false)
+        }
+        renderPng(File(outDir, "31-books-local-folders.png"), width = 1440, height = 900, warmupFrames = 10, waitMs = 450L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.BOOKS_LIBRARY,
+                initialSelectedBookId = localFolderBookId,
+            )
+        }
+
+        // 32. Book Settings — Local Folders Section (Watched Folders, Counts, Rescan)
+        renderPng(File(outDir, "32-books-settings-local-folders.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SETTINGS,
+                initialSettingsScrollPx = 620,
+            )
+        }
+
+        // 33. Manga Library — Local Comics (CBZ / CBR / PDF / EPUB) + Subfolder Multi-Chapter Series Inspector
+        val localComicsRoot = File(sandbox, "LocalComics").apply { mkdirs() }
+        val sagaSub = File(localComicsRoot, "Wind Valley").apply { mkdirs() }
+        val coverPng1 = generateComicPagePng("WIND VALLEY", "Chapter 1 · Morning Fog", 0x243B34, 0xA8E0B8)
+        val coverPng2 = generateComicPagePng("WIND VALLEY", "Chapter 2 · Cedar Pass", 0x2C3147, 0xE6C792)
+        val coverPng3 = generateComicPagePng("SOLO ZINE", "Collected Sketches", 0x3F2B35, 0xF0A89E)
+        writeShowcaseZip(
+            File(sagaSub, "Ch 01.cbz"),
+            mapOf(
+                "01.png" to coverPng1,
+                "02.png" to coverPng2,
+                "ComicInfo.xml" to "<ComicInfo><Series>Wind Valley</Series><Writer>Hana Sato</Writer><Manga>Yes</Manga></ComicInfo>".toByteArray(),
+            ),
+        )
+        writeShowcaseZip(File(sagaSub, "Ch 02.cbz"), mapOf("01.png" to coverPng2))
+        samplePdf.copyTo(File(sagaSub, "Ch 03.pdf"), overwrite = true)
+        val soloCbz = writeShowcaseZip(File(sandbox, "Solo Zine.cbz"), mapOf("01.png" to coverPng3))
+        runBlocking {
+            container.mangaRepo.addLocalComicFolder(localComicsRoot)
+            container.mangaRepo.importLocalComic(soloCbz)
+        }
+        val valleySeriesId = container.db.queryMangaSeriesForServer(LOCAL_COMIC_SERVER_ID)
+            .firstOrNull { it.title == "Wind Valley" }?.id
+        container.preferences.update {
+            it.copy(appMode = AppMode.MANGA, mangaLocalMode = true, appTheme = AppTheme.GREEN, sidebarCollapsed = false)
+        }
+        renderPng(File(outDir, "33-manga-local-comics.png"), width = 1440, height = 900, warmupFrames = 10, waitMs = 450L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.MANGA_LIBRARY,
+                initialSelectedSeriesId = valleySeriesId,
+            )
+        }
+
+        // 34. Manga Settings — Local Comics & Folders Section
+        renderPng(File(outDir, "34-manga-settings-local-comics.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SETTINGS,
+                initialSettingsScrollPx = 760,
+            )
+        }
+
+        println("Rendered 34 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()
     }
+}
+
+private fun writeShowcaseZip(target: File, entries: Map<String, ByteArray>): File {
+    target.parentFile?.mkdirs()
+    java.util.zip.ZipOutputStream(java.io.FileOutputStream(target)).use { zos ->
+        for ((name, bytes) in entries) {
+            zos.putNextEntry(java.util.zip.ZipEntry(name))
+            zos.write(bytes)
+            zos.closeEntry()
+        }
+    }
+    return target
+}
+
+private fun generateComicPagePng(title: String, subtitle: String, bgHex: Int, accentHex: Int): ByteArray {
+    val img = java.awt.image.BufferedImage(420, 620, java.awt.image.BufferedImage.TYPE_INT_RGB)
+    val g = img.createGraphics()
+    try {
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        g.color = java.awt.Color(bgHex)
+        g.fillRect(0, 0, 420, 620)
+        g.color = java.awt.Color(accentHex)
+        g.drawRect(24, 24, 372, 572)
+        g.drawRect(36, 36, 348, 280)
+        g.fillOval(120, 95, 180, 160)
+        g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, 28)
+        g.drawString(title, 44, 390)
+        g.font = java.awt.Font("SansSerif", java.awt.Font.PLAIN, 16)
+        g.color = java.awt.Color(0xE8EAE6)
+        g.drawString(subtitle, 44, 428)
+    } finally {
+        g.dispose()
+    }
+    val baos = java.io.ByteArrayOutputStream()
+    javax.imageio.ImageIO.write(img, "png", baos)
+    return baos.toByteArray()
 }
 
 private fun renderPng(

@@ -107,6 +107,7 @@ fun DandelionApp(
     // Books state
     val connection by vm.connection.collectAsStateWithLifecycle()
     val hasLocalBooks by vm.hasLocalBooks.collectAsStateWithLifecycle()
+    val hasLocalFolders by vm.hasLocalFolders.collectAsStateWithLifecycle()
     val editing by vm.editingConnection.collectAsStateWithLifecycle()
     val adding by vm.addingServer.collectAsStateWithLifecycle()
     val connecting by vm.connectionBusy.collectAsStateWithLifecycle()
@@ -139,6 +140,7 @@ fun DandelionApp(
     val mangaError by mangaVm.connectionError.collectAsStateWithLifecycle()
     val mangaTestResult by mangaVm.connectionTestResult.collectAsStateWithLifecycle()
     val mangaOpenChapter by mangaVm.openChapter.collectAsStateWithLifecycle()
+    val mangaOpenEpubComic by mangaVm.openEpubComic.collectAsStateWithLifecycle()
     val mangaUi by mangaVm.libraryUi.collectAsStateWithLifecycle()
     val mangaMessage by mangaVm.message.collectAsStateWithLifecycle()
 
@@ -156,6 +158,27 @@ fun DandelionApp(
         }
     }
     val openLocalPdf = { openLocalPdfLauncher.launch(arrayOf("application/pdf", "application/epub+zip")) }
+    val openLocalFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            vm.appMode(AppMode.BOOKS)
+            vm.addLocalFolder(uri)
+        }
+    }
+    val openLocalFolder = { openLocalFolderLauncher.launch(null) }
+    val openLocalComicLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            vm.appMode(AppMode.MANGA)
+            mangaVm.importLocalComics(uris)
+        }
+    }
+    val openLocalComic = { openLocalComicLauncher.launch(arrayOf("*/*")) }
+    val openLocalComicFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            vm.appMode(AppMode.MANGA)
+            mangaVm.addLocalComicFolder(uri)
+        }
+    }
+    val openLocalComicFolder = { openLocalComicFolderLauncher.launch(null) }
     var pendingExportBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportIncludeAnnotations by rememberSaveable { mutableStateOf(false) }
     var pendingBookChoice by remember { mutableStateOf<Triple<LibraryBook, Boolean, BookAnnotationSummary>?>(null) }
@@ -252,6 +275,19 @@ fun DandelionApp(
             mangaVm.openChapter.value = null
         }
     }
+    LaunchedEffect(mangaOpenEpubComic) {
+        mangaOpenEpubComic?.let { launch ->
+            context.startActivity(
+                Intent(context, ReaderActivity::class.java)
+                    .putExtra("bookId", launch.chapterId)
+                    .putExtra("comicFilePath", launch.filePath)
+                    .putExtra("mangaChapterId", launch.chapterId)
+                    .putExtra("comicTitle", launch.title)
+                    .putExtra("comicAuthor", launch.author),
+            )
+            mangaVm.openEpubComic.value = null
+        }
+    }
     LaunchedEffect(message) { message?.let { snackbar.showSnackbar(it); vm.message.value = null } }
     LaunchedEffect(shelfmarkMessage) { shelfmarkMessage?.let { snackbar.showSnackbar(it); shelfmarkVm.message.value = null } }
     LaunchedEffect(mangaMessage) { mangaMessage?.let { snackbar.showSnackbar(it); mangaVm.message.value = null } }
@@ -267,7 +303,7 @@ fun DandelionApp(
         }
     }
 
-    val isFreshInstall = connection == null && !hasLocalBooks && shelfmarkConnection == null && mangaConnection == null && error == null && shelfmarkError == null
+    val isFreshInstall = connection == null && !hasLocalBooks && !hasLocalFolders && shelfmarkConnection == null && mangaConnection == null && error == null && shelfmarkError == null
 
     when {
         !ready -> Box(Modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) {
@@ -315,6 +351,8 @@ fun DandelionApp(
                         onSwitchMode = { chosen -> sheet = null; vm.appMode(chosen) },
                         onSettings = { sheet = "manga-settings" },
                         onDisplayFilter = { sheet = "manga-display" },
+                        onImportLocalComic = openLocalComic,
+                        onAddLocalComicFolder = openLocalComicFolder,
                     )
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
                     when (sheet) {
@@ -324,6 +362,8 @@ fun DandelionApp(
                             history = history,
                             onOpenStats = { sheet = "stats" },
                             onManageShelves = { sheet = "manga-shelves" },
+                            onImportLocalComic = { sheet = null; openLocalComic() },
+                            onAddLocalComicFolder = { sheet = null; openLocalComicFolder() },
                             dismiss = { sheet = null },
                         )
                         "manga-display" -> MangaDisplayFilterSheet(
@@ -378,15 +418,16 @@ fun DandelionApp(
                     onConnectCalibre = { onboardingCalibre = true },
                     onConnectSuwayomi = { vm.appMode(AppMode.MANGA) },
                     onOpenLocalPdf = openLocalPdf,
+                    onAddLocalFolder = openLocalFolder,
                     onConnectShelfmark = { shelfmarkVm.editConnection(true) },
                 )
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
             }
         }
 
-        (connection == null && !hasLocalBooks && shelfmarkConnection == null) || editing || adding -> {
+        (connection == null && !hasLocalBooks && !hasLocalFolders && shelfmarkConnection == null) || editing || adding -> {
             val target = if (adding) null else connection
-            val canGoBackFromConnection = connection != null || hasLocalBooks || shelfmarkConnection != null || onboardingCalibre || mangaConnection != null
+            val canGoBackFromConnection = connection != null || hasLocalBooks || hasLocalFolders || shelfmarkConnection != null || onboardingCalibre || mangaConnection != null
             Box(Modifier.fillMaxSize()) {
                 ConnectionScreen(
                     existing = target,
@@ -396,7 +437,7 @@ fun DandelionApp(
                     error = error,
                     testResult = connectionTestResult,
                     onBack = {
-                        if (connection != null || hasLocalBooks || shelfmarkConnection != null) {
+                        if (connection != null || hasLocalBooks || hasLocalFolders || shelfmarkConnection != null) {
                             vm.editConnection(false)
                             vm.addServer(false)
                         } else if (onboardingCalibre) {
@@ -414,6 +455,7 @@ fun DandelionApp(
                     },
                     onRemove = target?.let { server -> { vm.removeServer(server.id) } },
                     onOpenLocalPdf = openLocalPdf,
+                    onAddLocalFolder = openLocalFolder,
                     onConnectShelfmark = { shelfmarkVm.editConnection(true) },
                     onSwitchToManga = { vm.appMode(AppMode.MANGA) },
                     mangaLocalMode = preferences.mangaLocalMode,
@@ -430,6 +472,7 @@ fun DandelionApp(
                 onDetails = { sheet = "book:$it" },
                 onFilters = { sheet = "filters" },
                 onOpenLocalPdf = openLocalPdf,
+                onAddLocalFolder = openLocalFolder,
                 onConnectShelfmark = { shelfmarkVm.editConnection(true) },
                 onSwitchMode = { chosen -> sheet = null; vm.appMode(chosen) },
             )
@@ -442,6 +485,7 @@ fun DandelionApp(
                     history = history,
                     onOpenStats = { sheet = "stats" },
                     onOpenLocalPdf = { sheet = null; openLocalPdf() },
+                    onAddLocalFolder = { sheet = null; openLocalFolder() },
                     dismiss = { sheet = null },
                 )
                 sheet == "stats" -> ReadingStatsSheet(
@@ -464,6 +508,7 @@ fun DandelionApp(
                         item = selectedBook,
                         vm = vm,
                         shelves = ui.shelvesByBookId[selectedBook.book.id].orEmpty(),
+                        folderSource = ui.folderSourceByBookId[selectedBook.book.id],
                         onSharePdf = requestShareBook,
                         onExportPdf = requestExportBook,
                         dismiss = { sheet = null },

@@ -102,6 +102,8 @@ data class LibraryUi(
     val selectedShelfId: String? = null,
     val shelfBookIds: Map<String, Set<String>> = emptyMap(),
     val shelvesByBookId: Map<String, List<BookShelfEntity>> = emptyMap(),
+    val localFolders: List<LocalFolderEntity> = emptyList(),
+    val folderSourceByBookId: Map<String, String> = emptyMap(),
 ) {
     val selectedShelf: BookShelfEntity?
         get() = selectedShelfId?.let { sid -> shelves.firstOrNull { it.id == sid } }
@@ -218,6 +220,7 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
     val preferences = app.preferences.values.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
     val initialized = MutableStateFlow(false)
     val hasLocalBooks = MutableStateFlow(false)
+    val hasLocalFolders = MutableStateFlow(false)
     val importingLocal = MutableStateFlow(false)
     val connectionBusy = MutableStateFlow(false)
     val openRouterConfig = app.openRouterStore.config
@@ -287,6 +290,19 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
 
     private val shelfData = combine(shelves, shelfCrossRefs) { list, refs -> list to refs }
 
+    val localFolders: StateFlow<List<LocalFolderEntity>> = repository.dao.observeLocalFolders()
+        .onEach { list ->
+            hasLocalFolders.value = list.isNotEmpty()
+            repository.updateLocalFoldersPresence(list.isNotEmpty())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val localFolderEntries = repository.dao.observeAllLocalFolderEntries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val folderData = combine(localFolders, localFolderEntries) { folders, entries -> folders to entries }
+    private val catalogMeta = combine(shelfData, folderData) { s, f -> s to f }
+
     val allSessions = repository.dao.observeAllSessions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -302,7 +318,9 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         override fun onLost(network: Network) { online.value = connectivity.activeNetwork != null }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { online.value = connectivity.activeNetwork != null }
     }
-    val ui = combine(books, shelfData, query, online, preferences) { all, (shelfList, refs), filter, connected, prefs ->
+    val ui = combine(books, catalogMeta, query, online, preferences) { all, meta, filter, connected, prefs ->
+        val (shelfList, refs) = meta.first
+        val (foldersList, folderEntries) = meta.second
         val effectiveShelf = effectiveBookShelfId(shelfList, filter.shelfId)
         val shelfById = shelfList.associateBy { it.id }
         val bookIdsByShelf = HashMap<String, MutableSet<String>>(shelfList.size)
@@ -314,6 +332,13 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         }
         val orderedShelvesByBook = shelvesByBook.mapValues { (_, list) ->
             list.distinctBy { it.id }.sortedWith(compareBy<BookShelfEntity> { it.sortOrder }.thenBy { normalizeSearch(it.name) })
+        }
+        val folderById = foldersList.associateBy { it.id }
+        val folderSourceByBook = HashMap<String, String>(folderEntries.size)
+        for (entry in folderEntries) {
+            if (entry.bookId in folderSourceByBook) continue
+            val folder = folderById[entry.folderId] ?: continue
+            folderSourceByBook[entry.bookId] = LocalFolderSupport.formatFolderSourceLabel(folder.displayName, entry.relativePath)
         }
         val activeShelfBookIds = effectiveShelf?.let { bookIdsByShelf[it] ?: emptySet() }
         val effectiveQuery = filter.copy(shelfId = effectiveShelf)
@@ -342,6 +367,8 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
             selectedShelfId = effectiveShelf,
             shelfBookIds = bookIdsByShelf,
             shelvesByBookId = orderedShelvesByBook,
+            localFolders = foldersList,
+            folderSourceByBookId = folderSourceByBook,
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibraryUi())
 
@@ -356,7 +383,12 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
         }
         viewModelScope.launch {
             app.initialized.await()
-            hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
+            val (localPresent, foldersPresent) = withContext(Dispatchers.IO) {
+                repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() to repository.dao.localFolders().isNotEmpty()
+            }
+            hasLocalBooks.value = localPresent
+            hasLocalFolders.value = foldersPresent
+            repository.updateLocalFoldersPresence(foldersPresent)
             initialized.value = true
             if (app.connections.unreadable) connectionError.value = tr("Your saved connection could not be unlocked. Connect again.", "No se pudo desbloquear tu conexión guardada. Vuelve a conectar.")
             onResume()
@@ -685,6 +717,59 @@ class LibraryViewModel(application: Application, private val saved: SavedStateHa
                 hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun addLocalFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            importingLocal.value = true
+            try {
+                val (folder, summary) = repository.addLocalFolder(treeUri)
+                hasLocalFolders.value = true
+                hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
+                editConnection(false)
+                addServer(false)
+                message.value = LocalFolderSupport.formatAddFolderMessage(folder.displayName, summary)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            } finally {
+                importingLocal.value = false
+            }
+        }
+    }
+
+    fun removeLocalFolder(folderId: String) {
+        viewModelScope.launch {
+            try {
+                repository.removeLocalFolder(folderId)
+                val (localPresent, foldersPresent) = withContext(Dispatchers.IO) {
+                    repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() to repository.dao.localFolders().isNotEmpty()
+                }
+                hasLocalBooks.value = localPresent
+                hasLocalFolders.value = foldersPresent
+                message.value = tr("Removed local folder", "Carpeta local eliminada")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun rescanLocalFolders() {
+        viewModelScope.launch {
+            try {
+                val summary = repository.scanLocalFolders()
+                hasLocalBooks.value = withContext(Dispatchers.IO) { repository.dao.books(LOCAL_LIBRARY_KEY).isNotEmpty() }
+                message.value = LocalFolderSupport.formatRescanSummaryMessage(summary)
+                    ?: tr("Local folders are up to date", "Las carpetas locales están al día")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 message.value = LibraryRepository.userMessage(e)
             }
         }

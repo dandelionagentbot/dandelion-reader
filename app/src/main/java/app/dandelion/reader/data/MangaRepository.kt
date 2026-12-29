@@ -1,11 +1,20 @@
 package app.dandelion.reader.data
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.LruCache
+import androidx.core.graphics.createBitmap
 import androidx.work.*
+import app.dandelion.reader.epub.EpubBook
 import app.dandelion.reader.i18n.tr
 import app.dandelion.reader.localmanga.AndroidExtensionLoader
 import app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID
@@ -26,12 +35,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class MangaSyncStatus(
     val active: Boolean = false,
@@ -94,6 +107,9 @@ class MangaRepository(
     private val lastPageCacheTrimAt = AtomicLong(0L)
     private val chapterPageUrlCache = LruCache<String, List<String>>(64)
     private val localChapterPagesCache = LruCache<String, List<LocalChapterPage>>(64)
+    private val localComicImageEntriesCache = LruCache<String, List<String>>(32)
+    private val comicExtractLocks = ConcurrentHashMap<String, Mutex>()
+    private val comicPdfRenderLocks = ConcurrentHashMap<String, Mutex>()
     private val chapterPageFetchesInFlight = ConcurrentHashMap<String, Deferred<List<String>>>()
     private val downloadOwners = HashMap<String, String>()
     private var refreshJob: Job? = null
@@ -145,6 +161,7 @@ class MangaRepository(
 
     val coverDirectory = File(context.filesDir, "manga_covers").apply { mkdirs() }
     val chaptersDirectory = File(context.filesDir, "manga_chapters").apply { mkdirs() }
+    val localComicsDirectory = File(context.filesDir, "local_comics").apply { mkdirs() }
     val pageCacheDirectory = File(context.cacheDir, "manga_page_cache").apply { mkdirs() }
     val browseThumbDirectory = File(context.cacheDir, "manga_browse_thumbs").apply { mkdirs() }
     private val work get() = WorkManager.getInstance(context)
@@ -348,7 +365,13 @@ class MangaRepository(
                     val notify = userInitiated && runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
                     refreshLocalLibraryFromSources(categoryId = null, notifyOnFinish = notify)
                 } else {
-                    if (store.connection.value == null) return@launch
+                    if (store.connection.value == null) {
+                        val folders = withContext(Dispatchers.IO) { libraryDao.localFolders(LOCAL_FOLDER_SCOPE_MANGA) }
+                        if (folders.isNotEmpty()) {
+                            scanLocalComicFolders()
+                        }
+                        return@launch
+                    }
                     synchronizeLibrary(awaitCovers = false)
                     if (userInitiated) {
                         val notify = runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
@@ -379,6 +402,19 @@ class MangaRepository(
         try {
             withContext(Dispatchers.IO) {
                 ensureLocalReady()
+                val comicFolders = libraryDao.localFolders(LOCAL_FOLDER_SCOPE_MANGA)
+                val folderScanResult = if (comicFolders.isNotEmpty()) {
+                    try {
+                        Result.success(scanLocalComicFoldersLocked(comicFolders))
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure<LocalFolderScanSummary>(t)
+                    }
+                } else null
+                val folderError = folderScanResult?.exceptionOrNull()?.message
+                    ?: folderScanResult?.getOrNull()?.folderErrors?.firstOrNull()
+
                 val allInLib = dao.allSeriesForServer(LOCAL_MANGA_SERVER_ID).filter { it.inLibrary }
                 val targets = if (categoryId != null) {
                     allInLib.filter { s -> categoryId in dao.seriesCategoryIds(s.id) }
@@ -387,9 +423,13 @@ class MangaRepository(
                 }
                 if (targets.isEmpty()) {
                     preferences.mangaSynced(LOCAL_MANGA_SERVER_ID)
-                    mutableSync.value = MangaSyncStatus(active = false, count = 0)
+                    mutableSync.value = MangaSyncStatus(
+                        active = false,
+                        count = folderScanResult?.getOrNull()?.totalMatchedFiles ?: 0,
+                        error = folderError,
+                    )
                     mutableServerUpdateStatus.value = SuwayomiLibraryUpdateStatus()
-                    return@withContext 0
+                    return@withContext folderScanResult?.getOrNull()?.booksAdded ?: 0
                 }
 
                 val finished = AtomicInteger(0)
@@ -458,94 +498,143 @@ class MangaRepository(
     }
 
     suspend fun synchronizeLibrary(awaitCovers: Boolean = false) = syncMutex.withLock {
-        val connection = store.connection.value ?: run {
+        val connection = store.connection.value
+        val comicFolders = withContext(Dispatchers.IO) { libraryDao.localFolders(LOCAL_FOLDER_SCOPE_MANGA) }
+        if (connection == null && comicFolders.isEmpty()) {
             if (mutableSync.value.active) mutableSync.value = MangaSyncStatus()
             return@withLock
         }
         mutableSync.value = MangaSyncStatus(active = true)
         try {
             withContext(Dispatchers.IO) {
-                flushPendingSyncInternal(connection)
-                val existingCategories = dao.categories(connection.id).associateBy { it.id }
-                val existingSeries = dao.allSeriesForServer(connection.id).associateBy { it.id }
-                val localDownloadedCounts = dao.allLocalChapters()
-                    .filter { it.localState == MangaChapterEntity.READY }
-                    .groupingBy { it.seriesId }
-                    .eachCount()
-
-                val (client, remoteCategories, remoteSeries) = withFailover(connection) { _, suwayomi ->
-                    val cats = suwayomi.fetchCategories()
-                    val mangas = suwayomi.fetchLibraryMangas(pageSize = 200)
-                    Triple(suwayomi, cats, mangas)
-                }
-
-                val categoryEntities = remoteCategories.map { cat ->
-                    MangaCategoryEntity(
-                        serverId = connection.id,
-                        id = cat.id,
-                        name = cat.name,
-                        sortOrder = cat.order,
-                        isDefault = cat.isDefault,
-                        hidden = existingCategories[cat.id]?.hidden ?: false,
-                    )
-                }
-                if (categoryEntities.isNotEmpty()) {
-                    dao.upsertCategories(categoryEntities)
-                    dao.pruneCategoriesSafe(connection.id, categoryEntities.map { it.id })
-                }
-
-                val seriesEntities = ArrayList<MangaSeriesEntity>(remoteSeries.size)
-                val crossRefs = ArrayList<MangaCategoryCrossRef>(remoteSeries.size * 2)
-                for (remote in remoteSeries) {
-                    val sid = mangaSeriesId(connection.id, remote.remoteId)
-                    val old = existingSeries[sid]
-                    val existingCover = old?.coverPath?.takeIf { File(it).isFile }
-                    val localDl = localDownloadedCounts[sid] ?: 0
-                    val entity = MangaSeriesEntity(
-                        id = sid,
-                        serverId = connection.id,
-                        remoteId = remote.remoteId,
-                        title = remote.title,
-                        author = remote.author,
-                        artist = remote.artist,
-                        description = remote.description,
-                        status = remote.status,
-                        genresJson = encodeGenresJson(remote.genres),
-                        sourceId = remote.sourceId,
-                        sourceName = remote.sourceName,
-                        thumbnailUrl = remote.thumbnailUrl,
-                        coverPath = existingCover,
-                        inLibrary = true,
-                        unreadCount = remote.unreadCount,
-                        downloadedCount = localDl,
-                        totalChapters = remote.totalChapters,
-                        lastReadAt = maxOf(remote.lastReadAt, old?.lastReadAt ?: 0L),
-                        latestChapterAt = maxOf(remote.latestChapterAt, old?.latestChapterAt ?: 0L),
-                        preferredReaderMode = old?.preferredReaderMode,
-                        searchText = buildMangaSearchText(remote.title, remote.author, remote.artist, remote.genres, remote.sourceName),
-                    )
-                    seriesEntities += entity
-                    val catIds = if (remote.categoryIds.isNotEmpty()) remote.categoryIds
-                    else listOfNotNull(categoryEntities.firstOrNull { it.isDefault }?.id)
-                    for (catId in catIds.distinct()) {
-                        crossRefs += MangaCategoryCrossRef(sid, catId)
+                val folderScanDeferred = if (comicFolders.isNotEmpty()) {
+                    async {
+                        try {
+                            Result.success(scanLocalComicFoldersLocked(comicFolders))
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Result.failure<LocalFolderScanSummary>(t)
+                        }
                     }
+                } else null
+
+                if (connection == null) {
+                    val folderRes = folderScanDeferred?.await()
+                    val folderSummary = folderRes?.getOrNull()
+                    val folderErr = folderRes?.exceptionOrNull()?.let { if (it is Exception) LibraryRepository.userMessage(it) else it.message }
+                        ?: folderSummary?.folderErrors?.firstOrNull()
+                    mutableSync.value = MangaSyncStatus(
+                        active = false,
+                        count = folderSummary?.totalMatchedFiles ?: 0,
+                        error = folderErr,
+                    )
+                    return@withContext
                 }
 
-                if (seriesEntities.isNotEmpty()) {
-                    dao.upsertSeries(seriesEntities)
-                    dao.markRemovedFromLibrarySafe(connection.id, seriesEntities.map { it.id })
-                    dao.replaceSeriesCrossRefs(seriesEntities.map { it.id }, crossRefs)
-                } else {
-                    dao.clearLibraryFlags(connection.id)
+                var suwayomiErr: String? = null
+                var suwayomiNeedsAuth = false
+                var seriesCount = 0
+                var coverJob: Job? = null
+                try {
+                    flushPendingSyncInternal(connection)
+                    val existingCategories = dao.categories(connection.id).associateBy { it.id }
+                    val existingSeries = dao.allSeriesForServer(connection.id).associateBy { it.id }
+                    val localDownloadedCounts = dao.allLocalChapters()
+                        .filter { it.localState == MangaChapterEntity.READY }
+                        .groupingBy { it.seriesId }
+                        .eachCount()
+
+                    val (client, remoteCategories, remoteSeries) = withFailover(connection) { _, suwayomi ->
+                        val cats = suwayomi.fetchCategories()
+                        val mangas = suwayomi.fetchLibraryMangas(pageSize = 200)
+                        Triple(suwayomi, cats, mangas)
+                    }
+
+                    val categoryEntities = remoteCategories.map { cat ->
+                        MangaCategoryEntity(
+                            serverId = connection.id,
+                            id = cat.id,
+                            name = cat.name,
+                            sortOrder = cat.order,
+                            isDefault = cat.isDefault,
+                            hidden = existingCategories[cat.id]?.hidden ?: false,
+                        )
+                    }
+                    if (categoryEntities.isNotEmpty()) {
+                        dao.upsertCategories(categoryEntities)
+                        dao.pruneCategoriesSafe(connection.id, categoryEntities.map { it.id })
+                    }
+
+                    val seriesEntities = ArrayList<MangaSeriesEntity>(remoteSeries.size)
+                    val crossRefs = ArrayList<MangaCategoryCrossRef>(remoteSeries.size * 2)
+                    for (remote in remoteSeries) {
+                        val sid = mangaSeriesId(connection.id, remote.remoteId)
+                        val old = existingSeries[sid]
+                        val existingCover = old?.coverPath?.takeIf { File(it).isFile }
+                        val localDl = localDownloadedCounts[sid] ?: 0
+                        val entity = MangaSeriesEntity(
+                            id = sid,
+                            serverId = connection.id,
+                            remoteId = remote.remoteId,
+                            title = remote.title,
+                            author = remote.author,
+                            artist = remote.artist,
+                            description = remote.description,
+                            status = remote.status,
+                            genresJson = encodeGenresJson(remote.genres),
+                            sourceId = remote.sourceId,
+                            sourceName = remote.sourceName,
+                            thumbnailUrl = remote.thumbnailUrl,
+                            coverPath = existingCover,
+                            inLibrary = true,
+                            unreadCount = remote.unreadCount,
+                            downloadedCount = localDl,
+                            totalChapters = remote.totalChapters,
+                            lastReadAt = maxOf(remote.lastReadAt, old?.lastReadAt ?: 0L),
+                            latestChapterAt = maxOf(remote.latestChapterAt, old?.latestChapterAt ?: 0L),
+                            preferredReaderMode = old?.preferredReaderMode,
+                            searchText = buildMangaSearchText(remote.title, remote.author, remote.artist, remote.genres, remote.sourceName),
+                        )
+                        seriesEntities += entity
+                        val catIds = if (remote.categoryIds.isNotEmpty()) remote.categoryIds
+                        else listOfNotNull(categoryEntities.firstOrNull { it.isDefault }?.id)
+                        for (catId in catIds.distinct()) {
+                            crossRefs += MangaCategoryCrossRef(sid, catId)
+                        }
+                    }
+
+                    if (seriesEntities.isNotEmpty()) {
+                        dao.upsertSeries(seriesEntities)
+                        dao.markRemovedFromLibrarySafe(connection.id, seriesEntities.map { it.id })
+                        dao.replaceSeriesCrossRefs(seriesEntities.map { it.id }, crossRefs)
+                    } else {
+                        dao.clearLibraryFlags(connection.id)
+                    }
+
+                    preferences.mangaSynced(connection.id)
+                    seriesCount = seriesEntities.size
+                    val needCovers = seriesEntities.filter { it.thumbnailUrl != null && it.coverPath != coverFile(it).path }
+                    coverJob = scheduleCoverSync(client, needCovers)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    suwayomiErr = if (t is Exception) LibraryRepository.userMessage(t) else "Could not refresh Suwayomi library."
+                    suwayomiNeedsAuth = t is AuthenticationException
                 }
 
-                preferences.mangaSynced(connection.id)
-                mutableSync.value = MangaSyncStatus(active = false, count = seriesEntities.size)
+                val folderRes = folderScanDeferred?.await()
+                val folderSummary = folderRes?.getOrNull()
+                val folderErr = folderRes?.exceptionOrNull()?.let { if (it is Exception) LibraryRepository.userMessage(it) else it.message }
+                    ?: folderSummary?.folderErrors?.firstOrNull()
 
-                val needCovers = seriesEntities.filter { it.thumbnailUrl != null && it.coverPath != coverFile(it).path }
-                val job = scheduleCoverSync(client, needCovers)
-                if (awaitCovers) job?.join()
+                mutableSync.value = MangaSyncStatus(
+                    active = false,
+                    count = seriesCount + (folderSummary?.totalMatchedFiles ?: 0),
+                    error = suwayomiErr ?: folderErr,
+                    needsAuthentication = suwayomiNeedsAuth,
+                )
+                if (awaitCovers) coverJob?.join()
             }
         } catch (e: CancellationException) {
             mutableSync.value = MangaSyncStatus()
@@ -712,6 +801,7 @@ class MangaRepository(
     suspend fun refreshSeriesDetail(seriesId: String, refreshOnline: Boolean = false): MangaSeriesEntity? =
         withContext(Dispatchers.IO) {
             val current = dao.series(seriesId) ?: return@withContext null
+            if (current.isLocalComic) return@withContext current
             if (current.isLocalManga) {
                 if (!refreshOnline && dao.chapters(seriesId).isNotEmpty()) {
                     if (current.thumbnailUrl != null && current.coverPath == null) {
@@ -927,6 +1017,10 @@ class MangaRepository(
         categoryIds: Set<Int>? = null,
     ) = withContext(Dispatchers.IO) {
         val series = dao.series(seriesId) ?: return@withContext
+        if (series.isLocalComic) {
+            if (!inLibrary) removeLocalComicSeries(seriesId)
+            return@withContext
+        }
         if (series.isLocalManga) {
             ensureDefaultLocalShelf()
             dao.setInLibrary(seriesId, inLibrary)
@@ -968,8 +1062,8 @@ class MangaRepository(
 
     suspend fun updateSeriesCategories(seriesId: String, selectedCategoryIds: Set<Int>) = withContext(Dispatchers.IO) {
         val series = dao.series(seriesId) ?: return@withContext
-        if (series.isLocalManga) {
-            ensureDefaultLocalShelf()
+        if (series.isLocalManga || series.isLocalComic) {
+            if (series.isLocalManga) ensureDefaultLocalShelf()
             if (!series.inLibrary) dao.setInLibrary(seriesId, true)
             dao.deleteCrossRefsForSeries(seriesId)
             if (selectedCategoryIds.isNotEmpty()) {
@@ -1082,7 +1176,7 @@ class MangaRepository(
                 dao.updateChaptersBookmarkedChunked(listOf(chapterId), nextBookmarked)
             }
             recomputeSeriesCounts(series.id, touchLastReadAt = if (isRead != null || lastPageRead != null) now else null)
-            if (series.isLocalManga) return@withLock
+            if (series.isLocalManga || series.isLocalComic) return@withLock
 
             val connection = store.servers.value.firstOrNull { it.id == series.serverId } ?: store.connection.value
             val synced = if (connection != null) {
@@ -1130,7 +1224,7 @@ class MangaRepository(
         if (isRead != null) dao.updateChaptersReadChunked(chapters.map { it.id }, isRead)
         if (isBookmarked != null) dao.updateChaptersBookmarkedChunked(chapters.map { it.id }, isBookmarked)
         recomputeSeriesCounts(seriesId)
-        if (series.isLocalManga) return@withContext
+        if (series.isLocalManga || series.isLocalComic) return@withContext
 
         val connection = store.servers.value.firstOrNull { it.id == series.serverId } ?: store.connection.value
         val synced = if (connection != null) {
@@ -1497,6 +1591,9 @@ class MangaRepository(
 
     suspend fun resolveChapterPages(chapter: MangaChapterEntity, forceRefresh: Boolean = false): MangaPageSource =
         withContext(Dispatchers.IO) {
+            if (chapter.isLocalComicFile) {
+                return@withContext resolveLocalComicChapterPages(chapter, forceRefresh)
+            }
             val localFiles = localChapterPages(chapter)
             if (localFiles.isNotEmpty()) {
                 return@withContext MangaPageSource.Local(localFiles)
@@ -1588,7 +1685,9 @@ class MangaRepository(
                 try {
                     val chapter = dao.chapter(chapterId)
                     val series = chapter?.let { dao.series(it.seriesId) }
-                    val downloadedBytes = if (series?.isLocalManga == true) {
+                    val downloadedBytes = if (chapter?.isLocalComicFile == true) {
+                        extractLocalComicPageToCache(chapter, pageIndex, target)
+                    } else if (series?.isLocalManga == true) {
                         var pages = localChapterPagesCache.get(chapterId)
                         if (pages == null || pageIndex !in pages.indices) {
                             pages = localEngine.fetchChapterPages(series.sourceId, chapter.remoteUrl, chapter.name)
@@ -1886,6 +1985,14 @@ class MangaRepository(
         for (snapshot in chapters) {
             downloadMutation.withLock {
                 val ch = dao.chapter(snapshot.id) ?: return@withLock
+                if (ch.isLocalComicFile) {
+                    val file = ch.localPath?.let(::File)
+                    if (file == null || !file.isFile || file.length() < 16L) {
+                        dao.updateChapterDownload(ch.id, MangaChapterEntity.FAILED, ch.localPath, 0L)
+                        affectedSeries += ch.seriesId
+                    }
+                    return@withLock
+                }
                 val pages = localChapterPages(ch)
                 if (ch.localState == MangaChapterEntity.READY) {
                     if (pages.isEmpty()) {
@@ -2071,6 +2178,847 @@ class MangaRepository(
             partial.delete()
             coversInFlight.remove(series.id)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Local Comics (CBZ, CBR, PDF, EPUB — Single File & Recursive Folders)
+    // -------------------------------------------------------------------------
+
+    private data class ScannedComicDoc(
+        val sourceUri: String,
+        val displayName: String,
+        val relativePath: String,
+        val fileSize: Long,
+        val lastModified: Long,
+        val openInput: () -> InputStream?,
+    )
+
+    suspend fun importLocalComic(uri: Uri): Pair<MangaSeriesEntity, MangaChapterEntity> = withContext(Dispatchers.IO) {
+        val rawName = resolveComicDisplayName(uri)
+        importLocalComicStream(
+            rawFileName = rawName,
+            folderId = null,
+            relativePath = rawName,
+            openInput = { context.contentResolver.openInputStream(uri) },
+        )
+    }
+
+    suspend fun addLocalComicFolder(treeUri: Uri): Pair<LocalFolderEntity, LocalFolderScanSummary> = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (treeUri.scheme.equals("content", ignoreCase = true)) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            }
+            val normalizedUri = normalizeComicFolderUri(treeUri)
+            val folderId = stableHash("$LOCAL_FOLDER_SCOPE_MANGA|$normalizedUri")
+            val existing = libraryDao.localFolder(folderId)
+            val queriedName = queryComicFolderDisplayName(treeUri)
+            val (displayName, pathLabel) = LocalFolderSupport.describeTreeUri(normalizedUri, queriedName)
+            val now = System.currentTimeMillis()
+            val folder = LocalFolderEntity(
+                id = folderId,
+                uri = normalizedUri,
+                displayName = displayName,
+                pathLabel = pathLabel,
+                addedAt = existing?.addedAt ?: now,
+                lastScannedAt = existing?.lastScannedAt ?: 0L,
+                bookCount = existing?.bookCount ?: 0,
+                lastError = null,
+                scope = LOCAL_FOLDER_SCOPE_MANGA,
+            )
+            libraryDao.upsertLocalFolder(folder)
+            mutableSync.value = MangaSyncStatus(active = true)
+            try {
+                val summary = scanLocalComicFoldersLocked(listOf(folder))
+                val updated = libraryDao.localFolder(folderId) ?: folder
+                mutableSync.value = MangaSyncStatus(active = false, count = summary.totalMatchedFiles)
+                updated to summary
+            } catch (e: CancellationException) {
+                mutableSync.value = MangaSyncStatus()
+                throw e
+            } catch (t: Throwable) {
+                mutableSync.value = MangaSyncStatus(error = if (t is Exception) LibraryRepository.userMessage(t) else t.message)
+                throw t
+            }
+        }
+    }
+
+    suspend fun scanLocalComicFolders(): LocalFolderScanSummary = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val folders = libraryDao.localFolders(LOCAL_FOLDER_SCOPE_MANGA)
+            if (folders.isEmpty()) return@withContext LocalFolderScanSummary()
+            mutableSync.value = MangaSyncStatus(active = true)
+            try {
+                val summary = scanLocalComicFoldersLocked(folders)
+                mutableSync.value = MangaSyncStatus(
+                    active = false,
+                    count = summary.totalMatchedFiles,
+                    error = summary.folderErrors.firstOrNull(),
+                )
+                summary
+            } catch (e: CancellationException) {
+                mutableSync.value = MangaSyncStatus()
+                throw e
+            } catch (t: Throwable) {
+                mutableSync.value = MangaSyncStatus(error = if (t is Exception) LibraryRepository.userMessage(t) else t.message)
+                throw t
+            }
+        }
+    }
+
+    suspend fun removeLocalComicFolder(folderId: String) = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val folder = libraryDao.localFolder(folderId) ?: return@withContext
+            val entries = libraryDao.localFolderEntries(folderId)
+            if (folder.uri.startsWith("content://", ignoreCase = true)) {
+                runCatching {
+                    context.contentResolver.releasePersistableUriPermission(
+                        Uri.parse(folder.uri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            }
+            libraryDao.deleteLocalFolderEntries(folderId)
+            libraryDao.deleteLocalFolder(folderId)
+            val touchedSeries = HashSet<String>()
+            for (entry in entries.distinctBy { it.bookId }) {
+                if (libraryDao.localFolderEntryCountForBook(entry.bookId) == 0) {
+                    removeOrphanLocalComicChapter(entry.bookId)?.let { touchedSeries += it }
+                }
+            }
+            for (sid in touchedSeries) {
+                cleanupOrUpdateLocalComicSeries(sid)
+            }
+        }
+    }
+
+    suspend fun removeLocalComicSeries(seriesId: String) = withContext(Dispatchers.IO) {
+        val series = dao.series(seriesId) ?: return@withContext
+        if (!series.isLocalComic) return@withContext
+        val chapters = dao.chapters(seriesId)
+        val affectedFolders = HashSet<String>()
+        for (ch in chapters) {
+            libraryDao.localFolderEntriesForBook(ch.id).forEach { affectedFolders += it.folderId }
+            libraryDao.deleteLocalFolderEntriesForBook(ch.id)
+        }
+        series.coverPath?.let { File(it).delete() }
+        dao.deleteCrossRefsForSeries(seriesId)
+        dao.deleteChaptersForSeries(seriesId)
+        dao.deleteSeries(seriesId)
+        val remainingLocalPaths = dao.allSeriesForServer(LOCAL_COMIC_SERVER_ID)
+            .flatMap { dao.chapters(it.id) }
+            .mapNotNullTo(HashSet()) { it.localPath }
+        for (ch in chapters) {
+            cleanupComicChapterFiles(ch, stillReferenced = ch.localPath in remainingLocalPaths)
+        }
+        for (fid in affectedFolders) {
+            val folder = libraryDao.localFolder(fid) ?: continue
+            val remaining = libraryDao.localFolderEntries(fid).map { it.bookId }.distinct().size
+            libraryDao.upsertLocalFolder(folder.copy(bookCount = remaining))
+        }
+    }
+
+    private suspend fun scanLocalComicFoldersLocked(folders: List<LocalFolderEntity>): LocalFolderScanSummary {
+        var total = LocalFolderScanSummary()
+        for (folder in folders) {
+            currentCoroutineContext().ensureActive()
+            total += scanSingleComicFolder(folder)
+        }
+        return total
+    }
+
+    private suspend fun scanSingleComicFolder(folder: LocalFolderEntity): LocalFolderScanSummary {
+        val scanGen = System.currentTimeMillis()
+        val discovered = try {
+            enumerateComicFolder(Uri.parse(folder.uri))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val errMsg = e.message?.takeIf { it.isNotBlank() }
+                ?: tr("Could not read folder \"${folder.displayName}\".", "No se pudo leer la carpeta \"${folder.displayName}\".")
+            libraryDao.upsertLocalFolder(folder.copy(lastError = errMsg))
+            return LocalFolderScanSummary(foldersScanned = 1, folderErrors = listOf(errMsg))
+        }
+
+        val existingBySource = libraryDao.localFolderEntries(folder.id).associateBy { it.sourceUri }
+        val existingChapterIds = dao.allSeriesForServer(LOCAL_COMIC_SERVER_ID)
+            .flatMap { dao.chapters(it.id) }
+            .mapTo(HashSet()) { it.id }
+        val seenSources = HashSet<String>(discovered.size)
+        val activeChapterIds = HashSet<String>(discovered.size)
+        val touchedSeriesIds = HashSet<String>()
+        var added = 0
+        var updated = 0
+        var skippedInvalid = 0
+
+        for (doc in discovered) {
+            currentCoroutineContext().ensureActive()
+            seenSources += doc.sourceUri
+            val prev = existingBySource[doc.sourceUri]
+            val existingCh = prev?.let { dao.chapter(it.bookId) }
+            val existingFile = existingCh?.localPath?.let(::File)
+            val unchanged = prev != null &&
+                existingCh != null &&
+                existingFile != null &&
+                existingFile.isFile &&
+                doc.fileSize > 0L &&
+                prev.fileSize == doc.fileSize &&
+                prev.lastModified > 0L &&
+                prev.lastModified == doc.lastModified
+            if (unchanged) {
+                if (prev.relativePath != doc.relativePath) {
+                    libraryDao.upsertLocalFolderEntry(prev.copy(relativePath = doc.relativePath, scannedAt = scanGen))
+                }
+                activeChapterIds += existingCh.id
+                continue
+            }
+
+            try {
+                val (series, chapter) = importLocalComicStream(
+                    rawFileName = doc.displayName,
+                    folderId = folder.id,
+                    relativePath = doc.relativePath,
+                    openInput = doc.openInput,
+                )
+                if (existingChapterIds.add(chapter.id)) {
+                    added++
+                } else if (prev != null) {
+                    updated++
+                }
+                touchedSeriesIds += series.id
+                libraryDao.upsertLocalFolderEntry(
+                    LocalFolderEntryEntity(
+                        folderId = folder.id,
+                        sourceUri = doc.sourceUri,
+                        bookId = chapter.id,
+                        relativePath = doc.relativePath,
+                        fileSize = doc.fileSize,
+                        lastModified = doc.lastModified,
+                        scannedAt = scanGen,
+                    ),
+                )
+                activeChapterIds += chapter.id
+                if (prev != null && prev.bookId != chapter.id && libraryDao.localFolderEntryCountForBook(prev.bookId) == 0) {
+                    removeOrphanLocalComicChapter(prev.bookId)?.let { touchedSeriesIds += it }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                skippedInvalid++
+            }
+        }
+
+        var removed = 0
+        for ((sourceUri, stale) in existingBySource) {
+            if (sourceUri !in seenSources) {
+                libraryDao.deleteLocalFolderEntry(folder.id, sourceUri)
+                if (libraryDao.localFolderEntryCountForBook(stale.bookId) == 0) {
+                    val sid = removeOrphanLocalComicChapter(stale.bookId)
+                    if (sid != null) {
+                        touchedSeriesIds += sid
+                        removed++
+                    }
+                }
+            }
+        }
+
+        for (sid in touchedSeriesIds) {
+            cleanupOrUpdateLocalComicSeries(sid)
+        }
+
+        libraryDao.upsertLocalFolder(
+            folder.copy(
+                lastScannedAt = scanGen,
+                bookCount = activeChapterIds.size,
+                lastError = null,
+            ),
+        )
+        return LocalFolderScanSummary(
+            foldersScanned = 1,
+            booksAdded = added,
+            booksUpdated = updated,
+            booksRemoved = removed,
+            totalMatchedFiles = activeChapterIds.size,
+            skippedInvalid = skippedInvalid,
+        )
+    }
+
+    private suspend fun importLocalComicStream(
+        rawFileName: String,
+        folderId: String?,
+        relativePath: String,
+        openInput: () -> InputStream?,
+    ): Pair<MangaSeriesEntity, MangaChapterEntity> {
+        val temp = File(localComicsDirectory, "import-${java.util.UUID.randomUUID()}.part")
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            val input = openInput() ?: throw IOException("Could not read the selected comic file.")
+            input.use { stream ->
+                temp.outputStream().use { out ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = stream.read(buffer)
+                        if (n == -1) break
+                        if (localComicsDirectory.usableSpace < 8L * 1024 * 1024) throw InsufficientStorageException()
+                        out.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                        copied += n
+                    }
+                    out.fd.sync()
+                }
+            }
+            if (copied < 16L) throw IOException("The selected file is empty or damaged.")
+            val format = LocalComicSupport.detectFormat(temp, rawFileName)
+                ?: throw IOException(tr("Unsupported file format. Supported: CBZ, CBR, PDF, EPUB.", "Formato no compatible. Admitidos: CBZ, CBR, PDF y EPUB."))
+
+            var pageCount = 0
+            var comicInfo: ComicInfoMetadata? = null
+            var epubInspection: EpubComicInspection? = null
+            var firstImageEntry: String? = null
+            var marker = format.marker
+
+            when (format) {
+                LocalComicFormat.CBZ -> {
+                    val (images, info) = LocalComicSupport.listCbzImages(temp)
+                    pageCount = images.size
+                    comicInfo = info
+                    firstImageEntry = images.firstOrNull()
+                }
+                LocalComicFormat.CBR -> {
+                    val (images, info) = LocalComicSupport.listCbrImages(temp)
+                    pageCount = images.size
+                    comicInfo = info
+                    firstImageEntry = images.firstOrNull()
+                }
+                LocalComicFormat.PDF -> {
+                    PdfIntegrity.check(temp)
+                    pageCount = countAndroidPdfPages(temp)
+                    if (pageCount <= 0) throw IOException("This PDF has no pages.")
+                }
+                LocalComicFormat.EPUB -> {
+                    EpubBook.validate(temp)
+                    val insp = LocalComicSupport.inspectEpubForManga(temp, rawFileName)
+                    epubInspection = insp
+                    if (insp.isImageComic) {
+                        pageCount = insp.spineImagePaths.size
+                        firstImageEntry = insp.coverImagePath ?: insp.spineImagePaths.firstOrNull()
+                        marker = LOCAL_COMIC_EPUB_IMAGES_MARKER
+                    } else {
+                        pageCount = EpubBook.open(temp).use { it.sectionCount.coerceAtLeast(1) }
+                        firstImageEntry = insp.coverImagePath
+                        marker = LOCAL_COMIC_EPUB_TEXT_MARKER
+                    }
+                }
+            }
+
+            val contentHash = digest.digest().joinToString("") { "%02x".format(it) }
+            val destination = File(localComicsDirectory, "${contentHash.take(24)}.${format.extension}")
+            if (destination.isFile && destination.length() == copied) {
+                temp.delete()
+            } else {
+                destination.delete()
+                if (!temp.renameTo(destination)) {
+                    temp.copyTo(destination, overwrite = true)
+                    temp.delete()
+                }
+            }
+
+            val grouping = LocalComicSupport.groupComic(
+                folderId = folderId,
+                relativePath = relativePath,
+                fileName = rawFileName,
+                fileContentHash = contentHash,
+                comicInfo = comicInfo,
+            )
+            val seriesRemoteId = LocalComicSupport.stableRemoteId(grouping.seriesKey)
+            val seriesId = mangaSeriesId(LOCAL_COMIC_SERVER_ID, seriesRemoteId)
+            val chapterKey = if (folderId != null) "$seriesId|$folderId|$relativePath" else "$seriesId|$contentHash"
+            val chapterRemoteId = LocalComicSupport.stableRemoteId(chapterKey)
+            val chapterId = mangaChapterId(LOCAL_COMIC_SERVER_ID, chapterRemoteId)
+
+            val existingSeries = dao.series(seriesId)
+            val existingChapter = dao.chapter(chapterId)
+            val now = System.currentTimeMillis()
+
+            val coverPath = existingSeries?.coverPath?.takeIf { File(it).isFile }
+                ?: extractLocalComicCover(seriesId, destination, format, firstImageEntry)?.path
+
+            val title = epubInspection?.title?.takeIf { folderId == null && it.isNotBlank() } ?: grouping.seriesTitle
+            val author = comicInfo?.writer?.takeIf { it.isNotBlank() }
+                ?: epubInspection?.author?.takeIf { it.isNotBlank() }
+                ?: existingSeries?.author.orEmpty()
+            val artist = comicInfo?.penciller?.takeIf { it.isNotBlank() } ?: existingSeries?.artist.orEmpty()
+            val description = comicInfo?.summary?.takeIf { it.isNotBlank() }
+                ?: epubInspection?.description?.takeIf { it.isNotBlank() }
+                ?: existingSeries?.description.orEmpty()
+            val genres = (comicInfo?.genres?.takeIf { it.isNotEmpty() }
+                ?: epubInspection?.genres?.takeIf { it.isNotEmpty() }
+                ?: existingSeries?.genres.orEmpty())
+            val sourceLabel = "$LOCAL_COMIC_SOURCE_NAME · ${format.label}"
+            val preferredMode = existingSeries?.preferredReaderMode ?: when (comicInfo?.isManga) {
+                true -> MangaReaderMode.PAGED_RTL.name
+                false -> MangaReaderMode.PAGED_LTR.name
+                null -> null
+            }
+
+            val seriesEntity = MangaSeriesEntity(
+                id = seriesId,
+                serverId = LOCAL_COMIC_SERVER_ID,
+                remoteId = seriesRemoteId,
+                title = existingSeries?.title?.takeIf { it.isNotBlank() } ?: title,
+                author = author,
+                artist = artist,
+                description = description,
+                status = "COMPLETED",
+                genresJson = encodeGenresJson(genres),
+                sourceId = LOCAL_COMIC_SOURCE_ID,
+                sourceName = sourceLabel,
+                thumbnailUrl = null,
+                coverPath = coverPath,
+                inLibrary = true,
+                unreadCount = existingSeries?.unreadCount ?: 1,
+                downloadedCount = existingSeries?.downloadedCount ?: 1,
+                totalChapters = existingSeries?.totalChapters ?: 1,
+                lastReadAt = existingSeries?.lastReadAt ?: 0L,
+                latestChapterAt = maxOf(existingSeries?.latestChapterAt ?: 0L, now),
+                preferredReaderMode = preferredMode,
+                searchText = buildMangaSearchText(title, author, artist, genres, sourceLabel),
+                remoteUrl = grouping.seriesKey,
+            )
+            dao.upsertSingleSeries(seriesEntity)
+
+            val chapterEntity = MangaChapterEntity(
+                id = chapterId,
+                seriesId = seriesId,
+                remoteId = chapterRemoteId,
+                name = grouping.chapterName,
+                chapterNumber = grouping.chapterNumber,
+                scanlator = format.label,
+                uploadDate = existingChapter?.uploadDate?.takeIf { it > 0L } ?: now,
+                fetchedAt = existingChapter?.fetchedAt?.takeIf { it > 0L } ?: now,
+                pageCount = pageCount,
+                isRead = existingChapter?.isRead ?: false,
+                isBookmarked = existingChapter?.isBookmarked ?: false,
+                lastPageRead = existingChapter?.lastPageRead ?: 0,
+                lastReadAt = existingChapter?.lastReadAt ?: 0L,
+                localState = MangaChapterEntity.READY,
+                localPath = destination.path,
+                localBytes = destination.length(),
+                serverDownloaded = false,
+                sourceOrder = existingChapter?.sourceOrder ?: 1,
+                remoteUrl = marker,
+            )
+            dao.upsertChapters(listOf(chapterEntity))
+            reindexLocalComicSeriesChapters(seriesId)
+            recomputeSeriesCounts(seriesId)
+            val savedSeries = dao.series(seriesId) ?: seriesEntity
+            val savedChapter = dao.chapter(chapterId) ?: chapterEntity
+            return savedSeries to savedChapter
+        } catch (t: Throwable) {
+            temp.delete()
+            throw t
+        }
+    }
+
+    private suspend fun reindexLocalComicSeriesChapters(seriesId: String) {
+        val chapters = dao.chapters(seriesId)
+        if (chapters.size <= 1) return
+        val ordered = chapters.sortedWith(Comparator { a, b ->
+            LocalComicSupport.naturalCompare(a.name, b.name)
+        })
+        val updated = ordered.mapIndexed { idx, ch -> ch.copy(sourceOrder = idx + 1) }
+        dao.upsertChapters(updated)
+    }
+
+    private suspend fun removeOrphanLocalComicChapter(chapterId: String): String? {
+        val chapter = dao.chapter(chapterId) ?: return null
+        val seriesId = chapter.seriesId
+        dao.deleteChapter(chapterId)
+        val remainingLocalPaths = dao.allSeriesForServer(LOCAL_COMIC_SERVER_ID)
+            .flatMap { dao.chapters(it.id) }
+            .mapNotNullTo(HashSet()) { it.localPath }
+        cleanupComicChapterFiles(chapter, stillReferenced = chapter.localPath in remainingLocalPaths)
+        return seriesId
+    }
+
+    private fun cleanupComicChapterFiles(chapter: MangaChapterEntity, stillReferenced: Boolean = false) {
+        localComicImageEntriesCache.remove(chapter.id)
+        File(pageCacheDirectory, stableHash(chapter.id).take(16)).deleteRecursively()
+        if (stillReferenced) return
+        val path = chapter.localPath ?: return
+        val file = File(path)
+        val comicsRoot = runCatching { localComicsDirectory.canonicalPath }.getOrNull() ?: return
+        val targetPath = runCatching { file.canonicalPath }.getOrNull() ?: return
+        if (targetPath.startsWith(comicsRoot + File.separator)) {
+            file.delete()
+        }
+    }
+
+    private suspend fun cleanupOrUpdateLocalComicSeries(seriesId: String) {
+        val remaining = dao.chapters(seriesId)
+        if (remaining.isEmpty()) {
+            val series = dao.series(seriesId)
+            series?.coverPath?.let { File(it).delete() }
+            dao.deleteCrossRefsForSeries(seriesId)
+            dao.deleteSeries(seriesId)
+        } else {
+            reindexLocalComicSeriesChapters(seriesId)
+            recomputeSeriesCounts(seriesId)
+        }
+    }
+
+    private suspend fun resolveLocalComicChapterPages(chapter: MangaChapterEntity, forceRefresh: Boolean): MangaPageSource {
+        val path = chapter.localPath ?: throw CatalogException("Comic file is missing.")
+        val file = File(path)
+        if (!file.isFile) throw CatalogException("Comic file could not be found on this device.")
+        val marker = chapter.remoteUrl
+        return when (marker) {
+            LOCAL_COMIC_CBZ_MARKER -> {
+                val entries = if (!forceRefresh) localComicImageEntriesCache.get(chapter.id) else null
+                val resolved = entries ?: LocalComicSupport.listCbzImages(file).first.also {
+                    localComicImageEntriesCache.put(chapter.id, it)
+                }
+                MangaPageSource.Remote(resolved.mapIndexed { i, _ -> "local-comic:cbz:$i" })
+            }
+            LOCAL_COMIC_CBR_MARKER -> {
+                val cacheDir = File(pageCacheDirectory, stableHash(chapter.id).take(16))
+                val lock = comicExtractLocks.computeIfAbsent(chapter.id) { Mutex() }
+                val files = lock.withLock {
+                    if (forceRefresh) cacheDir.deleteRecursively()
+                    LocalComicSupport.extractAllCbrImages(file, cacheDir)
+                }
+                MangaPageSource.Local(files)
+            }
+            LOCAL_COMIC_PDF_MARKER -> {
+                val count = countAndroidPdfPages(file)
+                if (count <= 0) throw CatalogException("This PDF has no pages.")
+                MangaPageSource.Remote(List(count) { i -> "local-comic:pdf:$i" })
+            }
+            LOCAL_COMIC_EPUB_IMAGES_MARKER -> {
+                val entries = if (!forceRefresh) localComicImageEntriesCache.get(chapter.id) else null
+                val resolved = entries ?: LocalComicSupport.inspectEpubForManga(file).spineImagePaths.also {
+                    localComicImageEntriesCache.put(chapter.id, it)
+                }
+                if (resolved.isEmpty()) throw CatalogException("No comic images found in this EPUB.")
+                MangaPageSource.Remote(resolved.mapIndexed { i, _ -> "local-comic:epub:$i" })
+            }
+            else -> throw CatalogException("Unsupported local comic format.")
+        }
+    }
+
+    private suspend fun extractLocalComicPageToCache(chapter: MangaChapterEntity, pageIndex: Int, target: File): Long {
+        val file = chapter.localPath?.let(::File)?.takeIf { it.isFile }
+            ?: throw CatalogException("Comic file is missing.")
+        when (chapter.remoteUrl) {
+            LOCAL_COMIC_CBZ_MARKER -> {
+                val entries = localComicImageEntriesCache.get(chapter.id)
+                    ?: LocalComicSupport.listCbzImages(file).first.also { localComicImageEntriesCache.put(chapter.id, it) }
+                val entryName = entries.getOrNull(pageIndex)
+                    ?: throw CatalogException("Page ${pageIndex + 1} not found.")
+                LocalComicSupport.extractCbzEntry(file, entryName, target)
+            }
+            LOCAL_COMIC_EPUB_IMAGES_MARKER -> {
+                val entries = localComicImageEntriesCache.get(chapter.id)
+                    ?: LocalComicSupport.inspectEpubForManga(file).spineImagePaths.also { localComicImageEntriesCache.put(chapter.id, it) }
+                val entryName = entries.getOrNull(pageIndex)
+                    ?: throw CatalogException("Page ${pageIndex + 1} not found.")
+                LocalComicSupport.extractCbzEntry(file, entryName, target)
+            }
+            LOCAL_COMIC_PDF_MARKER -> {
+                val lock = comicPdfRenderLocks.computeIfAbsent(file.path) { Mutex() }
+                lock.withLock {
+                    renderAndroidPdfPageToFile(file, pageIndex, target, maxSide = 1800f)
+                }
+            }
+            else -> throw CatalogException("Unsupported local comic format.")
+        }
+        return target.length()
+    }
+
+    private fun countAndroidPdfPages(pdf: File): Int {
+        val nativeCount = runCatching {
+            val descriptor = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+            renderer.use { it.pageCount }
+        }.getOrNull()
+        if (nativeCount != null && nativeCount > 0) return nativeCount
+        return com.tom_roush.pdfbox.pdmodel.PDDocument.load(pdf).use { it.numberOfPages }
+    }
+
+    private fun renderAndroidPdfPageToFile(pdf: File, pageIndex: Int, target: File, maxSide: Float): File {
+        target.parentFile?.mkdirs()
+        val partial = File(target.parentFile, "${target.name}.part")
+        val descriptor = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (e: Exception) { descriptor.close(); throw e }
+        try {
+            renderer.use { r ->
+                if (pageIndex !in 0 until r.pageCount) throw IOException("Page ${pageIndex + 1} out of range.")
+                r.openPage(pageIndex).use { page ->
+                    val scale = (maxSide / max(page.width, page.height).coerceAtLeast(1)).coerceIn(0.3f, 3.0f)
+                    val w = (page.width * scale).roundToInt().coerceAtLeast(1)
+                    val h = (page.height * scale).roundToInt().coerceAtLeast(1)
+                    val bmp = createBitmap(w, h)
+                    try {
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val fmt = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+                        partial.outputStream().use { bmp.compress(fmt, 88, it) }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+            if (!partial.renameTo(target)) {
+                partial.copyTo(target, overwrite = true)
+                partial.delete()
+            }
+            return target
+        } catch (t: Throwable) {
+            partial.delete()
+            throw t
+        }
+    }
+
+    private fun extractLocalComicCover(
+        seriesId: String,
+        sourceFile: File,
+        format: LocalComicFormat,
+        firstImageEntry: String?,
+    ): File? = runCatching {
+        val target = File(coverDirectory, "comic-${stableHash(seriesId).take(16)}.webp")
+        val raw = File(coverDirectory, "comic-${stableHash(seriesId).take(16)}.raw")
+        val partial = File(coverDirectory, "comic-${stableHash(seriesId).take(16)}.part")
+        try {
+            when (format) {
+                LocalComicFormat.PDF -> {
+                    renderAndroidPdfPageToFile(sourceFile, 0, target, maxSide = 760f)
+                    return@runCatching target.takeIf { it.isFile }
+                }
+                LocalComicFormat.CBZ, LocalComicFormat.EPUB -> {
+                    val entry = firstImageEntry ?: return@runCatching null
+                    LocalComicSupport.extractCbzEntry(sourceFile, entry, raw)
+                }
+                LocalComicFormat.CBR -> {
+                    val entry = firstImageEntry ?: return@runCatching null
+                    LocalComicSupport.extractCbrSingleImage(sourceFile, entry, raw)
+                }
+            }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(raw.path, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
+            var sample = 1
+            while (maxOf(opts.outWidth, opts.outHeight) / sample > 800) sample *= 2
+            opts.inJustDecodeBounds = false
+            opts.inSampleSize = sample
+            val bitmap = BitmapFactory.decodeFile(raw.path, opts) ?: return@runCatching null
+            val fmt = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+            try {
+                partial.outputStream().use { bitmap.compress(fmt, 86, it) }
+            } finally {
+                bitmap.recycle()
+            }
+            if (partial.renameTo(target)) target else null
+        } finally {
+            raw.delete()
+            partial.delete()
+        }
+    }.getOrNull()
+
+    private fun resolveComicDisplayName(uri: Uri): String {
+        val queried = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "Comic"
+    }
+
+    private fun normalizeComicFolderUri(uri: Uri): String {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return uri.toString()
+            val canonical = runCatching { File(path).canonicalFile }.getOrDefault(File(path))
+            return Uri.fromFile(canonical).toString()
+        }
+        return uri.toString()
+    }
+
+    private fun queryComicFolderDisplayName(treeUri: Uri): String? {
+        if (treeUri.scheme.equals("file", ignoreCase = true)) {
+            return treeUri.path?.let { File(it).name }?.takeIf { it.isNotBlank() }
+        }
+        return runCatching {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            context.contentResolver.query(
+                rootDocUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun enumerateComicFolder(treeUri: Uri): List<ScannedComicDoc> {
+        if (treeUri.scheme.equals("file", ignoreCase = true)) {
+            val rootPath = treeUri.path ?: throw IOException(tr("Invalid folder path.", "Ruta de carpeta no válida."))
+            return enumerateFilesystemComicFolder(File(rootPath))
+        }
+        return enumerateSafComicTree(treeUri)
+    }
+
+    private fun enumerateFilesystemComicFolder(rootDir: File): List<ScannedComicDoc> {
+        if (!rootDir.isDirectory || !rootDir.canRead()) {
+            throw IOException(tr("Folder is no longer accessible.", "La carpeta ya no está accesible."))
+        }
+        val results = ArrayList<ScannedComicDoc>()
+        val visitedDirs = HashSet<String>()
+        val queue = ArrayDeque<Triple<File, String, Int>>()
+        val canonicalRoot = runCatching { rootDir.canonicalFile }.getOrDefault(rootDir)
+        visitedDirs += canonicalRoot.path
+        queue.addLast(Triple(canonicalRoot, "", 0))
+
+        while (queue.isNotEmpty() && results.size < LocalFolderSupport.MAX_FILES_PER_FOLDER) {
+            val (dir, relPrefix, depth) = queue.removeFirst()
+            val children = dir.listFiles()?.sortedWith(Comparator { a, b -> LocalComicSupport.naturalCompare(a.name, b.name) }) ?: continue
+            for (child in children) {
+                if (results.size >= LocalFolderSupport.MAX_FILES_PER_FOLDER) break
+                if (child.isDirectory) {
+                    if (depth >= LocalFolderSupport.MAX_SCAN_DEPTH) continue
+                    if (LocalFolderSupport.shouldSkipDirectoryName(child.name)) continue
+                    val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+                    if (visitedDirs.add(canonicalChild.path)) {
+                        val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, child.name)
+                        queue.addLast(Triple(canonicalChild, childRel, depth + 1))
+                    }
+                } else if (child.isFile) {
+                    if (!LocalComicSupport.isSupportedComicFileName(child.name)) continue
+                    val canonicalFile = runCatching { child.canonicalFile }.getOrDefault(child)
+                    val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, child.name)
+                    results += ScannedComicDoc(
+                        sourceUri = Uri.fromFile(canonicalFile).toString(),
+                        displayName = child.name,
+                        relativePath = childRel,
+                        fileSize = canonicalFile.length(),
+                        lastModified = canonicalFile.lastModified(),
+                        openInput = { canonicalFile.inputStream() },
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    private fun enumerateSafComicTree(treeUri: Uri): List<ScannedComicDoc> {
+        val rootDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Exception) {
+            throw IOException(tr("Invalid folder permission.", "Permiso de carpeta no válido."))
+        }
+        val resolver = context.contentResolver
+        val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        try {
+            val probe = resolver.query(
+                rootDocUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            ) ?: throw IOException(tr("Folder is no longer accessible.", "La carpeta ya no está accesible."))
+            probe.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    throw IOException(tr("Folder is no longer accessible.", "La carpeta ya no está accesible."))
+                }
+            }
+        } catch (se: SecurityException) {
+            throw IOException(
+                tr(
+                    "Folder permission expired. Remove and re-add the folder.",
+                    "El permiso de la carpeta ha caducado. Quita la carpeta y vuelve a añadirla.",
+                ),
+                se,
+            )
+        }
+
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        val results = ArrayList<ScannedComicDoc>()
+        val visitedIds = HashSet<String>().apply { add(rootDocId) }
+        val queue = ArrayDeque<Triple<String, String, Int>>()
+        queue.addLast(Triple(rootDocId, "", 0))
+
+        while (queue.isNotEmpty() && results.size < LocalFolderSupport.MAX_FILES_PER_FOLDER) {
+            val (dirDocId, relPrefix, depth) = queue.removeFirst()
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
+            val cursor = try {
+                resolver.query(childrenUri, projection, null, null, null)
+            } catch (se: SecurityException) {
+                if (dirDocId == rootDocId) {
+                    throw IOException(
+                        tr(
+                            "Folder permission expired. Remove and re-add the folder.",
+                            "El permiso de la carpeta ha caducado. Quita la carpeta y vuelve a añadirla.",
+                        ),
+                        se,
+                    )
+                }
+                null
+            } catch (_: Exception) {
+                null
+            } ?: continue
+
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (c.moveToNext() && results.size < LocalFolderSupport.MAX_FILES_PER_FOLDER) {
+                    val childId = if (idIdx >= 0) c.getString(idIdx) else null
+                    val childName = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                    val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                    val lastMod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
+                    if (childId.isNullOrBlank() || childName.isNullOrBlank()) continue
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth >= LocalFolderSupport.MAX_SCAN_DEPTH) continue
+                        if (LocalFolderSupport.shouldSkipDirectoryName(childName)) continue
+                        if (visitedIds.add(childId)) {
+                            val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, childName)
+                            queue.addLast(Triple(childId, childRel, depth + 1))
+                        }
+                    } else if (LocalComicSupport.isSupportedComicFileName(childName, mime)) {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        val childRel = LocalFolderSupport.normalizeRelativePath(relPrefix, childName)
+                        results += ScannedComicDoc(
+                            sourceUri = docUri.toString(),
+                            displayName = childName,
+                            relativePath = childRel,
+                            fileSize = size,
+                            lastModified = lastMod,
+                            openInput = { resolver.openInputStream(docUri) },
+                        )
+                    }
+                }
+            }
+        }
+        results.sortWith(Comparator { a, b -> LocalComicSupport.naturalCompare(a.relativePath, b.relativePath) })
+        return results
     }
 
     companion object {

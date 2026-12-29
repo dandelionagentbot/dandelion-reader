@@ -43,8 +43,14 @@ internal fun MangaSettings(
     onAddLocalRepo: (String, () -> Unit) -> Unit = { _, _ -> },
     onRemoveLocalRepo: (String) -> Unit = {},
     onClearRepoError: () -> Unit = {},
+    comicLocalFolders: List<LocalFolderEntity> = emptyList(),
+    onImportLocalComic: () -> Unit = {},
+    onAddComicFolder: () -> Unit = {},
+    onRemoveComicFolder: (String) -> Unit = {},
+    onRescanComicFolders: () -> Unit = {},
 ) {
     val lang = LocalAppLanguage.current
+    var confirmRemoveComicFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
     DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
     DesktopSettingsSwitchRow(
         t("Incognito mode", "Modo incógnito"),
@@ -114,6 +120,96 @@ internal fun MangaSettings(
             ShelfSettings(p, change, categories, library, repo, localMode = false)
             MangaServerActions(repo, server.id, categories.firstOrNull { it.id == selectedShelf })
         }
+    }
+
+    DesktopSectionLabel(t("Local comics & folders", "Cómics y carpetas locales"))
+    if (comicLocalFolders.isEmpty()) {
+        Text(
+            t(
+                "Import CBZ, CBR, PDF, or EPUB comics directly, or add a folder to scan subfolders automatically when refreshing.",
+                "Importa cómics CBZ, CBR, PDF o EPUB directamente, o añade una carpeta para escanear subcarpetas automáticamente al actualizar.",
+            ),
+            color = Ink.Muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(4.dp))
+    } else {
+        comicLocalFolders.forEach { folder ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(folder.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sub = folder.lastError ?: listOf(
+                        LocalComicSupport.formatComicCount(folder.bookCount, lang),
+                        folder.pathLabel,
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    Text(
+                        sub,
+                        color = if (folder.lastError != null) Ink.Error else Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { app.dandelion.reader.desktop.WindowsPlatform.openInFileManager(java.io.File(folder.uri)) }) {
+                    Icon(Symbols.Export, t("Open folder", "Abrir carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = { confirmRemoveComicFolder = folder }) {
+                    Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+    }
+    DesktopActionRow(
+        t("Import local comic", "Importar cómic local"),
+        Symbols.File,
+        t("Open CBZ, CBR, PDF, or EPUB files from this computer", "Abre archivos CBZ, CBR, PDF o EPUB desde este ordenador"),
+        onClick = onImportLocalComic,
+    )
+    DesktopActionRow(
+        t("Add local comic folder", "Añadir carpeta local de cómics"),
+        Symbols.FolderAdd,
+        t("Scan a folder and subfolders for CBZ, CBR, PDF & EPUB", "Escanea una carpeta y subcarpetas con CBZ, CBR, PDF y EPUB"),
+        onClick = onAddComicFolder,
+    )
+    if (comicLocalFolders.isNotEmpty()) {
+        DesktopActionRow(
+            t("Rescan comic folders", "Reescanear carpetas de cómics"),
+            Symbols.Refresh,
+            t("Also runs when clicking Refresh in Library", "También se ejecuta al pulsar Actualizar en la Biblioteca"),
+            onClick = onRescanComicFolders,
+        )
+    }
+
+    confirmRemoveComicFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveComicFolder = null },
+            title = { Text(t("Remove comic folder?", "¿Quitar carpeta de cómics?")) },
+            text = {
+                Text(
+                    t(
+                        "Remove \"${folder.displayName}\" from Dandelion Reader? Comics from this folder will be removed from your library, while the original files on disk remain untouched.",
+                        "¿Quitar \"${folder.displayName}\" de Dandelion Reader? Los cómics de esta carpeta se eliminarán de tu biblioteca, mientras los archivos originales en disco permanecerán intactos.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveComicFolder = null
+                        onRemoveComicFolder(folder.id)
+                    },
+                ) { Text(t("Remove", "Quitar"), color = Ink.Error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveComicFolder = null }) { Text(t("Cancel", "Cancelar")) }
+            },
+        )
     }
     DesktopSectionLabel(t("Reader background", "Fondo del lector"))
     CleanSegmentedTray(MangaBackground.entries, p.mangaReaderBackground, { SharedLabels.mangaBackground(it.name, lang) },

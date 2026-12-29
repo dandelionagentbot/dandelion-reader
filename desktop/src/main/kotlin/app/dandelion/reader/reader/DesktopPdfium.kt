@@ -273,6 +273,62 @@ internal object DesktopPdfium {
             }
         }
 
+        /**
+         * Renders [pageIndex] directly to a PNG file on disk (scaled to fit within [maxEdge] pixels).
+         * Used for on-demand rendering of local PDF comic pages in Manga mode.
+         */
+        fun renderPageToPng(pageIndex: Int, maxEdge: Int, target: File): Boolean = synchronized(pdfiumLock) {
+            if (closed || handle == null || pageIndex !in 0 until pageCount) return false
+            val page = getOrLoadPageLocked(pageIndex) ?: return false
+            val pageW = native.FPDF_GetPageWidthF(page).coerceAtLeast(1f)
+            val pageH = native.FPDF_GetPageHeightF(page).coerceAtLeast(1f)
+            val scale = (maxEdge.toFloat() / max(pageW, pageH)).coerceIn(0.25f, 4.0f)
+            val outW = (pageW * scale).roundToInt().coerceAtLeast(1)
+            val outH = (pageH * scale).roundToInt().coerceAtLeast(1)
+            val bmp = native.FPDFBitmap_CreateEx(outW, outH, FPDF_BITMAP_BGRA, null, 0) ?: return false
+            try {
+                native.FPDFBitmap_FillRect(bmp, 0, 0, outW, outH, 0xFFFFFFFFL)
+                native.FPDF_RenderPageBitmap(bmp, page, 0, 0, outW, outH, 0, FPDF_ANNOT)
+                val buf = native.FPDFBitmap_GetBuffer(bmp) ?: return false
+                val stride = native.FPDFBitmap_GetStride(bmp)
+                val rowBytes = outW * 4
+                val pixels = if (stride == rowBytes) {
+                    buf.getByteArray(0, rowBytes * outH)
+                } else {
+                    val packed = ByteArray(rowBytes * outH)
+                    for (y in 0 until outH) {
+                        buf.read(y.toLong() * stride, packed, y * rowBytes, rowBytes)
+                    }
+                    packed
+                }
+                val info = ImageInfo(ColorInfo(ColorType.BGRA_8888, ColorAlphaType.OPAQUE, null), outW, outH)
+                val skiaBitmap = SkiaBitmap()
+                try {
+                    if (!skiaBitmap.installPixels(info, pixels, rowBytes)) return false
+                    skiaBitmap.setImmutable()
+                    val skiaImage = org.jetbrains.skia.Image.makeFromBitmap(skiaBitmap)
+                    try {
+                        val encoded = skiaImage.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG) ?: return false
+                        target.parentFile?.mkdirs()
+                        val part = File(target.parentFile, "${target.name}.part")
+                        try {
+                            part.writeBytes(encoded.bytes)
+                            Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        } finally {
+                            part.delete()
+                        }
+                        true
+                    } finally {
+                        skiaImage.close()
+                    }
+                } finally {
+                    skiaBitmap.close()
+                }
+            } finally {
+                native.FPDFBitmap_Destroy(bmp)
+            }
+        }
+
         override fun close() {
             synchronized(pdfiumLock) {
                 if (closed) return

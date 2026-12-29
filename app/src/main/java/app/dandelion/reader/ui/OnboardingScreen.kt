@@ -29,6 +29,7 @@ fun OnboardingScreen(
     onConnectCalibre: () -> Unit,
     onConnectSuwayomi: () -> Unit,
     onOpenLocalPdf: () -> Unit,
+    onAddLocalFolder: () -> Unit = {},
     onConnectShelfmark: () -> Unit,
 ) {
     Box(
@@ -102,6 +103,17 @@ fun OnboardingScreen(
                 ),
                 accent = false,
                 onClick = onOpenLocalPdf,
+            )
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            OnboardingOptionRow(
+                icon = Symbols.Folder,
+                title = t("Local folder", "Carpeta local"),
+                subtitle = t(
+                    "Add a folder and scan subfolders for PDFs & EPUBs — pull down to update",
+                    "Añade una carpeta y escanea subcarpetas con PDF y EPUB; desliza para actualizar",
+                ),
+                accent = false,
+                onClick = onAddLocalFolder,
             )
             HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
 
