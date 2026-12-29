@@ -1070,11 +1070,11 @@ object PdfDocumentTools {
             doc.use { pdDoc ->
                 if (pageIndex !in 0 until pdDoc.numberOfPages) return@use ""
                 val pdPage = pdDoc.getPage(pageIndex)
-                val box = pdPage.cropBox ?: pdPage.mediaBox
+                val cropBox = pdPage.cropBox ?: pdPage.mediaBox
                 val rotation = ((pdPage.rotation % 360) + 360) % 360
                 val rotated = rotation == 90 || rotation == 270
-                val pageW = (if (rotated) box.height else box.width).coerceAtLeast(1f)
-                val pageH = (if (rotated) box.width else box.height).coerceAtLeast(1f)
+                val pageW = (if (rotated) cropBox.height else cropBox.width).coerceAtLeast(1f)
+                val pageH = (if (rotated) cropBox.width else cropBox.height).coerceAtLeast(1f)
                 val spans = ArrayList<PdfMathGlyphSpan>()
                 val stripper = object : PDFTextStripper() {
                     init {
@@ -1088,9 +1088,14 @@ object PdfDocumentTools {
                         for (tp in textPositions) {
                             val ch = tp.unicode ?: continue
                             if (ch.isEmpty()) continue
-                            val x0 = (tp.xDirAdj / pageW).coerceIn(0f, 1f)
-                            val x1 = ((tp.xDirAdj + tp.widthDirAdj) / pageW).coerceIn(x0, 1f)
-                            val yBase = (tp.yDirAdj / pageH).coerceIn(0f, 1f)
+                            // PDFBox PDFTextStripper expresses xDirAdj/yDirAdj relative to cropBox's visual origin.
+                            val rawX0 = tp.xDirAdj / pageW
+                            val rawX1 = (tp.xDirAdj + tp.widthDirAdj) / pageW
+                            val rawY = tp.yDirAdj / pageH
+                            if (rawX1 < -0.02f || rawX0 > 1.02f || rawY < -0.02f || rawY > 1.05f) continue
+                            val x0 = rawX0.coerceIn(0f, 1f)
+                            val x1 = rawX1.coerceIn(x0, 1f)
+                            val yBase = rawY.coerceIn(0f, 1f)
                             val sz = tp.fontSizeInPt.takeIf { it > 0.5f } ?: tp.fontSize.coerceAtLeast(1f)
                             val fontName = runCatching { tp.font?.name.orEmpty() }.getOrDefault("")
                             spans += PdfMathGlyphSpan(

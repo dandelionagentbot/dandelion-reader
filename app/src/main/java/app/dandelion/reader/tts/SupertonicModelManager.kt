@@ -212,7 +212,7 @@ class SupertonicModelManager(
                 if (part.exists()) part.delete()
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "DandelionReader/3.13.0")
+                    .header("User-Agent", "DandelionReader/3.13.1")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
