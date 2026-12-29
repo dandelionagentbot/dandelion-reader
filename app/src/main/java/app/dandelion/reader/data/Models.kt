@@ -212,6 +212,34 @@ fun effectiveBookShelfId(shelves: List<BookShelfEntity>, selectedShelfId: String
     return selectedShelfId.takeIf { id -> shelves.any { it.id == id } }
 }
 
+@Entity(tableName = "local_folders")
+data class LocalFolderEntity(
+    @PrimaryKey val id: String,
+    val uri: String,
+    val displayName: String,
+    val pathLabel: String = "",
+    val addedAt: Long = 0L,
+    val lastScannedAt: Long = 0L,
+    val bookCount: Int = 0,
+    val lastError: String? = null,
+    val scope: String = LOCAL_FOLDER_SCOPE_BOOKS,
+)
+
+@Entity(
+    tableName = "local_folder_entries",
+    primaryKeys = ["folderId", "sourceUri"],
+    indices = [Index("folderId"), Index("bookId")],
+)
+data class LocalFolderEntryEntity(
+    val folderId: String,
+    val sourceUri: String,
+    val bookId: String,
+    val relativePath: String = "",
+    val fileSize: Long = 0L,
+    val lastModified: Long = 0L,
+    val scannedAt: Long = 0L,
+)
+
 @Entity(
     tableName = "reading_sessions",
     indices = [Index("bookId"), Index("endedAt"), Index("dayKey")],

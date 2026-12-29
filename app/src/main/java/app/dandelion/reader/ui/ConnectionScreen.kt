@@ -60,6 +60,7 @@ fun ConnectionScreen(
     onTestConnection: ((List<RouteDraft>, String, String) -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     onOpenLocalPdf: (() -> Unit)? = null,
+    onAddLocalFolder: (() -> Unit)? = null,
     onConnectShelfmark: (() -> Unit)? = null,
     onSwitchToManga: (() -> Unit)? = null,
     mangaLocalMode: Boolean = true,
@@ -248,6 +249,21 @@ fun ConnectionScreen(
                     Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Accent)
                     Spacer(Modifier.width(10.dp))
                     Text(t("Open a local PDF", "Abrir un PDF local"), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            if (existing == null && !isAdding && onAddLocalFolder != null) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onAddLocalFolder,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(.5.dp, Ink.Line),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Accent),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                ) {
+                    Icon(Symbols.FolderAdd, null, Modifier.size(18.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(10.dp))
+                    Text(t("Add a local folder", "Añadir una carpeta local"), style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (existing == null && !isAdding && onConnectShelfmark != null) {

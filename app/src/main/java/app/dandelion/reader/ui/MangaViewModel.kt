@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
@@ -119,6 +120,14 @@ data class MangaDetailUi(
     val chapterFilter: ChapterFilterMode = ChapterFilterMode.ALL,
 )
 
+data class LocalEpubComicLaunch(
+    val seriesId: String,
+    val title: String,
+    val author: String,
+    val chapterId: String,
+    val filePath: String,
+)
+
 data class MangaMigrationState(
     val sourceSeries: MangaSeriesEntity,
     val sourceChapterCount: Int = 0,
@@ -153,6 +162,10 @@ class MangaViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val localRepos = repository.localRepos
+    val localComicFolders: StateFlow<List<LocalFolderEntity>> = repository.libraryDao
+        .observeLocalFolders(LOCAL_FOLDER_SCOPE_MANGA)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val importingLocalComic = MutableStateFlow(false)
     val repoBusy = MutableStateFlow(false)
     val repoError = MutableStateFlow<String?>(null)
     val activeMangaScopeId: StateFlow<String?> = combine(localMode, connection) { isLocal, conn ->
@@ -164,6 +177,7 @@ class MangaViewModel(
     val connectionTestResult = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
     val openChapter = MutableStateFlow<Pair<String, String>?>(null) // seriesId to chapterId
+    val openEpubComic = MutableStateFlow<LocalEpubComicLaunch?>(null)
 
     val editingConnection = saved.getStateFlow("mangaEditingConnection", false)
     val addingServer = saved.getStateFlow("mangaAddingServer", false)
@@ -229,7 +243,7 @@ class MangaViewModel(
         if (scopeId == null) flowOf(emptyList()) else repository.dao.observeCategories(scopeId)
     }
     private val seriesFlow = activeMangaScopeId.flatMapLatest { scopeId ->
-        if (scopeId == null) flowOf(emptyList()) else repository.dao.observeLibrarySeries(scopeId)
+        if (scopeId == null) repository.dao.observeLocalComicSeries() else repository.dao.observeLibrarySeries(scopeId)
     }
     private val crossRefsFlow = activeMangaScopeId.flatMapLatest { scopeId ->
         if (scopeId == null) flowOf(emptyList()) else repository.dao.observeCategoryCrossRefs(scopeId)
@@ -1268,8 +1282,7 @@ class MangaViewModel(
             }
             val next = chapters.firstOrNull { !it.isRead } ?: chapters.lastOrNull()
             if (next != null) {
-                repository.prewarmChapter(next.id, warmPageCount = 3)
-                openChapter.value = seriesId to next.id
+                launchChapterEntity(series, next)
             } else {
                 openSeriesDetail(seriesId)
             }
@@ -1277,8 +1290,127 @@ class MangaViewModel(
     }
 
     fun openChapterInReader(seriesId: String, chapterId: String) {
-        repository.prewarmChapter(chapterId, warmPageCount = 3)
-        openChapter.value = seriesId to chapterId
+        viewModelScope.launch {
+            val (series, chapter) = withContext(Dispatchers.IO) {
+                repository.dao.series(seriesId) to repository.dao.chapter(chapterId)
+            }
+            if (chapter != null) {
+                launchChapterEntity(series, chapter)
+            } else {
+                repository.prewarmChapter(chapterId, warmPageCount = 3)
+                openChapter.value = seriesId to chapterId
+            }
+        }
+    }
+
+    private fun launchChapterEntity(series: MangaSeriesEntity?, chapter: MangaChapterEntity) {
+        if (chapter.isLocalComicEpubText && !chapter.localPath.isNullOrBlank()) {
+            openEpubComic.value = LocalEpubComicLaunch(
+                seriesId = chapter.seriesId,
+                title = series?.title?.ifBlank { chapter.name } ?: chapter.name,
+                author = series?.author.orEmpty(),
+                chapterId = chapter.id,
+                filePath = chapter.localPath,
+            )
+        } else {
+            repository.prewarmChapter(chapter.id, warmPageCount = 3)
+            openChapter.value = chapter.seriesId to chapter.id
+        }
+    }
+
+    fun importLocalComics(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            importingLocalComic.value = true
+            var imported = 0
+            var lastPair: Pair<MangaSeriesEntity, MangaChapterEntity>? = null
+            var lastErr: String? = null
+            try {
+                for (uri in uris) {
+                    try {
+                        lastPair = repository.importLocalComic(uri)
+                        imported++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastErr = e.message?.takeIf { it.isNotBlank() } ?: LibraryRepository.userMessage(e)
+                    }
+                }
+                if (imported > 0) {
+                    if (uris.size == 1 && lastPair != null) {
+                        launchChapterEntity(lastPair.first, lastPair.second)
+                    } else {
+                        message.value = if (lastErr == null) {
+                            if (imported == 1) tr("Imported 1 comic", "1 cómic importado")
+                            else tr("Imported $imported comics", "$imported cómics importados")
+                        } else {
+                            tr("Imported $imported comics (some failed: $lastErr)", "$imported cómics importados (algunos fallaron: $lastErr)")
+                        }
+                    }
+                } else if (lastErr != null) {
+                    message.value = lastErr
+                }
+            } finally {
+                importingLocalComic.value = false
+            }
+        }
+    }
+
+    fun addLocalComicFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            importingLocalComic.value = true
+            try {
+                val (folder, summary) = repository.addLocalComicFolder(treeUri)
+                message.value = LocalComicSupport.formatAddComicFolderMessage(folder.displayName, summary)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = e.message?.takeIf { it.isNotBlank() } ?: LibraryRepository.userMessage(e)
+            } finally {
+                importingLocalComic.value = false
+            }
+        }
+    }
+
+    fun removeLocalComicFolder(folderId: String) {
+        viewModelScope.launch {
+            try {
+                repository.removeLocalComicFolder(folderId)
+                message.value = tr("Removed comic folder", "Carpeta de cómics eliminada")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun rescanLocalComicFolders() {
+        viewModelScope.launch {
+            try {
+                val summary = repository.scanLocalComicFolders()
+                message.value = LocalFolderSupport.formatRescanSummaryMessage(summary)
+                    ?: tr("Local comic folders are up to date", "Las carpetas de cómics locales están al día")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
+    }
+
+    fun removeLocalComicSeries(seriesId: String) {
+        viewModelScope.launch {
+            try {
+                repository.removeLocalComicSeries(seriesId)
+                if (activeDetailSeriesId.value == seriesId) activeDetailSeriesId.value = null
+                message.value = tr("Removed local comic", "Cómic local eliminado")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.value = LibraryRepository.userMessage(e)
+            }
+        }
     }
 
     fun markChaptersRead(seriesId: String, chapterIds: List<String>, isRead: Boolean) {

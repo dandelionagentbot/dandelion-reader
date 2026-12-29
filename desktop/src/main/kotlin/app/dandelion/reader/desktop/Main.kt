@@ -61,9 +61,9 @@ fun main(args: Array<String>) {
         recordStartupCrash(throwable)
     }
 
-    val cliPdfs = args
-        .mapNotNull(::resolveCliBookFile)
-        .filter { it.isFile && it.extension.lowercase() in setOf("pdf", "epub") }
+    val cliFiles = args.mapNotNull(::resolveCliBookFile).filter { it.isFile }
+    val cliPdfs = cliFiles.filter { it.extension.lowercase() in setOf("pdf", "epub") }
+    val cliComics = cliFiles.filter { it.extension.lowercase() in setOf("cbz", "cbr") }
 
     val container = try {
         DesktopAppContainer()
@@ -109,10 +109,24 @@ fun main(args: Array<String>) {
                                 evt.acceptDrop(DnDConstants.ACTION_COPY)
                                 @Suppress("UNCHECKED_CAST")
                                 val dropped = evt.transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
-                                val pdfs = dropped.orEmpty().filter { it.isFile && it.extension.lowercase() in setOf("pdf", "epub") }
+                                val items = dropped.orEmpty()
+                                val inManga = container.preferences.current.appMode == app.dandelion.reader.data.AppMode.MANGA
                                 scope.launch {
-                                    for (pdf in pdfs) {
-                                        container.libraryRepo.importLocalPdf(pdf)
+                                    for (item in items) {
+                                        when {
+                                            item.isDirectory -> {
+                                                if (inManga) container.mangaRepo.addLocalComicFolder(item)
+                                                else container.libraryRepo.addLocalFolder(item)
+                                            }
+                                            item.isFile -> {
+                                                val ext = item.extension.lowercase()
+                                                when {
+                                                    ext in setOf("cbz", "cbr") -> container.mangaRepo.importLocalComic(item)
+                                                    ext in setOf("pdf", "epub") && inManga -> container.mangaRepo.importLocalComic(item)
+                                                    ext in setOf("pdf", "epub") -> container.libraryRepo.importLocalPdf(item)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 evt.dropComplete(true)
@@ -126,6 +140,7 @@ fun main(args: Array<String>) {
                 DandelionDesktopApp(
                     container = container,
                     initialPdfFiles = cliPdfs,
+                    initialComicFiles = cliComics,
                     onToggleFullscreen = {
                         windowState.placement = if (windowState.placement == WindowPlacement.Fullscreen) {
                             WindowPlacement.Floating

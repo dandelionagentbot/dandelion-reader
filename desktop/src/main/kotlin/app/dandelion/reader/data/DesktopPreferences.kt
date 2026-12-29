@@ -35,6 +35,9 @@ enum class SidebarItemId(
     ACTION_SYNC("Refresh", SidebarSection.ACTIONS),
     ACTION_FILTERS("Filter", SidebarSection.ACTIONS),
     ACTION_IMPORT_PDF("Open local book", SidebarSection.ACTIONS, booksOnly = true),
+    ACTION_ADD_FOLDER("Add local folder", SidebarSection.ACTIONS, booksOnly = true),
+    ACTION_IMPORT_COMIC("Import local comic", SidebarSection.ACTIONS, mangaOnly = true),
+    ACTION_ADD_COMIC_FOLDER("Add comic folder", SidebarSection.ACTIONS, mangaOnly = true),
     ACTION_INCOGNITO("Incognito", SidebarSection.ACTIONS, mangaOnly = true),
     ACTION_OPEN_DOWNLOADS("Downloads folder", SidebarSection.ACTIONS),
 

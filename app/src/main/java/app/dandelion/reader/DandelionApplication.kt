@@ -40,6 +40,7 @@ class DandelionApplication : Application(), SingletonImageLoader.Factory {
                 LibraryDatabase.MIGRATION_9_10,
                 LibraryDatabase.MIGRATION_10_11,
                 LibraryDatabase.MIGRATION_11_12,
+                LibraryDatabase.MIGRATION_12_13,
             )
             .build()
     }

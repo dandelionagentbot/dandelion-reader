@@ -336,6 +336,9 @@ class DesktopCovers(
     }
 
     fun peekManga(series: MangaSeriesEntity): ImageBitmap? {
+        if (series.isLocalComic) {
+            return series.coverPath?.let { path -> getMem("path:$path", File(path)) }
+        }
         val key = mangaKey(series)
         return getMem(key, cacheFile(key))
     }
@@ -421,6 +424,7 @@ class DesktopCovers(
     }
 
     internal suspend fun prefetch(series: MangaSeriesEntity, client: SuwayomiClient?): Boolean {
+        if (series.isLocalComic) return false
         if (present(mangaKey(series), series.coverPath)) return false
         return prefetchFile(
             key = mangaKey(series),
@@ -509,6 +513,14 @@ class DesktopCovers(
     }
 
     suspend fun manga(series: MangaSeriesEntity, client: SuwayomiClient?): ImageBitmap? {
+        if (series.isLocalComic) {
+            val path = series.coverPath ?: return null
+            val f = File(path)
+            getMem("path:$path", f)?.let { return it }
+            return withContext(Dispatchers.IO) {
+                runCatching { f.coverBitmap() }.getOrNull()?.let { putMem("path:$path", f, it) }
+            }
+        }
         if (series.isLocalManga) {
             val url = series.thumbnailUrl?.takeIf { it.isNotBlank() }
             if (url == null) {

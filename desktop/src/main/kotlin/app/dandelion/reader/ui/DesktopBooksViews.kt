@@ -99,14 +99,18 @@ fun DesktopBooksWorkspace(
     shelves: List<BookShelfEntity> = emptyList(),
     shelfCrossRefs: List<BookShelfCrossRef> = emptyList(),
     selectedShelfId: String? = null,
+    localFolders: List<LocalFolderEntity> = emptyList(),
+    folderSourceByBookId: Map<String, String> = emptyMap(),
     filter: DesktopBookFilter,
     preferences: DesktopAppPreferences,
     syncing: Boolean,
     syncError: String?,
+    syncMessage: String? = null,
     downloadsDirLabel: String,
     showFilterInspector: Boolean,
     selectedBookId: String?,
     onSelectShelf: (String?) -> Unit = {},
+    onDismissSyncMessage: () -> Unit = {},
     onFilterChange: (DesktopBookFilter) -> Unit,
     onUpdatePreferences: ((DesktopAppPreferences) -> DesktopAppPreferences) -> Unit,
     onSelectBook: (String?) -> Unit,
@@ -121,6 +125,7 @@ fun DesktopBooksWorkspace(
     onUpdateLocalMetadata: (String, String, List<String>, String, List<String>, String, String?) -> Unit,
     onRefreshLocalMetadata: (String) -> Unit = {},
     onImportPdf: () -> Unit,
+    onAddLocalFolder: () -> Unit = {},
 ) {
     val effectiveShelfId = remember(shelves, selectedShelfId) { effectiveBookShelfId(shelves, selectedShelfId) }
     val selectedShelf = remember(shelves, effectiveShelfId) { effectiveShelfId?.let { id -> shelves.firstOrNull { it.id == id } } }
@@ -248,6 +253,30 @@ fun DesktopBooksWorkspace(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     }
+                } else if (!syncMessage.isNullOrBlank()) {
+                    Surface(
+                        color = Ink.Surface,
+                        border = BorderStroke(0.75.dp, Ink.Accent.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = syncMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Text,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = onDismissSyncMessage, modifier = Modifier.size(24.dp)) {
+                                Icon(Symbols.Close, t("Dismiss", "Cerrar"), tint = Ink.Muted, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
                 }
 
             if (visibleBooks.isEmpty()) {
@@ -266,9 +295,13 @@ fun DesktopBooksWorkspace(
                         )
                         Text(
                             text = when {
+                                allBooks.isEmpty() && localFolders.isNotEmpty() -> t(
+                                    "No PDF or EPUB files found in your local folders yet. Click Refresh to rescan.",
+                                    "Aún no se han encontrado archivos PDF ni EPUB en tus carpetas locales. Pulsa Actualizar para reescanear.",
+                                )
                                 allBooks.isEmpty() -> t(
-                                    "Connect a Calibre-Web server or import local PDF/EPUB books from the left column.",
-                                    "Conecta un servidor Calibre-Web o importa archivos PDF/EPUB locales desde la columna izquierda.",
+                                    "Connect a Calibre-Web server, add a local folder, or import PDF/EPUB files from the left column.",
+                                    "Conecta un servidor Calibre-Web, añade una carpeta local o importa archivos PDF/EPUB desde la columna izquierda.",
                                 )
                                 isEmptyShelf && destination == DesktopDestination.BOOKS_READING -> t(
                                     "No books in progress on \"${selectedShelf!!.name}\".",
@@ -292,14 +325,24 @@ fun DesktopBooksWorkspace(
                         )
                         if (allBooks.isEmpty()) {
                             Spacer(Modifier.height(6.dp))
-                            Button(
-                                onClick = onImportPdf,
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                            ) {
-                                Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(t("Import Local Book", "Importar libro local"))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = onAddLocalFolder,
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
+                                ) {
+                                    Icon(Symbols.FolderAdd, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(t("Add Local Folder", "Añadir carpeta local"))
+                                }
+                                OutlinedButton(
+                                    onClick = onImportPdf,
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(t("Import Local Book", "Importar libro local"))
+                                }
                             }
                         } else if (isEmptyShelf) {
                             Spacer(Modifier.height(6.dp))
@@ -393,6 +436,7 @@ fun DesktopBooksWorkspace(
                 widthDp = detailWidthDp,
                 item = selectedBook,
                 shelves = shelvesByBookId[selectedBook.book.id].orEmpty(),
+                folderSource = folderSourceByBookId[selectedBook.book.id],
                 onOpen = { onOpenBook(selectedBook) },
                 onExport = { onExportBook(selectedBook) },
                 onDownload = { fmt -> onDownloadBook(selectedBook.book, fmt) },
@@ -560,6 +604,7 @@ private fun BookDetailInspectorPanel(
     widthDp: Float,
     item: LibraryBook,
     shelves: List<BookShelfEntity> = emptyList(),
+    folderSource: String? = null,
     onOpen: () -> Unit,
     onExport: () -> Unit,
     onDownload: (BookFormat) -> Unit,
@@ -636,6 +681,21 @@ private fun BookDetailInspectorPanel(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (!folderSource.isNullOrBlank()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Symbols.Folder, null, tint = Ink.Muted, modifier = Modifier.size(13.dp))
+                            Text(
+                                folderSource,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     val sizeBytes = activeFormat.bytes(book)
                     if (book.formats.isNotEmpty() || sizeBytes > 0L) {

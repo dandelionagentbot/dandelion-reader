@@ -36,6 +36,10 @@ data class EpubReaderDocument(val book: BookEntity, val epub: EpubBook)
 class ReaderViewModel(application: Application, saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application as DandelionApplication
     private val id: String = saved.get<String>("bookId").orEmpty()
+    private val comicFilePath: String? = saved.get<String>("comicFilePath")?.takeIf { it.isNotBlank() }
+    private val comicMangaChapterId: String? = saved.get<String>("mangaChapterId")?.takeIf { it.isNotBlank() }
+    private val comicTitleOverride: String? = saved.get<String>("comicTitle")?.takeIf { it.isNotBlank() }
+    private val comicAuthorOverride: String? = saved.get<String>("comicAuthor")?.takeIf { it.isNotBlank() }
     val document = MutableStateFlow<ReaderDocument?>(null)
     val epubDocument = MutableStateFlow<EpubReaderDocument?>(null)
     val progress = MutableStateFlow(ReadingProgress(id, started = false))
@@ -145,15 +149,28 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
             if (password != null) unlocking.value = true
             app.initialized.await()
             if (bookTitle.value.isBlank()) {
-                withContext(Dispatchers.IO) { app.repository.dao.book(id)?.title }?.let { bookTitle.value = it }
+                val initialTitle = comicTitleOverride ?: withContext(Dispatchers.IO) { app.repository.dao.book(id)?.title }
+                initialTitle?.let { bookTitle.value = it }
             }
             var opened: PdfEngine? = null
             var openedEpub: EpubBook? = null
             try {
-                val localFile = withContext(Dispatchers.IO) { app.repository.localPdf(id) }
+                val localFile = comicFilePath?.let(::File)?.takeIf { it.isFile }
+                    ?: withContext(Dispatchers.IO) { app.repository.localPdf(id) }
                 if (localFile != null && BookFormat.fromPath(localFile.path) == BookFormat.EPUB) {
-                    val book = withContext(Dispatchers.IO) { app.repository.dao.book(id) }
-                        ?: throw IllegalArgumentException("This book is no longer in your library.")
+                    val book = if (comicFilePath != null) {
+                        BookEntity(
+                            id = id,
+                            libraryKey = LOCAL_COMIC_SERVER_ID,
+                            remoteId = id,
+                            title = comicTitleOverride ?: localFile.nameWithoutExtension,
+                            authors = listOfNotNull(comicAuthorOverride),
+                            formats = listOf("EPUB"),
+                        )
+                    } else {
+                        withContext(Dispatchers.IO) { app.repository.dao.book(id) }
+                            ?: throw IllegalArgumentException("This book is no longer in your library.")
+                    }
                     val old = withContext(Dispatchers.IO) { app.repository.dao.progress(id) }
                     val prefs = app.preferences.values.first()
                     val epub = withContext(Dispatchers.IO) { EpubBook.open(localFile) }
@@ -849,7 +866,20 @@ class ReaderViewModel(application: Application, saved: SavedStateHandle) : Andro
 
     fun persist() {
         if (!progress.value.started || progress.value.pageCount <= 0) return
-        app.repository.saveProgress(progress.value)
+        val snap = progress.value
+        app.repository.saveProgress(snap)
+        val mangaChId = comicMangaChapterId
+        if (mangaChId != null) {
+            app.applicationScope.launch(Dispatchers.IO) {
+                runCatching {
+                    app.mangaRepository.updateChapterProgress(
+                        chapterId = mangaChId,
+                        isRead = snap.finished,
+                        lastPageRead = snap.page,
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {

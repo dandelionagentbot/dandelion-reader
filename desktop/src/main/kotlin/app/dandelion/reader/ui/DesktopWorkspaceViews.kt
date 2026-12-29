@@ -232,6 +232,16 @@ fun DesktopSettingsView(
     onOpenLeftColumnCustomizer: () -> Unit,
     onOpenServers: () -> Unit,
     onImportPdf: () -> Unit,
+    bookLocalFolders: List<LocalFolderEntity> = emptyList(),
+    onAddBookFolder: () -> Unit = {},
+    onRemoveBookFolder: (String) -> Unit = {},
+    onRescanBookFolders: () -> Unit = {},
+    mangaLocalFolders: List<LocalFolderEntity> = emptyList(),
+    onImportLocalComic: () -> Unit = {},
+    onAddComicFolder: () -> Unit = {},
+    onRemoveComicFolder: (String) -> Unit = {},
+    onRescanComicFolders: () -> Unit = {},
+    initialScrollPx: Int = 0,
     onOpenHistory: () -> Unit = {},
     onOpenShelfmark: () -> Unit = onOpenServers,
     categories: List<MangaCategoryEntity> = emptyList(),
@@ -249,8 +259,9 @@ fun DesktopSettingsView(
 ) {
     val manga = preferences.appMode == AppMode.MANGA
     val folder = if (manga) paths.mangaDownloadDir else paths.booksDownloadDir
-    val scroll = key(manga) { rememberScrollState() }
+    val scroll = key(manga, initialScrollPx) { rememberScrollState(initialScrollPx) }
     var showOpenRouterDialog by remember { mutableStateOf(initialShowOpenRouterDialog) }
+    var confirmRemoveBookFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
     Box(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
     Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
         DesktopWorkspaceHeader(
@@ -285,6 +296,11 @@ fun DesktopSettingsView(
                         onAddLocalRepo = onAddLocalRepo,
                         onRemoveLocalRepo = onRemoveLocalRepo,
                         onClearRepoError = onClearRepoError,
+                        comicLocalFolders = mangaLocalFolders,
+                        onImportLocalComic = onImportLocalComic,
+                        onAddComicFolder = onAddComicFolder,
+                        onRemoveComicFolder = onRemoveComicFolder,
+                        onRescanComicFolders = onRescanComicFolders,
                     )
                 }
             } else {
@@ -326,6 +342,65 @@ fun DesktopSettingsView(
                 DesktopActionRow(t("Open local book", "Abrir libro local"), Symbols.File, onClick = onImportPdf)
                 DesktopActionRow(t("Configure Shelfmark", "Configurar Shelfmark"), Symbols.Browse, shelfmarkConnection?.displayName, onClick = onOpenShelfmark)
                 DesktopSettingsSwitchRow(t("PDFs only", "Solo PDF"), t("Hide books without a PDF", "Oculta libros sin PDF"), preferences.bookHideNonPdf) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
+
+                DesktopSectionLabel(t("Local folders", "Carpetas locales"))
+                val folderLang = LocalAppLanguage.current
+                if (bookLocalFolders.isEmpty()) {
+                    Text(
+                        t(
+                            "Add a folder to scan PDFs & EPUBs across subfolders. Clicking Refresh updates local folders and Calibre-Web together.",
+                            "Añade una carpeta para escanear PDF y EPUB en subcarpetas. Al pulsar Actualizar se actualizan las carpetas locales y Calibre-Web a la vez.",
+                        ),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                } else {
+                    bookLocalFolders.forEach { f ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(f.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val sub = f.lastError ?: listOf(
+                                    LocalFolderSupport.formatBookCount(f.bookCount, folderLang),
+                                    f.pathLabel,
+                                ).filter { it.isNotBlank() }.joinToString(" · ")
+                                Text(
+                                    sub,
+                                    color = if (f.lastError != null) Ink.Error else Ink.Muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = { WindowsPlatform.openInFileManager(java.io.File(f.uri)) }) {
+                                Icon(Symbols.Export, t("Open folder", "Abrir carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                            }
+                            IconButton(onClick = { confirmRemoveBookFolder = f }) {
+                                Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                }
+                DesktopActionRow(
+                    t("Add local folder", "Añadir carpeta local"),
+                    Symbols.FolderAdd,
+                    t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
+                    onClick = onAddBookFolder,
+                )
+                if (bookLocalFolders.isNotEmpty()) {
+                    DesktopActionRow(
+                        t("Rescan local folders", "Reescanear carpetas locales"),
+                        Symbols.Refresh,
+                        t("Also runs when clicking Refresh alongside Calibre-Web", "También se ejecuta al pulsar Actualizar junto con Calibre-Web"),
+                        onClick = onRescanBookFolders,
+                    )
+                }
             }
             HorizontalDivider(Modifier.padding(top = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
@@ -468,6 +543,30 @@ fun DesktopSettingsView(
             onClear = onClearOpenRouter,
             onDismiss = { showOpenRouterDialog = false },
             initialModelsOverride = initialOpenRouterModelsOverride,
+        )
+    }
+    confirmRemoveBookFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveBookFolder = null },
+            containerColor = Ink.Surface,
+            title = { Text(t("Remove local folder?", "¿Quitar carpeta local?")) },
+            text = {
+                Text(
+                    t(
+                        "Stops scanning \"${folder.displayName}\" on refresh and removes its books from Dandelion Reader. Your original files on disk are never deleted and reading progress is kept.",
+                        "Deja de escanear \"${folder.displayName}\" al actualizar y quita sus libros de Dandelion Reader. Tus archivos originales nunca se eliminan y tu progreso de lectura se conserva.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveBookFolder = null
+                    onRemoveBookFolder(folder.id)
+                }) { Text(t("Remove", "Quitar"), color = Ink.Error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveBookFolder = null }) { Text(t("Cancel", "Cancelar")) }
+            },
         )
     }
     }

@@ -97,7 +97,12 @@ class DesktopAppContainer(
 
 sealed interface ActiveReaderSession {
     data class Pdf(val book: BookEntity, val file: File, val progress: ReadingProgress?) : ActiveReaderSession
-    data class Epub(val book: BookEntity, val file: File, val progress: ReadingProgress?) : ActiveReaderSession
+    data class Epub(
+        val book: BookEntity,
+        val file: File,
+        val progress: ReadingProgress?,
+        val mangaChapter: MangaChapterEntity? = null,
+    ) : ActiveReaderSession
     data class Manga(val series: MangaSeriesEntity, val chapter: MangaChapterEntity, val chapters: List<MangaChapterEntity>) : ActiveReaderSession
 }
 
@@ -109,6 +114,7 @@ private fun bookReaderSession(book: BookEntity, file: File, progress: ReadingPro
 fun DandelionDesktopApp(
     container: DesktopAppContainer,
     initialPdfFiles: List<File> = emptyList(),
+    initialComicFiles: List<File> = emptyList(),
     onToggleFullscreen: () -> Unit = {},
     onRequestAppExit: () -> Unit = {},
     initialDestination: DesktopDestination? = null,
@@ -121,6 +127,7 @@ fun DandelionDesktopApp(
     initialExportDialogBookId: String? = null,
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
+    initialSettingsScrollPx: Int = 0,
     updateStateOverride: AppUpdateState? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -128,9 +135,21 @@ fun DandelionDesktopApp(
     val books by container.libraryRepo.books.collectAsState(initial = emptyList())
     val bookShelves by container.libraryRepo.shelves.collectAsState(initial = emptyList())
     val bookShelfCrossRefs by container.libraryRepo.shelfCrossRefs.collectAsState(initial = emptyList())
+    val bookLocalFolders by container.libraryRepo.localFolders.collectAsState(initial = emptyList())
+    val localFolderEntries by container.libraryRepo.localFolderEntries.collectAsState(initial = emptyList())
+    val folderSourceByBookId = remember(bookLocalFolders, localFolderEntries) {
+        val byId = bookLocalFolders.associateBy { it.id }
+        val map = HashMap<String, String>(localFolderEntries.size)
+        for (entry in localFolderEntries) {
+            val folder = byId[entry.folderId] ?: continue
+            map.putIfAbsent(entry.bookId, LocalFolderSupport.formatFolderSourceLabel(folder.displayName, entry.relativePath))
+        }
+        map
+    }
     val sessions by container.libraryRepo.sessions.collectAsState(initial = emptyList())
     val booksSyncing by container.libraryRepo.syncing.collectAsState()
     val booksSyncError by container.libraryRepo.syncError.collectAsState()
+    val booksSyncMessage by container.libraryRepo.syncMessage.collectAsState()
 
     val calibreServers by container.calibreStore.servers.collectAsState()
     val activeCalibre by container.calibreStore.connection.collectAsState()
@@ -153,6 +172,8 @@ fun DandelionDesktopApp(
     val mangaUpdates by container.mangaRepo.updates.collectAsState(initial = emptyList())
     val mangaSyncing by container.mangaRepo.syncing.collectAsState()
     val mangaSyncError by container.mangaRepo.syncError.collectAsState()
+    val mangaSyncMessage by container.mangaRepo.syncMessage.collectAsState()
+    val mangaLocalFolders by container.mangaRepo.localComicFolders.collectAsState(initial = emptyList())
     val localMangaRepos by container.mangaRepo.localRepos.collectAsState()
     val localUpdateStatus by container.mangaRepo.localUpdateStatus.collectAsState()
     val liveUpdateState by container.appUpdater.state.collectAsState()
@@ -484,6 +505,22 @@ fun DandelionDesktopApp(
         }
     }
 
+    // Handle CLI CBZ/CBR comic files passed on launch
+    LaunchedEffect(initialComicFiles) {
+        for (file in initialComicFiles) {
+            container.mangaRepo.importLocalComic(file).onSuccess { series ->
+                container.preferences.update { it.copy(appMode = AppMode.MANGA) }
+                destination = DesktopDestination.MANGA_LIBRARY
+                selectedSeriesId = series.id
+                val chs = withContext(Dispatchers.IO) { container.db.queryMangaChapters(series.id) }
+                val first = chs.firstOrNull()
+                if (first != null && !first.isLocalComicEpubText) {
+                    activeReader = ActiveReaderSession.Manga(series, first, chs)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(destination, shelfmarkConn) {
         if (shelfmarkConn == null) {
             container.shelfmarkRepo.clearSession()
@@ -552,7 +589,19 @@ fun DandelionDesktopApp(
                     onSaveOpenRouter = container.openRouterStore::save,
                     onClearOpenRouter = container.openRouterStore::clear,
                     onUpdatePreferences = container.preferences::update,
-                    onSaveProgress = container.libraryRepo::saveProgress,
+                    onSaveProgress = { progress ->
+                        container.libraryRepo.saveProgress(progress)
+                        val comicCh = reader.mangaChapter
+                        if (comicCh != null) {
+                            scope.launch {
+                                container.mangaRepo.updateChapterState(
+                                    chapter = comicCh,
+                                    isRead = progress.finished,
+                                    lastPageRead = progress.page,
+                                )
+                            }
+                        }
+                    },
                     onRecordSession = container.libraryRepo::recordSession,
                     onToggleFullscreen = onToggleFullscreen,
                     onClose = { activeReader = null },
@@ -614,6 +663,13 @@ fun DandelionDesktopApp(
                         ev.key == Key.F11 -> {
                             onToggleFullscreen(); true
                         }
+                        ev.key == Key.F5 || (ev.isCtrlPressed && ev.key == Key.R) -> {
+                            scope.launch {
+                                if (prefs.appMode == AppMode.BOOKS) container.libraryRepo.refresh(forceFull = true)
+                                else container.mangaRepo.syncLibrary()
+                            }
+                            true
+                        }
                         else -> false
                     }
                 },
@@ -651,6 +707,18 @@ fun DandelionDesktopApp(
                         SidebarItemId.ACTION_IMPORT_PDF -> scope.launch {
                             val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickPdfFiles() }
                             for (f in picked) container.libraryRepo.importLocalPdf(f)
+                        }
+                        SidebarItemId.ACTION_ADD_FOLDER -> scope.launch {
+                            val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFolder() }
+                            if (picked != null) container.libraryRepo.addLocalFolder(picked)
+                        }
+                        SidebarItemId.ACTION_IMPORT_COMIC -> scope.launch {
+                            val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickComicFiles() }
+                            for (f in picked) container.mangaRepo.importLocalComic(f)
+                        }
+                        SidebarItemId.ACTION_ADD_COMIC_FOLDER -> scope.launch {
+                            val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFolder() }
+                            if (picked != null) container.mangaRepo.addLocalComicFolder(picked)
                         }
                         SidebarItemId.ACTION_FILTERS -> showFilterInspector = !showFilterInspector
                         SidebarItemId.ACTION_INCOGNITO -> container.preferences.update { it.copy(mangaIncognito = !it.mangaIncognito) }
@@ -694,16 +762,20 @@ fun DandelionDesktopApp(
                         shelves = bookShelves,
                         shelfCrossRefs = bookShelfCrossRefs,
                         selectedShelfId = prefs.bookSelectedShelfId,
+                        localFolders = bookLocalFolders,
+                        folderSourceByBookId = folderSourceByBookId,
                         filter = bookFilter,
                         preferences = prefs,
                         syncing = booksSyncing,
                         syncError = booksSyncError,
+                        syncMessage = booksSyncMessage,
                         downloadsDirLabel = container.paths.booksDownloadDir.absolutePath,
                         showFilterInspector = showFilterInspector,
                         selectedBookId = selectedBookId,
                         onSelectShelf = { shelfId ->
                             container.preferences.update { it.copy(bookSelectedShelfId = shelfId) }
                         },
+                        onDismissSyncMessage = container.libraryRepo::clearSyncMessage,
                         onFilterChange = { bookFilter = it },
                         onUpdatePreferences = container.preferences::update,
                         onSelectBook = { selectedBookId = it },
@@ -738,6 +810,12 @@ fun DandelionDesktopApp(
                             scope.launch {
                                 val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickPdfFiles() }
                                 for (f in picked) container.libraryRepo.importLocalPdf(f)
+                            }
+                        },
+                        onAddLocalFolder = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFolder() }
+                                if (picked != null) container.libraryRepo.addLocalFolder(picked)
                             }
                         },
                     )
@@ -872,6 +950,8 @@ fun DandelionDesktopApp(
                         preferences = prefs,
                         syncing = mangaSyncing,
                         syncError = mangaSyncError,
+                        syncMessage = mangaSyncMessage,
+                        localComicFolders = mangaLocalFolders,
                         localUpdateStatus = localUpdateStatus,
                         selectedSeriesId = selectedSeriesId,
                         selectedSeries = selectedSeries,
@@ -886,6 +966,25 @@ fun DandelionDesktopApp(
                         sourceBrowse = mangaSourceBrowse,
                         showFilterInspector = showFilterInspector,
                         downloadsDirLabel = container.paths.mangaDownloadDir.absolutePath,
+                        onDismissSyncMessage = container.mangaRepo::clearSyncMessage,
+                        onImportLocalComic = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickComicFiles() }
+                                for (f in picked) container.mangaRepo.importLocalComic(f)
+                            }
+                        },
+                        onAddComicFolder = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFolder() }
+                                if (picked != null) container.mangaRepo.addLocalComicFolder(picked)
+                            }
+                        },
+                        onRemoveLocalComicSeries = { s ->
+                            scope.launch {
+                                container.mangaRepo.removeLocalComicSeries(s.id)
+                                if (selectedSeriesId == s.id) selectedSeriesId = null
+                            }
+                        },
                         onFilterChange = { mangaFilter = it },
                         onUpdatePreferences = container.preferences::update,
                         onSelectSeries = { sid ->
@@ -893,13 +992,37 @@ fun DandelionDesktopApp(
                             if (sid != null) {
                                 val entity = mangaLibrary.firstOrNull { it.series.id == sid }?.series
                                     ?: container.db.getMangaSeries(sid)
-                                if (entity != null) {
+                                if (entity != null && !entity.isLocalComic) {
                                     scope.launch { container.mangaRepo.syncSeriesChapters(entity) }
                                 }
                             }
                         },
                         onCloseFilterInspector = { showFilterInspector = false },
-                        onOpenChapter = { s, ch, list -> activeReader = ActiveReaderSession.Manga(s, ch, list) },
+                        onOpenChapter = { s, ch, list ->
+                            if (ch.isLocalComicEpubText && !ch.localPath.isNullOrBlank()) {
+                                val epubFile = File(ch.localPath)
+                                val bookId = "comic-epub:${ch.id}"
+                                val syntheticBook = BookEntity(
+                                    id = bookId,
+                                    libraryKey = LOCAL_LIBRARY_KEY,
+                                    remoteId = epubFile.name,
+                                    title = ch.name.ifBlank { s.title },
+                                    authors = s.author.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty(),
+                                    coverPath = s.coverPath,
+                                    epubBytes = epubFile.length(),
+                                    formats = listOf(BookFormat.EPUB.name),
+                                )
+                                val savedProgress = container.db.getProgress(bookId)
+                                activeReader = ActiveReaderSession.Epub(
+                                    book = syntheticBook,
+                                    file = epubFile,
+                                    progress = savedProgress,
+                                    mangaChapter = ch,
+                                )
+                            } else {
+                                activeReader = ActiveReaderSession.Manga(s, ch, list)
+                            }
+                        },
                         onDownloadChapter = container.mangaRepo::downloadChapterToDocuments,
                         onMarkChapterRead = { ch, r -> scope.launch { container.mangaRepo.updateChapterState(ch, isRead = r) } },
                         onToggleChapterBookmark = { ch -> scope.launch { container.mangaRepo.updateChapterState(ch, isBookmarked = !ch.isBookmarked) } },
@@ -907,7 +1030,7 @@ fun DandelionDesktopApp(
                         onRefreshSeriesChapters = { s -> scope.launch { container.mangaRepo.syncSeriesDetailAndChapters(s, fetchOnline = true) } },
                         onToggleSeriesInLibrary = { s ->
                             scope.launch {
-                                container.mangaRepo.toggleSeriesInLibrary(s.remoteId, !s.inLibrary)
+                                container.mangaRepo.toggleSeriesInLibrary(s.remoteId, !s.inLibrary, seriesId = s.id)
                             }
                         },
                         onAssignSeriesCategories = { s, nextIds ->
@@ -915,7 +1038,7 @@ fun DandelionDesktopApp(
                                 val curIds = mangaLibrary.firstOrNull { it.series.id == s.id }?.categoryIds.orEmpty()
                                 val addIds = (nextIds - curIds).toList()
                                 val removeIds = (curIds - nextIds).toList()
-                                container.mangaRepo.updateSeriesCategories(s.remoteId, addIds, removeIds)
+                                container.mangaRepo.updateSeriesCategories(s.remoteId, addIds, removeIds, seriesId = s.id)
                             }
                         },
                         onRefreshLibrary = {
@@ -1149,6 +1272,39 @@ fun DandelionDesktopApp(
                                 for (f in picked) container.libraryRepo.importLocalPdf(f)
                             }
                         },
+                        bookLocalFolders = bookLocalFolders,
+                        onAddBookFolder = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFolder() }
+                                if (picked != null) container.libraryRepo.addLocalFolder(picked)
+                            }
+                        },
+                        onRemoveBookFolder = { id ->
+                            scope.launch { container.libraryRepo.removeLocalFolder(id) }
+                        },
+                        onRescanBookFolders = {
+                            scope.launch { container.libraryRepo.scanLocalFolders() }
+                        },
+                        mangaLocalFolders = mangaLocalFolders,
+                        onImportLocalComic = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickComicFiles() }
+                                for (f in picked) container.mangaRepo.importLocalComic(f)
+                            }
+                        },
+                        onAddComicFolder = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFolder() }
+                                if (picked != null) container.mangaRepo.addLocalComicFolder(picked)
+                            }
+                        },
+                        onRemoveComicFolder = { id ->
+                            scope.launch { container.mangaRepo.removeLocalComicFolder(id) }
+                        },
+                        onRescanComicFolders = {
+                            scope.launch { container.mangaRepo.scanLocalComicFolders() }
+                        },
+                        initialScrollPx = initialSettingsScrollPx,
                     )
                     }
                 }

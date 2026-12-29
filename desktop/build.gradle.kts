@@ -34,7 +34,9 @@ val syncSharedSources by tasks.registering(Sync::class) {
         include("app/dandelion/reader/data/BookFormat.kt")
         include("app/dandelion/reader/data/DrawingSupport.kt")
         include("app/dandelion/reader/data/LocalBookMetadataExtractor.kt")
+        include("app/dandelion/reader/data/LocalComicSupport.kt")
         include("app/dandelion/reader/data/LocalCoverFraming.kt")
+        include("app/dandelion/reader/data/LocalFolderSupport.kt")
         include("app/dandelion/reader/data/LocalTitleExtractor.kt")
         include("app/dandelion/reader/data/PaperReadingLayout.kt")
         include("app/dandelion/reader/data/PdfHighlightSupport.kt")
@@ -166,6 +168,7 @@ dependencies {
     implementation("com.dylibso.chicory:runtime:1.7.5")
     implementation("com.dylibso.chicory:wasi:1.7.5")
     implementation("com.microsoft.onnxruntime:onnxruntime:1.23.2")
+    implementation("io.github.realburst:unrar5j:v3.0.1")
 
     // Windows x64 runtime classpath for cross-platform Windows portable packaging
     windowsRuntimeOnly(compose.desktop.windows_x64)
@@ -195,6 +198,7 @@ dependencies {
     windowsRuntimeOnly("com.dylibso.chicory:runtime:1.7.5")
     windowsRuntimeOnly("com.dylibso.chicory:wasi:1.7.5")
     windowsRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.23.2")
+    windowsRuntimeOnly("io.github.realburst:unrar5j:v3.0.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
@@ -256,6 +260,7 @@ tasks.register<Sync>("stageWindowsLibs") {
             "ai/onnxruntime/OrtEnvironment.class",
             "eu/kanade/tachiyomi/source/Source.class",
             "com/googlecode/d2j/dex/Dex2jar.class",
+            "be/stef/rar/RarArchive.class",
             "dandelion-reader.svg",
             "dandelion-reader.png",
         )
@@ -309,7 +314,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Dandelion Reader"
-            packageVersion = "3.13.2"
+            packageVersion = "3.14.0"
             description = "A quiet, native reader for Books (Calibre-Web OPDS, Local PDFs/EPUBs, Shelfmark) and Manga (Local Mihon Extensions & Suwayomi-Server)."
             vendor = "Dandelion Reader"
             copyright = "Copyright (c) Dandelion Reader contributors"
@@ -353,6 +358,8 @@ compose.desktop {
                 extension = "pdf",
                 description = "PDF Document",
             )
+            fileAssociation(mimeType = "application/vnd.comicbook+zip", extension = "cbz", description = "CBZ Comic Archive")
+            fileAssociation(mimeType = "application/vnd.comicbook-rar", extension = "cbr", description = "CBR Comic Archive")
         }
     }
 }
