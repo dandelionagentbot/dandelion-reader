@@ -51,8 +51,9 @@ fun OnboardingScreen(
             Image(
                 painterResource(R.drawable.dandelion_mark),
                 contentDescription = null,
-                modifier = Modifier.size(110.dp).offset(x = (-18).dp),
+                modifier = Modifier.size(72.dp),
             )
+            Spacer(Modifier.height(14.dp))
             Text("Dandelion Reader", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(10.dp))
             Text(

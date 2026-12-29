@@ -82,7 +82,9 @@ fun ShelfmarkConnectionScreen(
             IconButton(onBack, Modifier.padding(top = 4.dp).offset(x = (-12).dp)) {
                 Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text)
             }
-            Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(96.dp).offset(x = (-16).dp))
+            Spacer(Modifier.height(10.dp))
+            Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(64.dp))
+            Spacer(Modifier.height(14.dp))
             Text("Shelfmark", style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(10.dp))
             Text(

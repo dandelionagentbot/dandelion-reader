@@ -130,7 +130,9 @@ fun SuwayomiConnectionScreen(
                     }
                 }
             }
-            Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(96.dp).offset(x = (-14).dp))
+            Spacer(Modifier.height(10.dp))
+            Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(64.dp))
+            Spacer(Modifier.height(14.dp))
             Text(t("Manga & Manhwa", "Manga y Manhwa"), style = MaterialTheme.typography.displaySmall, color = Ink.Text)
             Spacer(Modifier.height(10.dp))
             Text(

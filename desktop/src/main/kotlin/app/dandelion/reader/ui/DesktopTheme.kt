@@ -18,8 +18,6 @@ import app.dandelion.reader.data.MangaBackground
 import app.dandelion.reader.i18n.AppI18n
 import app.dandelion.reader.i18n.AppLanguage
 import app.dandelion.reader.i18n.LocalAppLanguage
-import org.jetbrains.skia.Data
-import org.jetbrains.skia.svg.SVGDOM
 
 @Immutable
 data class AppPalette(
@@ -263,45 +261,49 @@ fun DesktopDandelionTheme(
     }
 }
 
-private val brandSvgBytes: ByteArray? by lazy {
-    AppPalette::class.java.getResourceAsStream("/dandelion-reader.svg")?.use { it.readBytes() }
+private val brandIconBytes: ByteArray? by lazy {
+    AppPalette::class.java.getResourceAsStream("/dandelion-reader.png")?.use { it.readBytes() }
 }
 
 /**
- * Renders the exact official Android Dandelion Reader SVG (`dandelion-reader.svg`),
- * framed to the Android adaptive icon safe viewport (`18..90` of the `108x108` canvas)
- * so Android, Windows, and Linux all share the exact same crisp vector mark.
+ * Renders the official Dandelion Reader icon (`dandelion-reader.png`), cropped cleanly to
+ * the inner rounded-square artwork bounds so it fills clipped badge containers edge-to-edge.
  */
 @Composable
 fun DandelionBrandMark(modifier: Modifier = Modifier) {
-    val svgDom = remember {
-        brandSvgBytes?.let { bytes ->
-            runCatching { SVGDOM(Data.makeFromBytes(bytes)) }.getOrNull()
+    val skiaImage = remember {
+        brandIconBytes?.let { bytes ->
+            runCatching { org.jetbrains.skia.Image.makeFromEncoded(bytes) }.getOrNull()
         }
     }
-    DisposableEffect(svgDom) {
-        onDispose { svgDom?.close() }
+    DisposableEffect(skiaImage) {
+        onDispose { skiaImage?.close() }
     }
     Canvas(modifier = modifier) {
-        val dom = svgDom ?: return@Canvas
+        val img = skiaImage ?: return@Canvas
         val side = minOf(size.width, size.height)
         if (side <= 0f) return@Canvas
         val dx = (size.width - side) / 2f
         val dy = (size.height - side) / 2f
-        // Map Android's 72x72 adaptive viewport (18..90 inside 0..108) onto the full canvas.
-        val scale = side / 72f
+        // Crop off the 3% outer transparent margin baked into the desktop launcher PNG.
+        val insetX = img.width * 0.035f
+        val insetY = img.height * 0.035f
+        val src = org.jetbrains.skia.Rect.makeLTRB(
+            insetX,
+            insetY,
+            img.width - insetX,
+            img.height - insetY,
+        )
+        val dst = org.jetbrains.skia.Rect.makeXYWH(dx, dy, side, side)
         drawIntoCanvas { canvas ->
-            val sk = canvas.nativeCanvas
-            val saveCount = sk.save()
-            try {
-                sk.clipRect(org.jetbrains.skia.Rect.makeXYWH(dx, dy, side, side))
-                sk.translate(dx - 18f * scale, dy - 18f * scale)
-                sk.scale(scale, scale)
-                dom.setContainerSize(108f, 108f)
-                dom.render(sk)
-            } finally {
-                sk.restoreToCount(saveCount)
-            }
+            canvas.nativeCanvas.drawImageRect(
+                img,
+                src,
+                dst,
+                org.jetbrains.skia.SamplingMode.MITCHELL,
+                null,
+                true,
+            )
         }
     }
 }
