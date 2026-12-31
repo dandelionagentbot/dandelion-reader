@@ -878,7 +878,54 @@ fun main(args: Array<String>) {
             )
         }
 
-        println("Rendered 34 desktop screenshots into ${outDir.absolutePath}")
+        // 35. Desktop Servers — Calibre-Web (Editorial Underline Inputs + Connect-first / Test-second)
+        container.preferences.update { it.copy(appMode = AppMode.BOOKS, appTheme = AppTheme.GREEN, sidebarCollapsed = false) }
+        renderPng(File(outDir, "35-servers-calibre.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 250L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SERVERS,
+                initialServersTab = "Calibre-Web",
+            )
+        }
+
+        // 36. Desktop Servers — Suwayomi-Server (Editorial Underline Inputs + Consistent Action Order)
+        container.preferences.update { it.copy(appMode = AppMode.MANGA, appTheme = AppTheme.GREEN, sidebarCollapsed = false) }
+        renderPng(File(outDir, "36-servers-suwayomi.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 250L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SERVERS,
+                initialServersTab = "Suwayomi-Server",
+            )
+        }
+
+        // 37 & 38. Fresh Unconfigured Empty Home States (Manga & Books — zero home-screen buttons, subtle guidance text)
+        val emptySandbox = Files.createTempDirectory("dandelion-desktop-empty").toFile()
+        val emptyPaths = DesktopPaths(
+            appDataDir = File(emptySandbox, "AppData"),
+            downloadsRootDir = File(emptySandbox, "Documents/DandelionReader"),
+        )
+        val emptyContainer = DesktopAppContainer(emptyPaths)
+        try {
+            emptyContainer.preferences.update { it.copy(appMode = AppMode.MANGA, mangaLocalMode = true, appTheme = AppTheme.GREEN, sidebarCollapsed = false) }
+            renderPng(File(outDir, "37-empty-manga-home.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 250L) {
+                DandelionDesktopApp(
+                    container = emptyContainer,
+                    initialDestination = DesktopDestination.MANGA_LIBRARY,
+                )
+            }
+            emptyContainer.preferences.update { it.copy(appMode = AppMode.BOOKS, appTheme = AppTheme.GREEN, sidebarCollapsed = false) }
+            renderPng(File(outDir, "38-empty-books-home.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 250L) {
+                DandelionDesktopApp(
+                    container = emptyContainer,
+                    initialDestination = DesktopDestination.BOOKS_LIBRARY,
+                )
+            }
+        } finally {
+            emptyContainer.close()
+            emptySandbox.deleteRecursively()
+        }
+
+        println("Rendered 38 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()

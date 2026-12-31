@@ -437,41 +437,15 @@ fun ShelfmarkBrowseTab(
 
 @Composable
 private fun ShelfmarkOnboardingCard(onConnect: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(Ink.Surface)
-            .border(.5.dp, Ink.Line.copy(alpha = .7f), RoundedCornerShape(20.dp))
-            .padding(24.dp),
-    ) {
-        Image(painterResource(R.drawable.dandelion_mark), null, Modifier.size(48.dp))
-        Spacer(Modifier.height(12.dp))
-        Text("SHELFMARK", style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
-        Spacer(Modifier.height(8.dp))
-        Text(t("Find books without leaving Dandelion", "Encuentra libros sin salir de Dandelion"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-        Spacer(Modifier.height(10.dp))
-        Text(
-            t(
-                "Connect your Shelfmark server to search metadata, pick native PDF or EPUB releases across Prowlarr, Soulseek, or IRC, monitor download errors, and send finished books straight into Calibre-Web-Automated.",
-                "Conecta tu servidor Shelfmark para buscar metadatos, elegir versiones en PDF o EPUB en Prowlarr, Soulseek o IRC, supervisar errores de descarga y enviar los libros terminados directamente a Calibre-Web-Automated.",
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-            color = Ink.Muted,
-        )
-        Spacer(Modifier.height(22.dp))
-        val palette = LocalAppPalette.current
-        Button(
-            onClick = onConnect,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = palette.onAccent),
-        ) {
-            Text(t("Connect Shelfmark", "Conectar Shelfmark"))
-            Spacer(Modifier.width(10.dp))
-            Icon(Symbols.Forward, null, Modifier.size(18.dp))
-        }
-    }
+    EditorialEmptyState(
+        title = t("Find books with Shelfmark", "Encuentra libros con Shelfmark"),
+        body = t(
+            "Connect your Shelfmark server to search metadata, pick PDF or EPUB releases across Prowlarr, Soulseek, or IRC, and send them straight to Calibre-Web-Automated.",
+            "Conecta tu servidor Shelfmark para buscar metadatos, elegir versiones en PDF o EPUB en Prowlarr, Soulseek o IRC y enviarlas directamente a Calibre-Web-Automated.",
+        ),
+        subtleLinkText = t("Connect Shelfmark →", "Conectar Shelfmark →"),
+        onSubtleLinkClick = onConnect,
+    )
 }
 
 @Composable

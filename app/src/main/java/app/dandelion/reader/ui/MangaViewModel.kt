@@ -774,6 +774,13 @@ class MangaViewModel(
     fun setHapticChapterSwipe(value: Boolean) { viewModelScope.launch { app.preferences.hapticChapterSwipe(value) } }
     fun setIncognito(enabled: Boolean) { viewModelScope.launch { app.preferences.mangaIncognito(enabled) } }
     fun setDefaultReaderMode(mode: MangaReaderMode) { viewModelScope.launch { app.preferences.mangaReaderMode(mode) } }
+    fun setReaderBackground(bg: MangaBackground) { viewModelScope.launch { app.preferences.mangaReaderBackground(bg) } }
+    fun setMangaDimming(value: Float) { viewModelScope.launch { app.preferences.mangaDimming(value) } }
+    fun setTapZones(value: Boolean) { viewModelScope.launch { app.preferences.mangaTapZones(value) } }
+    fun setCropBorders(value: Boolean) { viewModelScope.launch { app.preferences.mangaCropBorders(value) } }
+    fun setDoublePageLandscape(value: Boolean) { viewModelScope.launch { app.preferences.mangaDoublePageLandscape(value) } }
+    fun setDoublePageRtl(value: Boolean) { viewModelScope.launch { app.preferences.mangaDoublePageRtl(value) } }
+    fun setKeepAwake(value: Boolean) { viewModelScope.launch { app.preferences.keepAwake(value) } }
 
     fun setNotifyNewChapters(enabled: Boolean) {
         viewModelScope.launch {

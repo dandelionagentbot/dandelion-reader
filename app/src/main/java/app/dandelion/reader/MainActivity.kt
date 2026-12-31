@@ -360,6 +360,9 @@ fun DandelionApp(
                             vm = mangaVm,
                             ui = mangaUi,
                             history = history,
+                            openRouterConfig = vm.openRouterConfig.collectAsStateWithLifecycle().value,
+                            onSaveOpenRouter = vm::saveOpenRouterConfig,
+                            onClearOpenRouter = vm::clearOpenRouterConfig,
                             onOpenStats = { sheet = "stats" },
                             onManageShelves = { sheet = "manga-shelves" },
                             onImportLocalComic = { sheet = null; openLocalComic() },
@@ -454,11 +457,6 @@ fun DandelionApp(
                         vm.testConnection(routes, user, pass)
                     },
                     onRemove = target?.let { server -> { vm.removeServer(server.id) } },
-                    onOpenLocalPdf = openLocalPdf,
-                    onAddLocalFolder = openLocalFolder,
-                    onConnectShelfmark = { shelfmarkVm.editConnection(true) },
-                    onSwitchToManga = { vm.appMode(AppMode.MANGA) },
-                    mangaLocalMode = preferences.mangaLocalMode,
                 )
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
             }

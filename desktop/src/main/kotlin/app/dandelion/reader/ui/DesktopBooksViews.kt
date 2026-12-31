@@ -126,6 +126,7 @@ fun DesktopBooksWorkspace(
     onRefreshLocalMetadata: (String) -> Unit = {},
     onImportPdf: () -> Unit,
     onAddLocalFolder: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val effectiveShelfId = remember(shelves, selectedShelfId) { effectiveBookShelfId(shelves, selectedShelfId) }
     val selectedShelf = remember(shelves, effectiveShelfId) { effectiveShelfId?.let { id -> shelves.firstOrNull { it.id == id } } }
@@ -281,79 +282,52 @@ fun DesktopBooksWorkspace(
 
             if (visibleBooks.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Symbols.Library, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(40.dp))
-                        val isEmptyShelf = allBooks.isNotEmpty() && selectedShelf != null && filter.query.isBlank() && !filter.hasActive
-                        Text(
-                            text = when {
-                                allBooks.isEmpty() -> t("Your bookshelf is quiet", "Tu estantería está tranquila")
-                                isEmptyShelf -> t("This shelf is quiet", "Esta estantería está vacía")
-                                else -> t("No matching books", "Ningún libro coincide")
-                            },
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = Ink.Text,
-                        )
-                        Text(
-                            text = when {
-                                allBooks.isEmpty() && localFolders.isNotEmpty() -> t(
-                                    "No PDF or EPUB files found in your local folders yet. Click Refresh to rescan.",
-                                    "Aún no se han encontrado archivos PDF ni EPUB en tus carpetas locales. Pulsa Actualizar para reescanear.",
-                                )
-                                allBooks.isEmpty() -> t(
-                                    "Connect a Calibre-Web server, add a local folder, or import PDF/EPUB files from the left column.",
-                                    "Conecta un servidor Calibre-Web, añade una carpeta local o importa archivos PDF/EPUB desde la columna izquierda.",
-                                )
-                                isEmptyShelf && destination == DesktopDestination.BOOKS_READING -> t(
-                                    "No books in progress on \"${selectedShelf!!.name}\".",
-                                    "No hay libros en curso en \"${selectedShelf!!.name}\".",
-                                )
-                                isEmptyShelf && destination == DesktopDestination.BOOKS_DOWNLOADED -> t(
-                                    "No downloaded books on \"${selectedShelf!!.name}\" yet.",
-                                    "Todavía no hay libros descargados en \"${selectedShelf!!.name}\".",
-                                )
-                                isEmptyShelf -> t(
-                                    "No books are on \"${selectedShelf!!.name}\" yet.",
-                                    "Todavía no hay libros en \"${selectedShelf!!.name}\".",
-                                )
-                                else -> t(
-                                    "Try clearing your search or adjusting filters.",
-                                    "Prueba a borrar la búsqueda o ajustar los filtros.",
-                                )
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Ink.Muted,
-                        )
-                        if (allBooks.isEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = onAddLocalFolder,
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                                ) {
-                                    Icon(Symbols.FolderAdd, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(t("Add Local Folder", "Añadir carpeta local"))
-                                }
-                                OutlinedButton(
-                                    onClick = onImportPdf,
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Icon(Symbols.File, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(t("Import Local Book", "Importar libro local"))
-                                }
-                            }
-                        } else if (isEmptyShelf) {
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedButton(
-                                onClick = { onSelectShelf(null) },
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text(t("Show all books", "Mostrar todos los libros"))
-                            }
-                        }
-                    }
+                    val isEmptyShelf = allBooks.isNotEmpty() && selectedShelf != null && filter.query.isBlank() && !filter.hasActive
+                    DesktopEditorialEmptyState(
+                        title = when {
+                            allBooks.isEmpty() -> t("Your library is quiet", "Tu biblioteca está vacía")
+                            isEmptyShelf -> t("This shelf is quiet", "Esta estantería está vacía")
+                            else -> t("No matching books", "Ningún libro coincide")
+                        },
+                        body = when {
+                            allBooks.isEmpty() && localFolders.isNotEmpty() -> t(
+                                "No PDF or EPUB files found in your local folders yet. Click Refresh to rescan.",
+                                "Aún no se han encontrado archivos PDF ni EPUB en tus carpetas locales. Pulsa Actualizar para reescanear.",
+                            )
+                            allBooks.isEmpty() -> t(
+                                "Import single PDF or EPUB files, add a local folder, or connect a Calibre-Web server from Settings → Local files & folders.",
+                                "Importa archivos PDF o EPUB individuales, añade una carpeta local o conecta un servidor Calibre-Web en Ajustes → Archivos y carpetas locales.",
+                            )
+                            isEmptyShelf && destination == DesktopDestination.BOOKS_READING -> t(
+                                "No books in progress on \"${selectedShelf!!.name}\".",
+                                "No hay libros en curso en \"${selectedShelf!!.name}\".",
+                            )
+                            isEmptyShelf && destination == DesktopDestination.BOOKS_DOWNLOADED -> t(
+                                "No downloaded books on \"${selectedShelf!!.name}\" yet.",
+                                "Todavía no hay libros descargados en \"${selectedShelf!!.name}\".",
+                            )
+                            isEmptyShelf -> t(
+                                "No books are on \"${selectedShelf!!.name}\" yet.",
+                                "Todavía no hay libros en \"${selectedShelf!!.name}\".",
+                            )
+                            else -> t(
+                                "Try clearing your search or adjusting filters.",
+                                "Prueba a borrar la búsqueda o ajustar los filtros.",
+                            )
+                        },
+                        subtleLinkText = when {
+                            allBooks.isEmpty() -> t("Open Settings → Local files & folders", "Abrir Ajustes → Archivos y carpetas locales")
+                            isEmptyShelf -> t("Show all books", "Mostrar todos los libros")
+                            filter.hasActive -> t("Clear filters", "Limpiar filtros")
+                            else -> null
+                        },
+                        onSubtleLinkClick = when {
+                            allBooks.isEmpty() -> onOpenSettings
+                            isEmptyShelf -> { { onSelectShelf(null) } }
+                            filter.hasActive -> { { onFilterChange(DesktopBookFilter(query = filter.query)) } }
+                            else -> null
+                        },
+                    )
                 }
             } else if (preferences.bookGridColumns == 1) {
                 // List view
@@ -1326,26 +1300,15 @@ fun DesktopShelfmarkWorkspace(
             Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 16.dp)) {
                 if (!connected) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Symbols.Browse, null, tint = Ink.Muted.copy(alpha = 0.5f), modifier = Modifier.size(38.dp))
-                        Text(t("Connect Shelfmark", "Conectar Shelfmark"), style = MaterialTheme.typography.headlineMedium)
-                        Text(
-                            t(
-                                "Search metadata providers, pick PDF/EPUB releases across Prowlarr, LibGen, Soulseek, or IRC, and track ingest into Calibre-Web.",
-                                "Busca en proveedores de metadatos, elige versiones en PDF o EPUB en Prowlarr, LibGen, Soulseek o IRC y sigue su importación en Calibre-Web.",
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Ink.Muted,
-                            textAlign = TextAlign.Center,
-                        )
-                        Button(
-                            onClick = onOpenServers,
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                        ) {
-                            Text(t("Configure Shelfmark Server", "Configurar servidor Shelfmark"))
-                        }
-                    }
+                    DesktopEditorialEmptyState(
+                        title = t("Find books with Shelfmark", "Encuentra libros con Shelfmark"),
+                        body = t(
+                            "Connect your Shelfmark server to search metadata providers, pick PDF or EPUB releases across Prowlarr, LibGen, Soulseek, or IRC, and track ingest into Calibre-Web.",
+                            "Conecta tu servidor Shelfmark para buscar en proveedores de metadatos, elegir versiones en PDF o EPUB en Prowlarr, LibGen, Soulseek o IRC y seguir su importación en Calibre-Web.",
+                        ),
+                        subtleLinkText = t("Configure Shelfmark →", "Configurar Shelfmark →"),
+                        onSubtleLinkClick = onOpenServers,
+                    )
                 }
             } else {
                 // Activity status strips matching Android

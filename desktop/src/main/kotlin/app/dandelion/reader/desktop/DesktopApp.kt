@@ -128,6 +128,7 @@ fun DandelionDesktopApp(
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
     initialSettingsScrollPx: Int = 0,
+    initialServersTab: String? = null,
     updateStateOverride: AppUpdateState? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -187,7 +188,7 @@ fun DandelionDesktopApp(
     var activeReader by remember { mutableStateOf<ActiveReaderSession?>(initialActiveReader) }
     var showLeftCustomizer by remember { mutableStateOf(initialShowLeftCustomizer) }
     var showFilterInspector by remember { mutableStateOf(initialShowFilterInspector) }
-    var serversTab by remember { mutableStateOf<String?>(null) }
+    var serversTab by remember { mutableStateOf<String?>(initialServersTab) }
 
     // Books state
     var bookFilter by remember { mutableStateOf(DesktopBookFilter()) }
@@ -818,6 +819,7 @@ fun DandelionDesktopApp(
                                 if (picked != null) container.libraryRepo.addLocalFolder(picked)
                             }
                         },
+                        onOpenSettings = { destination = DesktopDestination.SETTINGS },
                     )
 
                     DesktopDestination.BOOKS_BROWSE -> DesktopShelfmarkWorkspace(
@@ -1188,6 +1190,23 @@ fun DandelionDesktopApp(
                                 Unit
                             }
                         },
+                        onTestCalibre = { rawUrl, user, pass, allowHttp ->
+                            runCatching {
+                                val candidates = ServerAddress.candidates(rawUrl, allowHttp)
+                                var lastErr: Throwable? = null
+                                var ok = false
+                                for (cand in candidates) {
+                                    val draft = Connection(cand.toString(), user, pass, allowHttp)
+                                    val res = container.libraryRepo.testConnection(draft)
+                                    if (res.isSuccess) {
+                                        ok = true
+                                        break
+                                    }
+                                    lastErr = res.exceptionOrNull()
+                                }
+                                if (!ok) throw (lastErr ?: IllegalStateException(tr("Unable to reach server.", "No se puede conectar con el servidor.")))
+                            }
+                        },
                         onSelectCalibre = { id ->
                             container.calibreStore.select(id)
                             container.preferences.update { it.copy(bookSelectedShelfId = null) }
@@ -1209,6 +1228,14 @@ fun DandelionDesktopApp(
                                 container.shelfmarkStore.save(conn)
                             }
                         },
+                        onTestShelfmark = { rawUrl, apiKey, allowHttp ->
+                            runCatching {
+                                val parsed = ShelfmarkAddress.parse(rawUrl, allowHttp)
+                                val conn = ShelfmarkConnection(parsed.toString(), apiKey, allowHttp)
+                                container.shelfmarkRepo.testConnection(conn).getOrThrow()
+                                Unit
+                            }
+                        },
                         onClearShelfmark = container.shelfmarkStore::clear,
                         onSaveSuwayomi = { name, rawUrl, authMode, user, pass, token, allowHttp ->
                             runCatching {
@@ -1225,6 +1252,21 @@ fun DandelionDesktopApp(
                                 container.mangaRepo.testConnection(conn).getOrThrow()
                                 container.suwayomiStore.save(conn, makeActive = true)
                                 container.mangaRepo.syncLibrary()
+                                Unit
+                            }
+                        },
+                        onTestSuwayomi = { rawUrl, authMode, user, pass, token, allowHttp ->
+                            runCatching {
+                                val parsed = SuwayomiAddress.normalize(rawUrl, allowHttp)
+                                val conn = SuwayomiConnection(
+                                    endpoint = parsed.toString(),
+                                    authMode = authMode,
+                                    username = user,
+                                    password = pass,
+                                    bearerToken = token,
+                                    allowHttp = allowHttp,
+                                )
+                                container.mangaRepo.testConnection(conn).getOrThrow()
                                 Unit
                             }
                         },

@@ -279,132 +279,149 @@ fun DesktopSettingsView(
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp, vertical = 20.dp),
             ) {
+                // 1. Reading (identical top-level structure in Books and Manga modes)
                 if (manga) {
-                key(if (preferences.mangaLocalMode) app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID else activeSuwayomi?.id) {
-                    MangaSettings(
-                        p = preferences,
-                        change = onUpdatePreferences,
-                        server = activeSuwayomi,
-                        categories = categories,
-                        library = mangaLibrary,
-                        selectedShelf = selectedShelf,
-                        repo = mangaRepo,
-                        openServers = onOpenServers,
-                        localRepos = localRepos,
-                        repoBusy = repoBusy,
-                        repoError = repoError,
-                        onAddLocalRepo = onAddLocalRepo,
-                        onRemoveLocalRepo = onRemoveLocalRepo,
-                        onClearRepoError = onClearRepoError,
+                    MangaReadingSettings(preferences, onUpdatePreferences)
+                } else {
+                    DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
+                    Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
+                    Spacer(Modifier.height(18.dp))
+                    Text(t("Page appearance", "Apariencia de la página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
+
+                    Spacer(Modifier.height(18.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                        Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Slider(
+                        value = preferences.pdfDimming,
+                        onValueChange = { v -> onUpdatePreferences { it.copy(pdfDimming = v) } },
+                        valueRange = 0f..0.7f,
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+                    BookReadingSettings(preferences, onUpdatePreferences)
+                    DesktopSettingsSwitchRow(
+                        t("Keep screen awake", "Mantener la pantalla encendida"),
+                        t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
+                        preferences.keepAwake,
+                    ) { v -> onUpdatePreferences { it.copy(keepAwake = v) } }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                DesktopActionRow(t("Reading statistics & history", "Estadísticas e historial de lectura"), Symbols.History, onClick = onOpenHistory)
+                HorizontalDivider(Modifier.padding(top = 12.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                // 2. Local files & folders (exact same position and structure in Books and Manga modes)
+                if (manga) {
+                    MangaLocalFilesSettings(
                         comicLocalFolders = mangaLocalFolders,
                         onImportLocalComic = onImportLocalComic,
                         onAddComicFolder = onAddComicFolder,
                         onRemoveComicFolder = onRemoveComicFolder,
                         onRescanComicFolders = onRescanComicFolders,
                     )
-                }
-            } else {
-                DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
-                Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
-                DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
-                Spacer(Modifier.height(18.dp))
-                Text(t("Page appearance", "Apariencia de la página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
-                DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
-                BookReadingSettings(preferences, onUpdatePreferences)
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                Text("${((if (manga) preferences.mangaDimming else preferences.pdfDimming) * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Slider(
-                value = if (manga) preferences.mangaDimming else preferences.pdfDimming,
-                onValueChange = { v -> onUpdatePreferences { if (manga) it.copy(mangaDimming = v) else it.copy(pdfDimming = v) } },
-                valueRange = 0f..0.7f,
-            )
-
-            Spacer(Modifier.height(4.dp))
-            DesktopSettingsSwitchRow(
-                t("Keep screen awake", "Mantener la pantalla encendida"),
-                t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
-                preferences.keepAwake,
-            ) { v ->
-                onUpdatePreferences { it.copy(keepAwake = v) }
-            }
-
-            DesktopActionRow(t("Reading statistics & history", "Estadísticas e historial de lectura"), Symbols.History, onClick = onOpenHistory)
-            if (!manga) {
-                DesktopSectionLabel(t("Library", "Biblioteca"))
-                DesktopActionRow(t("Manage Calibre servers", "Gestionar servidores Calibre"), Symbols.Server, activeCalibre?.displayName, onClick = onOpenServers)
-                DesktopActionRow(t("Open local book", "Abrir libro local"), Symbols.File, onClick = onImportPdf)
-                DesktopActionRow(t("Configure Shelfmark", "Configurar Shelfmark"), Symbols.Browse, shelfmarkConnection?.displayName, onClick = onOpenShelfmark)
-                DesktopSettingsSwitchRow(t("PDFs only", "Solo PDF"), t("Hide books without a PDF", "Oculta libros sin PDF"), preferences.bookHideNonPdf) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
-
-                DesktopSectionLabel(t("Local folders", "Carpetas locales"))
-                val folderLang = LocalAppLanguage.current
-                if (bookLocalFolders.isEmpty()) {
-                    Text(
-                        t(
-                            "Add a folder to scan PDFs & EPUBs across subfolders. Clicking Refresh updates local folders and Calibre-Web together.",
-                            "Añade una carpeta para escanear PDF y EPUB en subcarpetas. Al pulsar Actualizar se actualizan las carpetas locales y Calibre-Web a la vez.",
-                        ),
-                        color = Ink.Muted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.height(4.dp))
                 } else {
-                    bookLocalFolders.forEach { f ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(f.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val sub = f.lastError ?: listOf(
-                                    LocalFolderSupport.formatBookCount(f.bookCount, folderLang),
-                                    f.pathLabel,
-                                ).filter { it.isNotBlank() }.joinToString(" · ")
-                                Text(
-                                    sub,
-                                    color = if (f.lastError != null) Ink.Error else Ink.Muted,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { WindowsPlatform.openInFileManager(java.io.File(f.uri)) }) {
-                                Icon(Symbols.Export, t("Open folder", "Abrir carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
-                            }
-                            IconButton(onClick = { confirmRemoveBookFolder = f }) {
-                                Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                    DesktopSectionLabel(t("Local files & folders", "Archivos y carpetas locales"))
+                    val folderLang = LocalAppLanguage.current
+                    if (bookLocalFolders.isEmpty()) {
+                        Text(
+                            t(
+                                "Import individual PDF or EPUB files, or add a folder to scan subfolders automatically when refreshing.",
+                                "Importa archivos PDF o EPUB individuales, o añade una carpeta para escanear subcarpetas automáticamente al actualizar.",
+                            ),
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    } else {
+                        bookLocalFolders.forEach { f ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(f.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sub = f.lastError ?: listOf(
+                                        LocalFolderSupport.formatBookCount(f.bookCount, folderLang),
+                                        f.pathLabel,
+                                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                                    Text(
+                                        sub,
+                                        color = if (f.lastError != null) Ink.Error else Ink.Muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { WindowsPlatform.openInFileManager(java.io.File(f.uri)) }) {
+                                    Icon(Symbols.Export, t("Open folder", "Abrir carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                                }
+                                IconButton(onClick = { confirmRemoveBookFolder = f }) {
+                                    Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                                }
                             }
                         }
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-                }
-                DesktopActionRow(
-                    t("Add local folder", "Añadir carpeta local"),
-                    Symbols.FolderAdd,
-                    t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
-                    onClick = onAddBookFolder,
-                )
-                if (bookLocalFolders.isNotEmpty()) {
                     DesktopActionRow(
-                        t("Rescan local folders", "Reescanear carpetas locales"),
-                        Symbols.Refresh,
-                        t("Also runs when clicking Refresh alongside Calibre-Web", "También se ejecuta al pulsar Actualizar junto con Calibre-Web"),
-                        onClick = onRescanBookFolders,
+                        t("Import local book", "Importar libro local"),
+                        Symbols.File,
+                        t("Open PDF or EPUB files from this computer", "Abre archivos PDF o EPUB desde este ordenador"),
+                        onClick = onImportPdf,
                     )
+                    DesktopActionRow(
+                        t("Add local folder", "Añadir carpeta local"),
+                        Symbols.FolderAdd,
+                        t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
+                        onClick = onAddBookFolder,
+                    )
+                    if (bookLocalFolders.isNotEmpty()) {
+                        DesktopActionRow(
+                            t("Rescan local folders", "Reescanear carpetas locales"),
+                            Symbols.Refresh,
+                            t("Also runs when clicking Refresh alongside Calibre-Web", "También se ejecuta al pulsar Actualizar junto con Calibre-Web"),
+                            onClick = onRescanBookFolders,
+                        )
+                    }
                 }
-            }
-            HorizontalDivider(Modifier.padding(top = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
-            // 2. Downloads (Documents\DandelionReader)
+                // 3. Library & sources (exact same position in Books and Manga modes)
+                if (manga) {
+                    key(if (preferences.mangaLocalMode) app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID else activeSuwayomi?.id) {
+                        MangaLibraryAndSourcesSettings(
+                            p = preferences,
+                            change = onUpdatePreferences,
+                            server = activeSuwayomi,
+                            categories = categories,
+                            library = mangaLibrary,
+                            selectedShelf = selectedShelf,
+                            repo = mangaRepo,
+                            openServers = onOpenServers,
+                            localRepos = localRepos,
+                            repoBusy = repoBusy,
+                            repoError = repoError,
+                            onAddLocalRepo = onAddLocalRepo,
+                            onRemoveLocalRepo = onRemoveLocalRepo,
+                            onClearRepoError = onClearRepoError,
+                        )
+                    }
+                } else {
+                    DesktopSectionLabel(t("Library & sources", "Biblioteca y fuentes"))
+                    DesktopActionRow(t("Manage Calibre servers", "Gestionar servidores Calibre"), Symbols.Server, activeCalibre?.displayName, onClick = onOpenServers)
+                    DesktopActionRow(t("Configure Shelfmark", "Configurar Shelfmark"), Symbols.Browse, shelfmarkConnection?.displayName, onClick = onOpenShelfmark)
+                    DesktopSettingsSwitchRow(t("PDF & EPUB only", "Solo PDF y EPUB"), t("Hide formats that cannot be opened here", "Oculta formatos que no se pueden abrir aquí"), preferences.bookHideNonPdf) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
+                }
+                HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+            // 4. Downloads (Documents\DandelionReader)
             DesktopSectionLabel(t("Downloads", "Descargas"))
             Text(folder.absolutePath, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
@@ -962,11 +979,14 @@ fun DesktopServersView(
     suwayomiServers: List<SuwayomiConnection>,
     activeSuwayomi: SuwayomiConnection?,
     onSaveCalibre: suspend (String, String, String, String, Boolean) -> Result<Unit>,
+    onTestCalibre: (suspend (String, String, String, Boolean) -> Result<Unit>)? = null,
     onSelectCalibre: (String) -> Unit,
     onRemoveCalibre: (String) -> Unit,
     onSaveShelfmark: suspend (String, String, String, Boolean) -> Result<Unit>,
+    onTestShelfmark: (suspend (String, String, Boolean) -> Result<Unit>)? = null,
     onClearShelfmark: () -> Unit,
     onSaveSuwayomi: suspend (String, String, SuwayomiAuthMode, String, String, String, Boolean) -> Result<Unit>,
+    onTestSuwayomi: (suspend (String, SuwayomiAuthMode, String, String, String, Boolean) -> Result<Unit>)? = null,
     onSelectSuwayomi: (String) -> Unit,
     onRemoveSuwayomi: (String) -> Unit,
 ) {
@@ -992,102 +1012,129 @@ fun DesktopServersView(
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 680.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 28.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                Text(
-                    t(
-                        "Credentials are encrypted with Windows DPAPI and isolated per origin.",
-                        "Las credenciales se cifran con Windows DPAPI y se aíslan por origen.",
+                DesktopUnderlineTabBar(
+                    tabs = listOf(
+                        DesktopUnderlineTab("Calibre-Web", "Calibre-Web"),
+                        DesktopUnderlineTab("Shelfmark", "Shelfmark"),
+                        DesktopUnderlineTab("Suwayomi-Server", "Suwayomi-Server"),
                     ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Ink.Muted,
+                    selectedKey = tab,
+                    onSelect = { tab = it; statusMsg = null; errorMsg = null },
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
-            DesktopUnderlineTabBar(
-                tabs = listOf(
-                    DesktopUnderlineTab("Calibre-Web", "Calibre-Web"),
-                    DesktopUnderlineTab("Shelfmark", "Shelfmark"),
-                    DesktopUnderlineTab("Suwayomi-Server", "Suwayomi-Server"),
-                ),
-                selectedKey = tab,
-                onSelect = { tab = it; statusMsg = null; errorMsg = null },
-                modifier = Modifier.fillMaxWidth(),
-            )
+                when (tab) {
+                    "Calibre-Web" -> {
+                        var url by remember(activeCalibre?.id) { mutableStateOf(activeCalibre?.endpoint.orEmpty()) }
+                        var name by remember(activeCalibre?.id) { mutableStateOf(activeCalibre?.name.orEmpty()) }
+                        var user by remember(activeCalibre?.id) { mutableStateOf(activeCalibre?.username.orEmpty()) }
+                        var pass by remember(activeCalibre?.id) { mutableStateOf(activeCalibre?.password.orEmpty()) }
+                        var allowHttp by remember(activeCalibre?.id) { mutableStateOf(activeCalibre?.allowHttp ?: false) }
 
-            if (statusMsg != null) Text(statusMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Accent)
-            if (errorMsg != null) Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Error)
-
-            when (tab) {
-                "Calibre-Web" -> {
-                    var name by remember { mutableStateOf(activeCalibre?.name.orEmpty()) }
-                    var url by remember { mutableStateOf(activeCalibre?.endpoint.orEmpty()) }
-                    var user by remember { mutableStateOf(activeCalibre?.username.orEmpty()) }
-                    var pass by remember { mutableStateOf(activeCalibre?.password.orEmpty()) }
-                    var allowHttp by remember { mutableStateOf(activeCalibre?.allowHttp ?: false) }
-
-                    DesktopSectionLabel("Calibre-Web OPDS", topPadding = 8.dp)
-                    OutlinedTextField(name, { name = it }, label = { Text(t("Display name (optional)", "Nombre visible (opcional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(url, { url = it }, label = { Text(t("Server or OPDS URL", "URL del servidor o de OPDS")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(user, { user = it }, label = { Text(t("Username", "Usuario")) }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(pass, { pass = it }, label = { Text(t("Password", "Contraseña")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(allowHttp, { allowHttp = it })
-                        Text(t("Approve plain HTTP for this trusted route", "Permitir HTTP sin cifrar en esta ruta de confianza"), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                busy = true; statusMsg = null; errorMsg = null
-                                onSaveCalibre(name, url, user, pass, allowHttp)
-                                    .onSuccess { statusMsg = tr("Connected & synced Calibre-Web.", "Conectado y sincronizado con Calibre-Web.") }
-                                    .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
-                                busy = false
-                            }
-                        },
-                        enabled = !busy && url.isNotBlank(),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                    ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
-
-                    if (calibreServers.isNotEmpty()) {
-                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
-                        DesktopSectionLabel(t("Saved servers", "Servidores guardados"), topPadding = 8.dp)
-                        calibreServers.forEach { s ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(s.displayName, style = MaterialTheme.typography.bodyMedium, color = if (s.id == activeCalibre?.id) Ink.Accent else Ink.Text)
-                                    Text(s.endpoint, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        val connectAction: () -> Unit = {
+                            if (!busy && url.isNotBlank()) {
+                                scope.launch {
+                                    busy = true; statusMsg = null; errorMsg = null
+                                    onSaveCalibre(name, url, user, pass, allowHttp)
+                                        .onSuccess { statusMsg = tr("Connected & synced Calibre-Web.", "Conectado y sincronizado con Calibre-Web.") }
+                                        .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
+                                    busy = false
                                 }
-                                if (s.id != activeCalibre?.id) TextButton(onClick = { onSelectCalibre(s.id) }) { Text(t("Use", "Usar")) }
-                                TextButton(onClick = { onRemoveCalibre(s.id) }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
                             }
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                        }
+
+                        DesktopSectionLabel("Calibre-Web OPDS", topPadding = 4.dp)
+                        DesktopEditorialFormField(
+                            value = url,
+                            onValueChange = { url = it },
+                            label = t("Server URL", "URL del servidor"),
+                            placeholder = "https://books.example.com",
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        DesktopEditorialFormField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = t("Server name (optional)", "Nombre del servidor (opcional)"),
+                            placeholder = t("Home Calibre", "Calibre de casa"),
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                            DesktopEditorialFormField(
+                                value = user,
+                                onValueChange = { user = it },
+                                label = t("Username (optional for open OPDS)", "Usuario (opcional en OPDS abierto)"),
+                                placeholder = "reader",
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f),
+                            )
+                            DesktopEditorialFormField(
+                                value = pass,
+                                onValueChange = { pass = it },
+                                label = t("Password", "Contraseña"),
+                                placeholder = "••••••••",
+                                password = true,
+                                enabled = !busy,
+                                onSubmit = connectAction,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(allowHttp, { allowHttp = it }, enabled = !busy)
+                            Text(t("Trust plain HTTP for this server", "Confiar en HTTP sin cifrar para este servidor"), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        }
+                        if (errorMsg != null) Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Error)
+                        if (statusMsg != null && errorMsg == null) Text(statusMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Accent)
+
+                        DesktopConnectionActions(
+                            primaryLabel = if (activeCalibre != null) t("Save connection", "Guardar conexión") else t("Connect to library", "Conectar a la biblioteca"),
+                            enabled = url.isNotBlank(),
+                            busy = busy,
+                            onPrimary = connectAction,
+                            onTestConnection = onTestCalibre?.let { test ->
+                                {
+                                    scope.launch {
+                                        busy = true; statusMsg = null; errorMsg = null
+                                        test(url, user, pass, allowHttp)
+                                            .onSuccess { statusMsg = tr("Connection verified.", "Conexión verificada.") }
+                                            .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
+                                        busy = false
+                                    }
+                                }
+                            },
+                        )
+
+                        if (calibreServers.isNotEmpty()) {
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                            DesktopSectionLabel(t("Saved servers", "Servidores guardados"), topPadding = 4.dp)
+                            calibreServers.forEach { s ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(s.displayName, style = MaterialTheme.typography.bodyMedium, color = if (s.id == activeCalibre?.id) Ink.Accent else Ink.Text)
+                                        Text(s.endpoint, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                    }
+                                    if (s.id != activeCalibre?.id) TextButton(onClick = { onSelectCalibre(s.id) }) { Text(t("Use", "Usar")) }
+                                    TextButton(onClick = { onRemoveCalibre(s.id) }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
+                                }
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                            }
                         }
                     }
-                }
 
-                "Shelfmark" -> {
-                    var name by remember { mutableStateOf(shelfmarkConnection?.name.orEmpty()) }
-                    var url by remember { mutableStateOf(shelfmarkConnection?.endpoint.orEmpty()) }
-                    var apiKey by remember { mutableStateOf(shelfmarkConnection?.apiKey.orEmpty()) }
-                    var allowHttp by remember { mutableStateOf(shelfmarkConnection?.allowHttp ?: false) }
+                    "Shelfmark" -> {
+                        var url by remember(shelfmarkConnection?.normalizedEndpoint) { mutableStateOf(shelfmarkConnection?.endpoint.orEmpty()) }
+                        var name by remember(shelfmarkConnection?.normalizedEndpoint) { mutableStateOf(shelfmarkConnection?.name.orEmpty()) }
+                        var apiKey by remember(shelfmarkConnection?.normalizedEndpoint) { mutableStateOf(shelfmarkConnection?.apiKey.orEmpty()) }
+                        var allowHttp by remember(shelfmarkConnection?.normalizedEndpoint) { mutableStateOf(shelfmarkConnection?.allowHttp ?: false) }
 
-                    DesktopSectionLabel(t("Shelfmark (Browse)", "Shelfmark (Explorar)"), topPadding = 8.dp)
-                    OutlinedTextField(name, { name = it }, label = { Text(t("Display name (optional)", "Nombre visible (opcional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(url, { url = it }, label = { Text(t("Shelfmark URL", "URL de Shelfmark")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text(t("API key", "Clave API")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(allowHttp, { allowHttp = it })
-                        Text(t("Approve plain HTTP for this trusted route", "Permitir HTTP sin cifrar en esta ruta de confianza"), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = {
+                        val connectAction: () -> Unit = {
+                            if (!busy && url.isNotBlank()) {
                                 scope.launch {
                                     busy = true; statusMsg = null; errorMsg = null
                                     onSaveShelfmark(name, url, apiKey, allowHttp)
@@ -1095,80 +1142,214 @@ fun DesktopServersView(
                                         .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
                                     busy = false
                                 }
-                            },
-                            enabled = !busy && url.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                        ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
-                        if (shelfmarkConnection != null) {
-                            TextButton(onClick = onClearShelfmark) { Text(t("Disconnect", "Desconectar"), color = Ink.Error) }
-                        }
-                    }
-                }
-
-                else -> {
-                    var name by remember { mutableStateOf(activeSuwayomi?.name.orEmpty()) }
-                    var url by remember { mutableStateOf(activeSuwayomi?.endpoint.orEmpty()) }
-                    var authMode by remember { mutableStateOf(activeSuwayomi?.authMode ?: SuwayomiAuthMode.NONE) }
-                    var user by remember { mutableStateOf(activeSuwayomi?.username.orEmpty()) }
-                    var pass by remember { mutableStateOf(activeSuwayomi?.password.orEmpty()) }
-                    var token by remember { mutableStateOf(activeSuwayomi?.bearerToken.orEmpty()) }
-                    var allowHttp by remember { mutableStateOf(activeSuwayomi?.allowHttp ?: false) }
-                    val lang = LocalAppLanguage.current
-
-                    DesktopSectionLabel("Suwayomi-Server", topPadding = 8.dp)
-                    OutlinedTextField(name, { name = it }, label = { Text(t("Display name (optional)", "Nombre visible (opcional)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(url, { url = it }, label = { Text(t("Suwayomi URL", "URL de Suwayomi")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    CleanSegmentedTray(
-                        options = SuwayomiAuthMode.entries,
-                        selected = authMode,
-                        labelOf = { SharedLabels.suwayomiAuthLabel(it, lang).substringBefore(" (") },
-                        onSelect = { authMode = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN || authMode == SuwayomiAuthMode.COOKIE_LOGIN) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(user, { user = it }, label = { Text(t("Username", "Usuario")) }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(pass, { pass = it }, label = { Text(t("Password", "Contraseña")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                    } else if (authMode == SuwayomiAuthMode.BEARER) {
-                        OutlinedTextField(token, { token = it }, label = { Text(t("Bearer token", "Token Bearer")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(allowHttp, { allowHttp = it })
-                        Text(t("Approve plain HTTP for this trusted route", "Permitir HTTP sin cifrar en esta ruta de confianza"), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                busy = true; statusMsg = null; errorMsg = null
-                                onSaveSuwayomi(name, url, authMode, user, pass, token, allowHttp)
-                                    .onSuccess { statusMsg = tr("Connected & synced Suwayomi.", "Conectado y sincronizado con Suwayomi.") }
-                                    .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
-                                busy = false
                             }
-                        },
-                        enabled = !busy && url.isNotBlank(),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Accent, contentColor = Ink.OnAccent),
-                    ) { Text(if (busy) t("Testing…", "Probando…") else t("Connect", "Conectar")) }
+                        }
 
-                    if (suwayomiServers.isNotEmpty()) {
-                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
-                        DesktopSectionLabel(t("Saved servers", "Servidores guardados"), topPadding = 8.dp)
-                        suwayomiServers.forEach { s ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(s.displayName, style = MaterialTheme.typography.bodyMedium, color = if (s.id == activeSuwayomi?.id) Ink.Accent else Ink.Text)
-                                    Text("${s.endpoint} · ${s.authMode.localizedLabel()}", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        DesktopSectionLabel(t("Shelfmark (Browse)", "Shelfmark (Explorar)"), topPadding = 4.dp)
+                        DesktopEditorialFormField(
+                            value = url,
+                            onValueChange = { url = it },
+                            label = t("Server URL", "URL del servidor"),
+                            placeholder = "https://shelf.example.com",
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        DesktopEditorialFormField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = t("Server name (optional)", "Nombre del servidor (opcional)"),
+                            placeholder = t("Home Shelfmark", "Shelfmark de casa"),
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        DesktopEditorialFormField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it },
+                            label = t("API Key (optional for open LAN)", "Clave API (opcional en red local abierta)"),
+                            placeholder = t("Paste SHELFMARK_API_KEY", "Pega SHELFMARK_API_KEY"),
+                            password = true,
+                            enabled = !busy,
+                            onSubmit = connectAction,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(allowHttp, { allowHttp = it }, enabled = !busy)
+                            Text(t("Trust plain HTTP for this server", "Confiar en HTTP sin cifrar para este servidor"), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        }
+                        if (errorMsg != null) Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Error)
+                        if (statusMsg != null && errorMsg == null) Text(statusMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Accent)
+
+                        DesktopConnectionActions(
+                            primaryLabel = if (shelfmarkConnection != null) t("Save Shelfmark", "Guardar Shelfmark") else t("Connect Shelfmark", "Conectar Shelfmark"),
+                            enabled = url.isNotBlank(),
+                            busy = busy,
+                            onPrimary = connectAction,
+                            onTestConnection = onTestShelfmark?.let { test ->
+                                {
+                                    scope.launch {
+                                        busy = true; statusMsg = null; errorMsg = null
+                                        test(url, apiKey, allowHttp)
+                                            .onSuccess { statusMsg = tr("Connection verified.", "Conexión verificada.") }
+                                            .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
+                                        busy = false
+                                    }
                                 }
-                                if (s.id != activeSuwayomi?.id) TextButton(onClick = { onSelectSuwayomi(s.id) }) { Text(t("Use", "Usar")) }
-                                TextButton(onClick = { onRemoveSuwayomi(s.id) }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
+                            },
+                            secondaryDestructiveLabel = if (shelfmarkConnection != null) t("Disconnect", "Desconectar") else null,
+                            onSecondaryDestructive = if (shelfmarkConnection != null) onClearShelfmark else null,
+                        )
+                    }
+
+                    else -> {
+                        var url by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.endpoint.orEmpty()) }
+                        var name by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.name.orEmpty()) }
+                        var authMode by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.authMode ?: SuwayomiAuthMode.NONE) }
+                        var user by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.username.orEmpty()) }
+                        var pass by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.password.orEmpty()) }
+                        var token by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.bearerToken.orEmpty()) }
+                        var allowHttp by remember(activeSuwayomi?.id) { mutableStateOf(activeSuwayomi?.allowHttp ?: false) }
+                        val lang = LocalAppLanguage.current
+                        val credentialsValid = when (authMode) {
+                            SuwayomiAuthMode.NONE -> true
+                            SuwayomiAuthMode.BASIC, SuwayomiAuthMode.SIMPLE_LOGIN, SuwayomiAuthMode.COOKIE_LOGIN ->
+                                user.isNotBlank() && pass.isNotBlank()
+                            SuwayomiAuthMode.BEARER -> token.isNotBlank()
+                        }
+
+                        val connectAction: () -> Unit = {
+                            if (!busy && url.isNotBlank() && credentialsValid) {
+                                scope.launch {
+                                    busy = true; statusMsg = null; errorMsg = null
+                                    onSaveSuwayomi(name, url, authMode, user, pass, token, allowHttp)
+                                        .onSuccess { statusMsg = tr("Connected & synced Suwayomi.", "Conectado y sincronizado con Suwayomi.") }
+                                        .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
+                                    busy = false
+                                }
                             }
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                        }
+
+                        DesktopSectionLabel("Suwayomi-Server", topPadding = 4.dp)
+                        DesktopEditorialFormField(
+                            value = url,
+                            onValueChange = { url = it },
+                            label = t("Server URL", "URL del servidor"),
+                            placeholder = "https://manga.example.com",
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        DesktopEditorialFormField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = t("Server name (optional)", "Nombre del servidor (opcional)"),
+                            placeholder = t("Home Suwayomi", "Suwayomi de casa"),
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(t("Authentication", "Autenticación"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
+                            CleanSegmentedTray(
+                                options = SuwayomiAuthMode.entries,
+                                selected = authMode,
+                                labelOf = { SharedLabels.suwayomiAuthLabel(it, lang).substringBefore(" (") },
+                                onSelect = { authMode = it },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (authMode == SuwayomiAuthMode.BASIC || authMode == SuwayomiAuthMode.SIMPLE_LOGIN || authMode == SuwayomiAuthMode.COOKIE_LOGIN) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                DesktopEditorialFormField(
+                                    value = user,
+                                    onValueChange = { user = it },
+                                    label = t("Username", "Usuario"),
+                                    placeholder = "reader",
+                                    enabled = !busy,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DesktopEditorialFormField(
+                                    value = pass,
+                                    onValueChange = { pass = it },
+                                    label = t("Password", "Contraseña"),
+                                    placeholder = "••••••••",
+                                    password = true,
+                                    enabled = !busy,
+                                    onSubmit = connectAction,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        } else if (authMode == SuwayomiAuthMode.BEARER) {
+                            DesktopEditorialFormField(
+                                value = token,
+                                onValueChange = { token = it },
+                                label = t("Bearer access token", "Token de acceso Bearer"),
+                                placeholder = t("Paste access token", "Pega el token de acceso"),
+                                password = true,
+                                enabled = !busy,
+                                onSubmit = connectAction,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(allowHttp, { allowHttp = it }, enabled = !busy)
+                            Text(t("Trust plain HTTP for this server", "Confiar en HTTP sin cifrar para este servidor"), style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                        }
+                        if (errorMsg != null) Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Error)
+                        if (statusMsg != null && errorMsg == null) Text(statusMsg!!, style = MaterialTheme.typography.bodySmall, color = Ink.Accent)
+
+                        DesktopConnectionActions(
+                            primaryLabel = if (activeSuwayomi != null) t("Save Suwayomi server", "Guardar servidor Suwayomi") else t("Connect Suwayomi", "Conectar Suwayomi"),
+                            enabled = url.isNotBlank() && credentialsValid,
+                            busy = busy,
+                            onPrimary = connectAction,
+                            onTestConnection = onTestSuwayomi?.let { test ->
+                                {
+                                    scope.launch {
+                                        busy = true; statusMsg = null; errorMsg = null
+                                        test(url, authMode, user, pass, token, allowHttp)
+                                            .onSuccess { statusMsg = tr("Connection verified.", "Conexión verificada.") }
+                                            .onFailure { errorMsg = it.message ?: tr("Connection failed.", "Error de conexión.") }
+                                        busy = false
+                                    }
+                                }
+                            },
+                        )
+
+                        if (suwayomiServers.isNotEmpty()) {
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                            DesktopSectionLabel(t("Saved servers", "Servidores guardados"), topPadding = 4.dp)
+                            suwayomiServers.forEach { s ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(s.displayName, style = MaterialTheme.typography.bodyMedium, color = if (s.id == activeSuwayomi?.id) Ink.Accent else Ink.Text)
+                                        Text("${s.endpoint} · ${s.authMode.localizedLabel()}", style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                                    }
+                                    if (s.id != activeSuwayomi?.id) TextButton(onClick = { onSelectSuwayomi(s.id) }) { Text(t("Use", "Usar")) }
+                                    TextButton(onClick = { onRemoveSuwayomi(s.id) }) { Text(t("Remove", "Eliminar"), color = Ink.Error) }
+                                }
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                            }
                         }
                     }
                 }
-            }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                    Icon(Symbols.Lock, null, Modifier.size(13.dp), tint = Ink.Muted)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (DesktopPaths.isWindows) {
+                            t(
+                                "Credentials are encrypted with Windows DPAPI and isolated per origin.",
+                                "Las credenciales se cifran con Windows DPAPI y se aíslan por origen.",
+                            )
+                        } else {
+                            t(
+                                "Credentials are encrypted locally with AES-256-GCM and isolated per origin.",
+                                "Las credenciales se cifran localmente con AES-256-GCM y se aíslan por origen.",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.Muted,
+                    )
+                }
             }
         }
     }
