@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1080,9 +1081,6 @@ fun MangaSettingsSheet(
     vm: MangaViewModel,
     ui: MangaLibraryUi,
     history: ReadingHistorySummary,
-    openRouterConfig: app.dandelion.reader.ai.OpenRouterConfig = app.dandelion.reader.ai.OpenRouterConfig(),
-    onSaveOpenRouter: (app.dandelion.reader.ai.OpenRouterConfig) -> Unit = {},
-    onClearOpenRouter: () -> Unit = {},
     onOpenStats: () -> Unit,
     onManageShelves: () -> Unit,
     onImportLocalComic: () -> Unit = {},
@@ -1102,7 +1100,6 @@ fun MangaSettingsSheet(
     var showRemoveDownloads by remember { mutableStateOf(false) }
     var showServerQueue by remember { mutableStateOf(false) }
     var showLocalRepos by remember { mutableStateOf(false) }
-    var showOpenRouterSheet by rememberSaveable { mutableStateOf(false) }
     var confirmRemoveComicFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -1144,12 +1141,7 @@ fun MangaSettingsSheet(
             Spacer(Modifier.height(16.dp))
             Text(t("Reader background", "Fondo del lector"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
-            SegmentedRowPicker(
-                options = MangaBackground.entries,
-                selected = prefs.mangaReaderBackground,
-                labelOf = { it.localizedLabel() },
-                onSelect = vm::setReaderBackground,
-            )
+            MangaBackgroundPicker(prefs.mangaReaderBackground, vm::setReaderBackground)
 
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1448,28 +1440,6 @@ fun MangaSettingsSheet(
                 }
             }
 
-            SectionLabel(t("AI Assistant", "Asistente IA"))
-            if (!openRouterConfig.isConfigured) {
-                Text(
-                    t(
-                        "Explain selected passages, attach native PDF pages, run Python, and search the web via OpenRouter",
-                        "Explica pasajes seleccionados, adjunta páginas PDF nativas, ejecuta Python y busca en la web con OpenRouter",
-                    ),
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(4.dp))
-                ActionRow(t("Configure OpenRouter", "Configurar OpenRouter"), Symbols.Sparkle) {
-                    showOpenRouterSheet = true
-                }
-            } else {
-                Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                ActionRow(t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"), Symbols.Sparkle) {
-                    showOpenRouterSheet = true
-                }
-            }
-
             GlobalSettingsSection(
                 prefs = prefs,
                 onSelectTheme = vm::setAppTheme,
@@ -1481,15 +1451,6 @@ fun MangaSettingsSheet(
 
             AboutSettingsSection()
         }
-    }
-
-    if (showOpenRouterSheet) {
-        OpenRouterSettingsSheet(
-            config = openRouterConfig,
-            onSave = onSaveOpenRouter,
-            onClear = onClearOpenRouter,
-            dismiss = { showOpenRouterSheet = false },
-        )
     }
 
     confirmRemoveComicFolder?.let { folder ->
@@ -1581,6 +1542,50 @@ private fun SeriesActionBarButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+fun MangaBackgroundPicker(selected: MangaBackground, onSelect: (MangaBackground) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Ink.Raised, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MangaBackground.entries.forEach { bg ->
+            val active = bg == selected
+            val fill = when (bg) {
+                MangaBackground.INK -> Ink.Background
+                MangaBackground.DARK_INK -> Color(0xFF0D1011)
+                MangaBackground.BLACK -> Color.Black
+                MangaBackground.GRAY -> Color(0xFF1E2224)
+            }
+            val ring = if (active) Ink.Accent else Ink.Line
+            Surface(
+                onClick = { onSelect(bg) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = active },
+                shape = RoundedCornerShape(9.dp),
+                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+            ) {
+                Column(
+                    Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.size(14.dp).clip(CircleShape).background(fill).border(1.2.dp, ring, CircleShape))
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        bg.localizedLabel(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
