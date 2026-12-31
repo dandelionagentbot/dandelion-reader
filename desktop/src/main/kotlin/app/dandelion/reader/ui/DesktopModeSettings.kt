@@ -1,14 +1,19 @@
 package app.dandelion.reader.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dandelion.reader.data.*
@@ -61,13 +66,7 @@ internal fun MangaReadingSettings(p: DesktopAppPreferences, change: ChangeSettin
     Spacer(Modifier.height(18.dp))
     Text(t("Reader background", "Fondo del lector"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(10.dp))
-    CleanSegmentedTray(
-        MangaBackground.entries,
-        p.mangaReaderBackground,
-        { SharedLabels.mangaBackground(it.name, lang) },
-        { bg -> change { it.copy(mangaReaderBackground = bg) } },
-        Modifier.fillMaxWidth(),
-    )
+    DesktopMangaBackgroundPicker(p.mangaReaderBackground) { bg -> change { it.copy(mangaReaderBackground = bg) } }
 
     Spacer(Modifier.height(18.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -115,6 +114,43 @@ internal fun MangaReadingSettings(p: DesktopAppPreferences, change: ChangeSettin
         Text("${p.mangaWebtoonSidePadding} dp", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
     }
     Slider(p.mangaWebtoonSidePadding.toFloat(), { v -> change { it.copy(mangaWebtoonSidePadding = v.roundToInt()) } }, valueRange = 0f..360f)
+}
+
+@Composable
+internal fun DesktopMangaBackgroundPicker(selected: MangaBackground, onSelect: (MangaBackground) -> Unit) {
+    val palette = LocalAppPalette.current
+    val lang = LocalAppLanguage.current
+    Row(
+        Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MangaBackground.entries.forEach { bg ->
+            val active = bg == selected
+            val fill = mangaBackgroundColor(bg, palette)
+            val ring = if (active) Ink.Accent else Ink.Line
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (active) Ink.Accent.copy(alpha = 0.15f) else Color.Transparent)
+                    .clickable { onSelect(bg) }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(15.dp).clip(CircleShape).background(fill).border(1.2.dp, ring, CircleShape))
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        SharedLabels.mangaBackground(bg.name, lang),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

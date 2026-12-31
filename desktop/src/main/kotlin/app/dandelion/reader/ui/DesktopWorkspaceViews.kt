@@ -474,35 +474,37 @@ fun DesktopSettingsView(
 
             HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
-            // 4. AI Assistant (OpenRouter)
-            DesktopSectionLabel(t("AI Assistant", "Asistente IA"))
-            if (openRouterConfig.isConfigured) {
-                Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(4.dp))
-                DesktopActionRow(
-                    t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"),
-                    Symbols.Sparkle,
-                    onClick = { showOpenRouterDialog = true },
-                )
-            } else {
-                Text(
-                    t(
-                        "Connect OpenRouter to explain passages, attach native PDF pages, run Python, and search the web.",
-                        "Conecta OpenRouter para explicar pasajes, adjuntar páginas PDF nativas, ejecutar Python y buscar en la web.",
-                    ),
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(4.dp))
-                DesktopActionRow(
-                    t("Configure OpenRouter", "Configurar OpenRouter"),
-                    Symbols.Sparkle,
-                    onClick = { showOpenRouterDialog = true },
-                )
-            }
+            // 4. AI Assistant (OpenRouter — Books mode only)
+            if (!manga) {
+                DesktopSectionLabel(t("AI Assistant", "Asistente IA"))
+                if (openRouterConfig.isConfigured) {
+                    Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    DesktopActionRow(
+                        t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"),
+                        Symbols.Sparkle,
+                        onClick = { showOpenRouterDialog = true },
+                    )
+                } else {
+                    Text(
+                        t(
+                            "Connect OpenRouter to explain passages, attach native PDF pages, run Python, and search the web.",
+                            "Conecta OpenRouter para explicar pasajes, adjuntar páginas PDF nativas, ejecutar Python y buscar en la web.",
+                        ),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    DesktopActionRow(
+                        t("Configure OpenRouter", "Configurar OpenRouter"),
+                        Symbols.Sparkle,
+                        onClick = { showOpenRouterDialog = true },
+                    )
+                }
 
-            HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+            }
 
             // 5. Global settings (exact Android AppThemePicker, Language picker & wording)
             DesktopSectionLabel(t("Global settings", "Ajustes globales"))

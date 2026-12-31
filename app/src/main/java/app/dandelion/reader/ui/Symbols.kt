@@ -85,7 +85,32 @@ object Symbols {
     val Play by lazy { outline("Resume", "M7 5 L19 12 L7 19 Z") }
     val Pause by lazy { outline("Pause", "M7 5 H10 V19 H7 Z M14 5 H17 V19 H14 Z") }
     val Drag by lazy { outline("Drag", "M9 6 H9.1 M15 6 H15.1 M9 12 H9.1 M15 12 H15.1 M9 18 H9.1 M15 18 H15.1") }
-    val Sparkle by lazy { outline("AI assistant", "M12 3 L13.9 9.1 L20 11 L13.9 12.9 L12 19 L10.1 12.9 L4 11 L10.1 9.1 Z M18.5 3.5 L19.1 5.4 L21 6 L19.1 6.6 L18.5 8.5 L17.9 6.6 L16 6 L17.9 5.4 Z") }
+    // Luminous Page: minimalist open book horizon with rising insight rays and center point
+    val Sparkle by lazy {
+        ImageVector.Builder(
+            name = "AI assistant",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).addPath(
+            pathData = addPathNodes(
+                "M3.5 18.6 Q7.8 16.0 12 18.6 Q16.2 16.0 20.5 18.6 " +
+                    "M12 4.2 V9.2 " +
+                    "M6.4 7.0 L9.2 10.2 " +
+                    "M17.6 7.0 L14.8 10.2 " +
+                    "M4.2 12.6 L7.6 13.2 " +
+                    "M19.8 12.6 L16.4 13.2",
+            ),
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ).addPath(
+            pathData = addPathNodes("M13.45 13.2 A1.45 1.45 0 1 1 10.55 13.2 A1.45 1.45 0 1 1 13.45 13.2 Z"),
+            fill = SolidColor(Color.White),
+        ).build()
+    }
     val Dandelion by lazy {
         ImageVector.Builder(
             name = "Dandelion",
