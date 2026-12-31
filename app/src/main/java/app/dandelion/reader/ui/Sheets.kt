@@ -443,50 +443,40 @@ private fun EditLocalBookMetadataDialog(
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                OutlinedTextField(
+                EditorialFormField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text(t("Title", "Título")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = t("Title", "Título"),
                 )
-                OutlinedTextField(
+                EditorialFormField(
                     value = authors,
                     onValueChange = { authors = it },
-                    label = { Text(t("Author(s) (comma-separated)", "Autor(es) (separados por comas)")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = t("Author(s) (comma-separated)", "Autor(es) (separados por comas)"),
                 )
-                OutlinedTextField(
+                EditorialFormField(
                     value = publisher,
                     onValueChange = { publisher = it },
-                    label = { Text(t("Publisher / Venue", "Editorial / Publicación")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = t("Publisher / Venue", "Editorial / Publicación"),
                 )
-                OutlinedTextField(
+                EditorialFormField(
                     value = series,
                     onValueChange = { series = it },
-                    label = { Text(t("Series", "Serie")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = t("Series", "Serie"),
                 )
-                OutlinedTextField(
+                EditorialFormField(
                     value = tags,
                     onValueChange = { tags = it },
-                    label = { Text(t("Tags (comma-separated)", "Etiquetas (separadas por comas)")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = t("Tags (comma-separated)", "Etiquetas (separadas por comas)"),
                 )
-                OutlinedTextField(
+                EditorialFormField(
                     value = description,
                     onValueChange = { description = it },
-                    label = { Text(t("Abstract / description", "Resumen / descripción")) },
+                    label = t("Abstract / description", "Resumen / descripción"),
+                    singleLine = false,
                     minLines = 2,
                     maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
@@ -524,7 +514,7 @@ fun SettingsSheet(
     var showOpenRouterSheet by rememberSaveable { mutableStateOf(false) }
 
     ReaderSheet(dismiss) {
-        Text(t("Settings", "Ajustes"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
+        Text(t("Book settings", "Ajustes de libros"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
             SectionLabel(t("Reading", "Lectura"), topPadding = 16.dp)
             Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -556,93 +546,50 @@ fun SettingsSheet(
             }
             ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), preferences.keepAwake, vm::keepAwake)
 
-            if (stats.total > 0 || history.totalDurationMs > 0L) {
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenStats)
-                        .padding(vertical = 14.dp),
-                ) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenStats)
+                    .padding(vertical = 14.dp),
+            ) {
+                if (stats.total > 0) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         StatCell(stats.total.toString(), t("Books", "Libros"), Modifier.weight(1f))
                         StatCell(stats.reading.toString(), t("Reading", "Leyendo"), Modifier.weight(1f))
                         StatCell(stats.finished.toString(), t("Finished", "Terminados"), Modifier.weight(1f))
                     }
                     Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
-                        Spacer(Modifier.width(10.dp))
-                        val historyHint = when {
-                            history.totalDurationMs > 0L && history.streakDays > 0 ->
-                                t(
-                                    "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
-                                    "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
-                                )
-                            history.totalDurationMs > 0L ->
-                                t(
-                                    "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
-                                    "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
-                                )
-                            else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
-                        }
-                        Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
-                    }
                 }
-                HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
-            }
-
-            SectionLabel(t("Library", "Biblioteca"))
-            if (connection == null) {
-                Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(4.dp))
-                ActionRow(t("Connect server", "Conectar servidor"), Symbols.Server) { dismiss(); vm.addServer(true) }
-            } else {
-                if (servers.size > 1) {
-                    servers.forEach { server ->
-                        val active = server.id == connection?.id
-                        Row(
-                            Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val routeHint = if (server.allRoutes.size > 1) t("${server.endpoint} · ${server.allRoutes.size} routes", "${server.endpoint} · ${server.allRoutes.size} rutas") else server.endpoint
-                                Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
-                        }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
+                    Spacer(Modifier.width(10.dp))
+                    val historyHint = when {
+                        history.totalDurationMs > 0L && history.streakDays > 0 ->
+                            t(
+                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
+                                "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
+                            )
+                        history.totalDurationMs > 0L ->
+                            t(
+                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
+                                "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
+                            )
+                        else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
-                } else {
-                    Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                    val endpointLine = connection?.let { c ->
-                        if (c.allRoutes.size > 1) t("${c.endpoint} · ${c.allRoutes.size} routes", "${c.endpoint} · ${c.allRoutes.size} rutas") else c.endpoint
-                    }.orEmpty()
-                    Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    if (!connection?.username.isNullOrBlank()) {
-                        Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
+                    Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
                 }
-
-                ActionRow(t("Edit server", "Editar servidor"), Symbols.Server) { dismiss(); vm.editConnection(true) }
-                ActionRow(t("Add server", "Añadir servidor"), Symbols.Add) { dismiss(); vm.addServer(true) }
             }
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
 
-            ActionRow(t("Open local book", "Abrir libro local"), Symbols.File, t("Import PDF or EPUB files from this device", "Importa archivos PDF o EPUB desde este dispositivo")) { onOpenLocalPdf() }
-            if (stats.removableDownloadsCount > 0 && connection != null) {
-                val noun = if (stats.removableDownloadsCount == 1) t("book", "libro") else t("books", "libros")
-                ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
-            }
-
-            SectionLabel(t("Local folders", "Carpetas locales"))
+            SectionLabel(t("Local files & folders", "Archivos y carpetas locales"))
             if (localFolders.isEmpty()) {
                 Text(
                     t(
-                        "Add a folder to scan PDFs & EPUBs across subfolders. Pull down in Library to rescan folders and update Calibre together.",
-                        "Añade una carpeta para escanear PDF y EPUB en subcarpetas. Desliza hacia abajo en la Biblioteca para reescanear carpetas y actualizar Calibre a la vez.",
+                        "Import individual PDF or EPUB files, or add a folder to scan subfolders automatically when pulling down to refresh.",
+                        "Importa archivos PDF o EPUB individuales, o añade una carpeta para escanear subcarpetas automáticamente al deslizar para actualizar.",
                     ),
                     color = Ink.Muted,
                     style = MaterialTheme.typography.bodySmall,
@@ -684,6 +631,11 @@ fun SettingsSheet(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
             }
             ActionRow(
+                t("Import local book", "Importar libro local"),
+                Symbols.File,
+                t("Open PDF or EPUB files from this device", "Abre archivos PDF o EPUB desde este dispositivo"),
+            ) { onOpenLocalPdf() }
+            ActionRow(
                 t("Add local folder", "Añadir carpeta local"),
                 Symbols.FolderAdd,
                 t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
@@ -696,11 +648,50 @@ fun SettingsSheet(
                 ) { dismiss(); vm.rescanLocalFolders() }
             }
 
-            SectionLabel("Shelfmark")
-            if (shelfmarkConnection == null) {
-                Text(t("Search and send books straight to Calibre-Web-Automated", "Busca y envía libros directamente a Calibre-Web-Automated"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+            SectionLabel(t("Library & sources", "Biblioteca y fuentes"))
+            if (connection == null) {
+                Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(4.dp))
-                ActionRow(t("Connect Shelfmark", "Conectar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+                ActionRow(t("Connect Calibre-Web", "Conectar Calibre-Web"), Symbols.Server) { dismiss(); vm.addServer(true) }
+            } else {
+                if (servers.size > 1) {
+                    servers.forEach { server ->
+                        val active = server.id == connection?.id
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val routeHint = if (server.allRoutes.size > 1) t("${server.endpoint} · ${server.allRoutes.size} routes", "${server.endpoint} · ${server.allRoutes.size} rutas") else server.endpoint
+                                Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
+                } else {
+                    Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    val endpointLine = connection?.let { c ->
+                        if (c.allRoutes.size > 1) t("${c.endpoint} · ${c.allRoutes.size} routes", "${c.endpoint} · ${c.allRoutes.size} rutas") else c.endpoint
+                    }.orEmpty()
+                    Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (!connection?.username.isNullOrBlank()) {
+                        Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                ActionRow(t("Edit Calibre-Web server", "Editar servidor Calibre-Web"), Symbols.Server) { dismiss(); vm.editConnection(true) }
+                ActionRow(t("Add Calibre-Web server", "Añadir servidor Calibre-Web"), Symbols.Add) { dismiss(); vm.addServer(true) }
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
+            if (shelfmarkConnection == null) {
+                ActionRow(
+                    t("Connect Shelfmark", "Conectar Shelfmark"),
+                    Symbols.Browse,
+                    t("Search and send books straight to Calibre-Web-Automated", "Busca y envía libros directamente a Calibre-Web-Automated"),
+                ) { dismiss(); shelfmarkVm.editConnection(true) }
             } else {
                 Text(shelfmarkConnection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
                 Text(shelfmarkConnection?.normalizedEndpoint.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -712,6 +703,11 @@ fun SettingsSheet(
                     )
                 }
                 ActionRow(t("Edit Shelfmark", "Editar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+            }
+
+            if (stats.removableDownloadsCount > 0 && connection != null) {
+                val noun = if (stats.removableDownloadsCount == 1) t("book", "libro") else t("books", "libros")
+                ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
             }
 
             SectionLabel(t("AI Assistant", "Asistente IA"))

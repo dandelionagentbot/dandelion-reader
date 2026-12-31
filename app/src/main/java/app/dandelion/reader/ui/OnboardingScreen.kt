@@ -66,9 +66,14 @@ fun OnboardingScreen(
                 color = Ink.Muted,
             )
 
-            Spacer(Modifier.height(34.dp))
-            Text(t("GET STARTED", "PARA EMPEZAR"), style = MaterialTheme.typography.labelSmall, letterSpacing = 2.sp, color = Ink.Accent)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(32.dp))
+            Text(
+                t("SERVICES", "SERVICIOS"),
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 2.sp,
+                color = Ink.Accent,
+            )
+            Spacer(Modifier.height(8.dp))
             HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
 
             OnboardingOptionRow(
@@ -86,8 +91,8 @@ fun OnboardingScreen(
                 icon = Symbols.Manga,
                 title = t("Manga & Manhwa", "Manga y Manhwa"),
                 subtitle = t(
-                    "Read locally with Mihon extension repositories or connect Suwayomi-Server",
-                    "Lee localmente con repositorios de extensiones Mihon o conecta Suwayomi-Server",
+                    "Read locally with Mihon extensions, comics, or connect Suwayomi-Server",
+                    "Lee localmente con extensiones Mihon, cómics o conecta Suwayomi-Server",
                 ),
                 accent = false,
                 localMangaBadge = true,
@@ -95,8 +100,29 @@ fun OnboardingScreen(
             )
             HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
             OnboardingOptionRow(
+                icon = Symbols.Browse,
+                title = "Shelfmark",
+                subtitle = t(
+                    "Browse and send new books to Calibre-Web-Automated",
+                    "Explora y envía nuevos libros a Calibre-Web-Automated",
+                ),
+                accent = false,
+                onClick = onConnectShelfmark,
+            )
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+
+            Spacer(Modifier.height(26.dp))
+            Text(
+                t("ON THIS DEVICE", "EN ESTE DISPOSITIVO"),
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 2.sp,
+                color = Ink.Muted,
+            )
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
+            OnboardingOptionRow(
                 icon = Symbols.File,
-                title = t("Local PDFs", "PDF locales"),
+                title = t("Local books", "Libros locales"),
                 subtitle = t(
                     "Open PDF and EPUB files directly from this device — no server required",
                     "Abre archivos PDF y EPUB directamente desde este dispositivo, sin servidor",
@@ -109,39 +135,13 @@ fun OnboardingScreen(
                 icon = Symbols.Folder,
                 title = t("Local folder", "Carpeta local"),
                 subtitle = t(
-                    "Add a folder and scan subfolders for PDFs & EPUBs — pull down to update",
-                    "Añade una carpeta y escanea subcarpetas con PDF y EPUB; desliza para actualizar",
+                    "Watch a folder and subfolders for PDFs & EPUBs — pull down to update",
+                    "Observa una carpeta y subcarpetas con PDF y EPUB; desliza para actualizar",
                 ),
                 accent = false,
                 onClick = onAddLocalFolder,
             )
             HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
-
-            Spacer(Modifier.height(14.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onConnectShelfmark)
-                    .padding(vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Symbols.Browse, null, Modifier.size(20.dp), tint = Ink.Muted)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(t("Connect Shelfmark", "Conectar Shelfmark"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        t(
-                            "Browse and send new books to Calibre-Web-Automated",
-                            "Explora y envía nuevos libros a Calibre-Web-Automated",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Ink.Muted,
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Icon(Symbols.Forward, null, Modifier.size(16.dp), tint = Ink.Muted)
-            }
 
             Spacer(Modifier.height(28.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {

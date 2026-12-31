@@ -456,41 +456,20 @@ private fun MangaLibraryTab(
         },
     ) {
         val headerContent: @Composable () -> Unit = {
-            var addMenuExpanded by remember { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth()) {
                 MangaTabHeader(
-                    title = "Manga",
+                    title = t("Library", "Biblioteca"),
                     localMode = localMode,
                     incognito = incognito,
                     onSwitchMode = onSwitchMode,
                     onSettings = onSettings,
-                    leadingActions = {
-                        Box {
-                            IconButton({ addMenuExpanded = true }, enabled = !importingLocalComic) {
-                                if (importingLocalComic) {
-                                    CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                } else {
-                                    Icon(Symbols.Add, t("Add local comic or folder", "Añadir cómic o carpeta local"), tint = Ink.Accent, modifier = Modifier.size(22.dp))
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = addMenuExpanded,
-                                onDismissRequest = { addMenuExpanded = false },
-                                containerColor = Ink.Raised,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(t("Import comic (CBZ / CBR / PDF / EPUB)", "Importar cómic (CBZ / CBR / PDF / EPUB)"), color = Ink.Text) },
-                                    leadingIcon = { Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Muted) },
-                                    onClick = { addMenuExpanded = false; onImportLocalComic() },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(t("Add comic folder", "Añadir carpeta de cómics"), color = Ink.Text) },
-                                    leadingIcon = { Icon(Symbols.FolderAdd, null, Modifier.size(18.dp), tint = Ink.Accent) },
-                                    onClick = { addMenuExpanded = false; onAddLocalComicFolder() },
-                                )
+                    leadingActions = if (importingLocalComic) {
+                        {
+                            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                             }
                         }
-                    },
+                    } else null,
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -875,69 +854,44 @@ private fun MangaLibraryEmptyState(
     hasRepos: Boolean,
     vm: MangaViewModel,
     onSettings: () -> Unit,
-    onImportLocalComic: () -> Unit = {},
-    onAddLocalComicFolder: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onImportLocalComic: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onAddLocalComicFolder: () -> Unit = {},
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            when {
-                ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("No matching series", "No hay series que coincidan")
-                syncing -> if (localMode) t("Checking installed sources…", "Comprobando fuentes instaladas…") else t("Syncing your shelves…", "Sincronizando tus estanterías…")
-                else -> t("This shelf is quiet", "Esta estantería está vacía")
-            },
-            style = MaterialTheme.typography.headlineMedium,
-            color = Ink.Text,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            when {
-                ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
-                syncing -> if (localMode) t("Rechecking your library entries for new chapters.", "Comprobando nuevos capítulos en tus series.") else t("Fetching categories and series from Suwayomi.", "Obteniendo categorías y series desde Suwayomi.")
-                localMode && !hasRepos -> t("Import local comics (CBZ, CBR, PDF, EPUB), add a comic folder, or add an extension repository in Manga settings.", "Importa cómics locales (CBZ, CBR, PDF, EPUB), añade una carpeta de cómics o configura un repositorio en Ajustes de manga.")
-                localMode -> t("Import local comics/folders or install sources in Browse → Extensions.", "Importa cómics o carpetas locales, o instala fuentes en Explorar → Extensiones.")
-                else -> t("Import local comics/folders, browse sources, or pull down to refresh.", "Importa cómics o carpetas locales, explora fuentes o desliza hacia abajo para actualizar.")
-            },
-            color = Ink.Muted,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        if (ui.filter.hasActiveFilters) {
-            Spacer(Modifier.height(14.dp))
-            TextButton(vm::clearFilters) { Text(t("Clear filters", "Quitar filtros")) }
-        } else if (!syncing && ui.allLibraryCount == 0) {
-            Spacer(Modifier.height(16.dp))
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(onClick = onAddLocalComicFolder, shape = RoundedCornerShape(12.dp)) {
-                        Icon(Symbols.FolderAdd, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(t("Add folder", "Añadir carpeta"))
-                    }
-                    FilledTonalButton(onClick = onImportLocalComic, shape = RoundedCornerShape(12.dp)) {
-                        Icon(Symbols.File, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(t("Import comic", "Importar cómic"))
-                    }
-                }
-                if (localMode) {
-                    if (!hasRepos) {
-                        OutlinedButton(onClick = onSettings, shape = RoundedCornerShape(12.dp)) {
-                            Text(t("Open Manga settings", "Abrir ajustes de manga"))
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                vm.requestBrowseSection(BrowseSection.EXTENSIONS)
-                                vm.destination(MangaDestination.BROWSE)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(t("Browse extensions", "Ver extensiones"))
-                        }
-                    }
-                }
-            }
-        }
-    }
+    EditorialEmptyState(
+        title = when {
+            ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("No matching series", "No hay series que coincidan")
+            syncing -> if (localMode) t("Checking installed sources…", "Comprobando fuentes instaladas…") else t("Syncing your shelves…", "Sincronizando tus estanterías…")
+            ui.allLibraryCount > 0 -> t("This shelf is quiet", "Esta estantería está vacía")
+            else -> t("Your library is quiet", "Tu biblioteca está vacía")
+        },
+        body = when {
+            ui.filter.query.isNotBlank() || ui.filter.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
+            syncing -> if (localMode) t("Rechecking your library entries for new chapters.", "Comprobando nuevos capítulos en tus series.") else t("Fetching categories and series from Suwayomi.", "Obteniendo categorías y series desde Suwayomi.")
+            ui.allLibraryCount > 0 -> t("No series on this shelf yet.", "Todavía no hay series en esta estantería.")
+            localMode && !hasRepos -> t(
+                "Import single comic files or add a local folder from Settings → Local files & folders, or add an extension repository in Settings.",
+                "Importa cómics individuales o añade una carpeta local en Ajustes → Archivos y carpetas locales, o añade un repositorio de extensiones en Ajustes.",
+            )
+            localMode -> t(
+                "Import single comic files or add a local folder from Settings → Local files & folders, or install sources in Browse → Extensions.",
+                "Importa cómics individuales o añade una carpeta local en Ajustes → Archivos y carpetas locales, o instala fuentes en Explorar → Extensiones.",
+            )
+            else -> t(
+                "Import single comic files or add a local folder from Settings → Local files & folders, browse sources, or pull down to refresh.",
+                "Importa cómics individuales o añade una carpeta local en Ajustes → Archivos y carpetas locales, explora fuentes o desliza hacia abajo para actualizar.",
+            )
+        },
+        subtleLinkText = when {
+            ui.filter.hasActiveFilters -> t("Clear filters", "Quitar filtros")
+            !syncing && ui.allLibraryCount == 0 -> t("Open Settings → Local files & folders", "Abrir Ajustes → Archivos y carpetas locales")
+            else -> null
+        },
+        onSubtleLinkClick = when {
+            ui.filter.hasActiveFilters -> vm::clearFilters
+            !syncing && ui.allLibraryCount == 0 -> onSettings
+            else -> null
+        },
+    )
 }
 
 @Composable
@@ -1171,20 +1125,16 @@ private fun MangaUpdatesTab(
             }
             if (updates.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(t("No recent updates", "No hay novedades recientes"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            if (localMode) t("Tap refresh to check your installed sources for new chapters.", "Pulsa actualizar para buscar capítulos nuevos en tus fuentes instaladas.")
-                            else t("Tap refresh to check Suwayomi for newly fetched chapters.", "Pulsa actualizar para comprobar si hay capítulos nuevos en Suwayomi."),
-                            color = Ink.Muted,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        OutlinedButton(onClick = { vm.refreshUpdates(triggerServerUpdate = true) }, shape = RoundedCornerShape(14.dp)) {
-                            Text(t("Check for updates", "Buscar novedades"))
-                        }
-                    }
+                    EditorialEmptyState(
+                        title = t("No recent updates", "No hay novedades recientes"),
+                        body = if (localMode) {
+                            t("Pull down to check your installed sources for new chapters.", "Desliza hacia abajo para buscar capítulos nuevos en tus fuentes instaladas.")
+                        } else {
+                            t("Pull down to check Suwayomi for newly fetched chapters.", "Desliza hacia abajo para comprobar si hay capítulos nuevos en Suwayomi.")
+                        },
+                        subtleLinkText = t("Check for updates", "Buscar novedades"),
+                        onSubtleLinkClick = { vm.refreshUpdates(triggerServerUpdate = true) },
+                    )
                 }
             } else {
                 grouped.forEach { (dateLabel, entries) ->
@@ -1619,29 +1569,24 @@ private fun MangaBrowseTab(
 
                     if (!loading && sources.isEmpty() && error == null) {
                         item(key = "empty-src", contentType = "empty") {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(t("No sources installed", "No hay fuentes instaladas"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    when {
-                                        localMode && localRepos.isEmpty() -> t("Add an extension repository in Manga settings, then install sources from the Extensions tab.", "Añade un repositorio de extensiones en Ajustes de manga e instala fuentes desde la pestaña Extensiones.")
-                                        localMode -> t("Install sources from your added repositories in the Extensions tab.", "Instala fuentes desde tus repositorios añadidos en la pestaña Extensiones.")
-                                        else -> t("Install providers from your Suwayomi repository in the Extensions tab.", "Instala fuentes desde tu repositorio de Suwayomi en la pestaña Extensiones.")
-                                    },
-                                    color = Ink.Muted,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                if (localMode && localRepos.isEmpty()) {
-                                    OutlinedButton(onClick = onSettings, shape = RoundedCornerShape(14.dp)) {
-                                        Text(t("Open Manga settings", "Abrir ajustes de manga"))
-                                    }
+                            EditorialEmptyState(
+                                title = t("No sources installed", "No hay fuentes instaladas"),
+                                body = when {
+                                    localMode && localRepos.isEmpty() -> t("Add an extension repository in Manga settings, then install sources from the Extensions tab.", "Añade un repositorio de extensiones en Ajustes de manga e instala fuentes desde la pestaña Extensiones.")
+                                    localMode -> t("Install sources from your added repositories in the Extensions tab.", "Instala fuentes desde tus repositorios añadidos en la pestaña Extensiones.")
+                                    else -> t("Install providers from your Suwayomi repository in the Extensions tab.", "Instala fuentes desde tu repositorio de Suwayomi en la pestaña Extensiones.")
+                                },
+                                subtleLinkText = if (localMode && localRepos.isEmpty()) {
+                                    t("Open Manga settings →", "Abrir ajustes de manga →")
                                 } else {
-                                    OutlinedButton(onClick = { vm.requestBrowseSection(BrowseSection.EXTENSIONS) }, shape = RoundedCornerShape(14.dp)) {
-                                        Text(t("Browse extensions", "Ver extensiones"))
-                                    }
-                                }
-                            }
+                                    t("Browse extensions →", "Ver extensiones →")
+                                },
+                                onSubtleLinkClick = if (localMode && localRepos.isEmpty()) {
+                                    onSettings
+                                } else {
+                                    { vm.requestBrowseSection(BrowseSection.EXTENSIONS) }
+                                },
+                            )
                         }
                     }
                 }
@@ -1771,30 +1716,25 @@ private fun MangaBrowseTab(
 
                 if (!extensionsLoading && extensions.isEmpty() && extensionsError == null) {
                     item(key = "ext-empty", contentType = "empty") {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(t("No extensions loaded", "No hay extensiones cargadas"), style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                if (localMode) {
-                                    if (localRepos.isEmpty()) t("Add a Mihon extension repository in Manga settings to browse and install sources on this device.", "Añade un repositorio de extensiones Mihon en Ajustes de manga para explorar e instalar fuentes en este dispositivo.")
-                                    else t("Pull down or tap refresh to fetch available extensions from your repositories.", "Desliza hacia abajo o pulsa actualizar para cargar las extensiones de tus repositorios.")
-                                } else {
-                                    t("Refresh to fetch available providers from your Suwayomi extension repositories.", "Actualiza para cargar las fuentes disponibles en tus repositorios de Suwayomi.")
-                                },
-                                color = Ink.Muted,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            if (localMode && localRepos.isEmpty()) {
-                                OutlinedButton(onClick = onSettings, shape = RoundedCornerShape(14.dp)) {
-                                    Text(t("Open Manga settings", "Abrir ajustes de manga"))
-                                }
+                        EditorialEmptyState(
+                            title = t("No extensions loaded", "No hay extensiones cargadas"),
+                            body = if (localMode) {
+                                if (localRepos.isEmpty()) t("Add a Mihon extension repository in Manga settings to browse and install sources on this device.", "Añade un repositorio de extensiones Mihon en Ajustes de manga para explorar e instalar fuentes en este dispositivo.")
+                                else t("Pull down to fetch available extensions from your repositories.", "Desliza hacia abajo para cargar las extensiones de tus repositorios.")
                             } else {
-                                OutlinedButton(onClick = { vm.loadExtensions(refreshOnline = true) }, shape = RoundedCornerShape(14.dp)) {
-                                    Text(if (localMode) t("Refresh extensions", "Actualizar extensiones") else t("Fetch from server repos", "Cargar desde repositorios"))
-                                }
-                            }
-                        }
+                                t("Pull down to fetch available providers from your Suwayomi extension repositories.", "Desliza hacia abajo para cargar las fuentes disponibles en tus repositorios de Suwayomi.")
+                            },
+                            subtleLinkText = if (localMode && localRepos.isEmpty()) {
+                                t("Open Manga settings →", "Abrir ajustes de manga →")
+                            } else {
+                                if (localMode) t("Refresh extensions", "Actualizar extensiones") else t("Fetch from server repos", "Cargar desde repositorios")
+                            },
+                            onSubtleLinkClick = if (localMode && localRepos.isEmpty()) {
+                                onSettings
+                            } else {
+                                { vm.loadExtensions(refreshOnline = true) }
+                            },
+                        )
                     }
                 }
             }
@@ -1958,22 +1898,19 @@ fun AddExtensionRepoDialog(
                     color = Ink.Muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedTextField(
+                EditorialFormField(
                     value = urlInput,
                     onValueChange = {
                         urlInput = it
                         if (error != null) onClearError()
                     },
-                    label = { Text(t("Repository URL", "URL del repositorio")) },
-                    placeholder = { Text("https://…/index.pb", color = Ink.Muted.copy(alpha = .6f)) },
-                    singleLine = true,
+                    label = t("Repository URL", "URL del repositorio"),
+                    placeholder = "https://…/index.pb",
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
                     enabled = !busy,
                     isError = error != null,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    onSubmit = submit,
                 )
                 if (error != null) {
                     Text(error, color = Ink.Error, style = MaterialTheme.typography.bodySmall)

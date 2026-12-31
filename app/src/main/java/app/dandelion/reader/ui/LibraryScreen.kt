@@ -208,36 +208,16 @@ fun LibraryScreen(
                     }
 
                     val headerContent: @Composable () -> Unit = {
-                        var addMenuExpanded by remember { mutableStateOf(false) }
                         Column(Modifier.fillMaxWidth()) {
                             AppScreenHeader(
                                 title = pageDestination.localizedLabel(),
                                 activeMode = AppMode.BOOKS,
                                 onSwitchMode = onSwitchMode,
                                 mangaLocalMode = prefs.mangaLocalMode,
-                                leadingActions = if (connection == null || importingLocal) {
+                                leadingActions = if (importingLocal) {
                                     {
-                                        Box {
-                                            IconButton({ addMenuExpanded = true }, enabled = !importingLocal) {
-                                                if (importingLocal) CircularProgressIndicator(Modifier.size(19.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
-                                                else Icon(Symbols.Add, t("Add local books or folder", "Añadir libros o carpeta local"), tint = Ink.Accent, modifier = Modifier.size(22.dp))
-                                            }
-                                            DropdownMenu(
-                                                expanded = addMenuExpanded,
-                                                onDismissRequest = { addMenuExpanded = false },
-                                                containerColor = Ink.Raised,
-                                            ) {
-                                                DropdownMenuItem(
-                                                    text = { Text(t("Import PDF / EPUB", "Importar PDF / EPUB"), color = Ink.Text) },
-                                                    leadingIcon = { Icon(Symbols.File, null, Modifier.size(18.dp), tint = Ink.Muted) },
-                                                    onClick = { addMenuExpanded = false; onOpenLocalPdf() },
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text(t("Add local folder", "Añadir carpeta local"), color = Ink.Text) },
-                                                    leadingIcon = { Icon(Symbols.FolderAdd, null, Modifier.size(18.dp), tint = Ink.Accent) },
-                                                    onClick = { addMenuExpanded = false; onAddLocalFolder() },
-                                                )
-                                            }
+                                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(Modifier.size(18.dp), color = Ink.Accent, strokeWidth = 1.8.dp)
                                         }
                                     }
                                 } else null,
@@ -390,17 +370,16 @@ fun LibraryScreen(
                     }
 
                     val emptyContent: @Composable () -> Unit = {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(when {
+                        EditorialEmptyState(
+                            title = when {
                                 ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> t("No books found", "No se han encontrado libros")
                                 ui.selectedShelf != null -> t("This shelf is quiet", "Esta estantería está vacía")
                                 status.active -> t("Your library is on its way", "Tu biblioteca está en camino")
                                 pageDestination == Destination.READING -> t("A fresh page awaits", "Te espera una página en blanco")
                                 pageDestination == Destination.DOWNLOADED -> t("Ready when you are", "Listo cuando quieras")
-                                else -> t("Your shelves are quiet", "Tus estanterías están vacías")
-                            }, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
-                            Spacer(Modifier.height(10.dp))
-                            Text(when {
+                                else -> t("Your library is quiet", "Tu biblioteca está vacía")
+                            },
+                            body = when {
                                 ui.query.text.isNotBlank() || ui.query.hasActiveFilters -> t("Try clearing a filter or searching another title.", "Prueba a quitar algún filtro o buscar otro título.")
                                 ui.selectedShelf != null && pageDestination == Destination.READING -> t("No books in progress on this shelf.", "No hay libros en curso en esta estantería.")
                                 ui.selectedShelf != null && pageDestination == Destination.DOWNLOADED -> t("No downloaded books on this shelf yet.", "Todavía no hay libros descargados en esta estantería.")
@@ -409,36 +388,26 @@ fun LibraryScreen(
                                 pageDestination == Destination.DOWNLOADED -> t("Open a PDF or EPUB to keep it for offline reading.", "Abre un PDF o EPUB para guardarlo y leerlo sin conexión.")
                                 status.active -> t("You can browse as books arrive.", "Puedes ir explorando mientras llegan los libros.")
                                 connection == null && ui.localFolders.isNotEmpty() -> t("No PDF or EPUB files found in your local folders yet. Pull down to rescan.", "Aún no se han encontrado archivos PDF ni EPUB en tus carpetas locales. Desliza hacia abajo para reescanear.")
-                                connection == null -> t("Add a local folder, import a PDF/EPUB, or connect a Calibre-Web server.", "Añade una carpeta local, importa un PDF/EPUB o conecta un servidor Calibre-Web.")
+                                connection == null -> t(
+                                    "Import single files, add a local folder, or connect a Calibre-Web server from Settings → Local files & folders.",
+                                    "Importa archivos individuales, añade una carpeta local o conecta un servidor Calibre-Web en Ajustes → Archivos y carpetas locales.",
+                                )
                                 else -> t("Pull down to refresh your library.", "Desliza hacia abajo para actualizar tu biblioteca.")
-                            }, color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
-                            if (ui.query.hasActiveFilters) {
-                                Spacer(Modifier.height(14.dp))
-                                TextButton({ vm.clearFilters() }) { Text(t("Clear filters", "Quitar filtros")) }
-                            } else if (ui.selectedShelf != null) {
-                                Spacer(Modifier.height(14.dp))
-                                TextButton({ vm.selectShelf(null) }) { Text(t("Show all books", "Mostrar todos los libros")) }
-                            } else if (connection == null && pageDestination == Destination.LIBRARY) {
-                                Spacer(Modifier.height(16.dp))
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        FilledTonalButton(onClick = onAddLocalFolder, shape = RoundedCornerShape(12.dp)) {
-                                            Icon(Symbols.FolderAdd, null, Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(t("Add folder", "Añadir carpeta"))
-                                        }
-                                        FilledTonalButton(onClick = onOpenLocalPdf, shape = RoundedCornerShape(12.dp)) {
-                                            Icon(Symbols.File, null, Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(t("Import book", "Importar libro"))
-                                        }
-                                    }
-                                    OutlinedButton(onClick = { vm.addServer(true) }, shape = RoundedCornerShape(12.dp)) {
-                                        Text(t("Connect server", "Conectar servidor"))
-                                    }
-                                }
-                            }
-                        }
+                            },
+                            subtleLinkText = when {
+                                ui.query.hasActiveFilters -> t("Clear filters", "Quitar filtros")
+                                ui.selectedShelf != null -> t("Show all books", "Mostrar todos los libros")
+                                connection == null && pageDestination == Destination.LIBRARY && !status.active ->
+                                    t("Open Settings → Local files & folders", "Abrir Ajustes → Archivos y carpetas locales")
+                                else -> null
+                            },
+                            onSubtleLinkClick = when {
+                                ui.query.hasActiveFilters -> { { vm.clearFilters() } }
+                                ui.selectedShelf != null -> { { vm.selectShelf(null) } }
+                                connection == null && pageDestination == Destination.LIBRARY && !status.active -> onSettings
+                                else -> null
+                            },
+                        )
                     }
 
                     val openBook: (LibraryBook) -> Unit = { item ->

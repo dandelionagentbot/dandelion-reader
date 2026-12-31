@@ -1,5 +1,8 @@
 package app.dandelion.reader.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -16,7 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -29,6 +34,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -638,6 +646,268 @@ fun DesktopSectionLabel(text: String, topPadding: androidx.compose.ui.unit.Dp = 
         style = MaterialTheme.typography.labelMedium,
         modifier = Modifier.padding(top = topPadding, bottom = 10.dp),
     )
+}
+
+/**
+ * High-craft editorial underline text input matching Android's `EditorialFormField`:
+ * quiet label above, clean placeholder, built-in password toggle, and an animated bottom ink rule.
+ */
+@Composable
+fun DesktopEditorialFormField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    password: Boolean = false,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    onSubmit: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    var revealed by remember(password) { mutableStateOf(false) }
+    val labelColor by animateColorAsState(
+        targetValue = when {
+            isError -> Ink.Error
+            focused -> Ink.Accent
+            else -> Ink.Muted
+        },
+        animationSpec = tween(140),
+        label = "desktopFieldLabelColor",
+    )
+    val ruleColor by animateColorAsState(
+        targetValue = when {
+            isError -> Ink.Error
+            focused -> Ink.Accent
+            else -> Ink.Line.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(140),
+        label = "desktopFieldRuleColor",
+    )
+    val ruleHeight by animateDpAsState(
+        targetValue = if (focused || isError) 1.5.dp else 0.85.dp,
+        animationSpec = tween(140),
+        label = "desktopFieldRuleHeight",
+    )
+
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = labelColor,
+            letterSpacing = 0.35.sp,
+        )
+        Spacer(Modifier.height(3.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = if (enabled) Ink.Text else Ink.Muted,
+                ),
+                cursorBrush = SolidColor(Ink.Accent),
+                visualTransformation = if (password && !revealed) {
+                    PasswordVisualTransformation()
+                } else {
+                    VisualTransformation.None
+                },
+                keyboardOptions = KeyboardOptions(imeAction = if (onSubmit != null) ImeAction.Done else ImeAction.Next),
+                keyboardActions = KeyboardActions(onDone = { onSubmit?.invoke() }),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 7.dp)
+                    .onFocusChanged { focused = it.isFocused }
+                    .onPreviewKeyEvent { ev ->
+                        if (onSubmit != null && ev.type == KeyEventType.KeyDown &&
+                            (ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                        ) {
+                            onSubmit()
+                            true
+                        } else false
+                    },
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Ink.Muted.copy(alpha = 0.45f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            when {
+                trailing != null -> trailing()
+                password -> {
+                    IconButton(
+                        onClick = { revealed = !revealed },
+                        enabled = enabled,
+                        modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Icon(
+                            imageVector = if (revealed) Symbols.EyeOff else Symbols.Eye,
+                            contentDescription = if (revealed) t("Hide secret", "Ocultar clave") else t("Show secret", "Mostrar clave"),
+                            tint = Ink.Muted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(ruleHeight)
+                .background(ruleColor),
+        )
+    }
+}
+
+/**
+ * Consistent service connection action row matching Android:
+ * Primary Connect / Save action ALWAYS first, quiet containerless Test connection ALWAYS second.
+ */
+@Composable
+fun DesktopConnectionActions(
+    primaryLabel: String,
+    enabled: Boolean,
+    busy: Boolean,
+    onPrimary: () -> Unit,
+    onTestConnection: (() -> Unit)? = null,
+    secondaryDestructiveLabel: String? = null,
+    onSecondaryDestructive: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            onClick = onPrimary,
+            enabled = enabled && !busy,
+            shape = RoundedCornerShape(8.dp),
+            color = if (enabled && !busy) Ink.Accent else Ink.Raised,
+            contentColor = if (enabled && !busy) Ink.OnAccent else Ink.Muted,
+            border = if (enabled && !busy) null else BorderStroke(0.5.dp, Ink.Line.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .height(40.dp)
+                .pointerHoverIcon(if (enabled && !busy) PointerIcon.Hand else PointerIcon.Default),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = if (enabled) Ink.OnAccent else Ink.Accent,
+                    )
+                } else {
+                    Text(
+                        text = primaryLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Icon(Symbols.Forward, null, Modifier.size(15.dp))
+                }
+            }
+        }
+
+        if (onTestConnection != null) {
+            val testInteraction = remember { MutableInteractionSource() }
+            val testHovered by testInteraction.collectIsHoveredAsState()
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .hoverable(testInteraction)
+                    .background(if (testHovered && enabled && !busy) Ink.Raised.copy(alpha = 0.65f) else Color.Transparent)
+                    .pointerHoverIcon(if (enabled && !busy) PointerIcon.Hand else PointerIcon.Default)
+                    .clickable(enabled = enabled && !busy, onClick = onTestConnection)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = t("Test connection", "Probar conexión"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (enabled && !busy) Ink.Text.copy(alpha = 0.88f) else Ink.Muted.copy(alpha = 0.5f),
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        if (secondaryDestructiveLabel != null && onSecondaryDestructive != null) {
+            Text(
+                text = secondaryDestructiveLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = Ink.Error,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(enabled = !busy, onClick = onSecondaryDestructive)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Calm, clutter-free empty state matching Android's `EditorialEmptyState`:
+ * serif headline, centered quiet guidance text, and zero button containers.
+ */
+@Composable
+fun DesktopEditorialEmptyState(
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    subtleLinkText: String? = null,
+    onSubtleLinkClick: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier.widthIn(max = 420.dp).padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = Ink.Text,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Ink.Muted,
+            textAlign = TextAlign.Center,
+        )
+        if (!subtleLinkText.isNullOrBlank() && onSubtleLinkClick != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = subtleLinkText,
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Accent.copy(alpha = 0.88f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(onClick = onSubtleLinkClick)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+    }
 }
 
 /** Clean Android-style flat full-width action row (no border pill around each row). */
