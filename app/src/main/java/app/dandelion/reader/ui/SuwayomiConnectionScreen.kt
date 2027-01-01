@@ -151,36 +151,20 @@ fun SuwayomiConnectionScreen(
             Spacer(Modifier.height(22.dp))
             Text(t("Authentication", "Autenticación"), style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
             Spacer(Modifier.height(8.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Ink.Raised, RoundedCornerShape(10.dp))
-                    .padding(3.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                SuwayomiAuthMode.entries.chunked(3).forEach { rowModes ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        rowModes.forEach { mode ->
-                            val active = authMode == mode
-                            Surface(
-                                onClick = { if (!busy) authMode = mode },
-                                modifier = Modifier.weight(1f).heightIn(min = 38.dp),
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
-                                    Text(
-                                        mode.localizedLabel().substringBefore(" ("),
-                                        color = if (active) Ink.Accent else Ink.Muted,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
+            SegmentedRowPicker(
+                options = SuwayomiAuthMode.entries,
+                selected = authMode,
+                labelOf = { mode ->
+                    when (mode) {
+                        SuwayomiAuthMode.NONE -> t("None", "Ninguna")
+                        SuwayomiAuthMode.BASIC -> t("Basic", "Básica")
+                        SuwayomiAuthMode.SIMPLE_LOGIN -> "JWT"
+                        SuwayomiAuthMode.COOKIE_LOGIN -> "Cookie"
+                        SuwayomiAuthMode.BEARER -> "Bearer"
                     }
-                }
-            }
+                },
+                onSelect = { if (!busy) authMode = it },
+            )
             Text(
                 authMode.localizedHelper(),
                 style = MaterialTheme.typography.bodySmall,

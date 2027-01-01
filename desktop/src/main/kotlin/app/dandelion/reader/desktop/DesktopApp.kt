@@ -128,6 +128,7 @@ fun DandelionDesktopApp(
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
     initialSettingsScrollPx: Int = 0,
+    initialSettingsCategory: DesktopSettingsCategory? = null,
     initialServersTab: String? = null,
     updateStateOverride: AppUpdateState? = null,
 ) {
@@ -1347,6 +1348,7 @@ fun DandelionDesktopApp(
                             scope.launch { container.mangaRepo.scanLocalComicFolders() }
                         },
                         initialScrollPx = initialSettingsScrollPx,
+                        initialCategory = initialSettingsCategory,
                     )
                     }
                 }

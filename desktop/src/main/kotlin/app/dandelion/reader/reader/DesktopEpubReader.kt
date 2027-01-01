@@ -1434,349 +1434,383 @@ fun DesktopEpubReader(
                     }
 
                     ReaderLeftTab.DISPLAY -> {
-                        Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ReaderSettingsSectionHeader(t("Reading mode", "Modo de lectura"))
-                                ReaderModeSegmentedGrid(
-                                    selected = mode,
-                                    onSelect = { next ->
-                                        mode = next
-                                        onUpdatePreferences { it.copy(mode = next) }
-                                    },
-                                    modes = epubModes,
-                                )
-                            }
-
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ReaderSettingsSectionHeader(t("Page appearance", "Aspecto de página"))
-                                ReaderPageThemeTray(
-                                    selected = pageTheme,
-                                    onSelect = { next ->
-                                        pageTheme = next
-                                        onUpdatePreferences { it.copy(pageTheme = next) }
-                                    },
-                                )
-                            }
-
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
-
-                            ReaderSettingsSectionHeader(t("Typography", "Tipografía"))
-                            // Built-in font family segmented tray (unified with AppLanguagePicker / AppThemePicker)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Ink.Raised, RoundedCornerShape(10.dp))
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        var displaySubTab by remember(book.id) { mutableStateOf("text") }
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            ReaderQuickUnderlineTabs(
+                                tabs = listOf(
+                                    "text" to t("Text", "Texto"),
+                                    "layout" to t("Layout", "Diseño"),
+                                    "tools" to t("Tools", "Herram."),
+                                ),
+                                selectedKey = displaySubTab,
+                                onSelect = { displaySubTab = it },
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Column(
+                                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                EpubFontFamily.entries.forEach { fam ->
-                                    val active = typography.customFontKey == null && typography.fontFamily == fam
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable { selectBuiltInFont(fam) }
-                                            .padding(vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = fam.label,
-                                            fontFamily = fam.composeFamily,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) Ink.Accent else Ink.Muted,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
+                                when (displaySubTab) {
+                                    "text" -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ReaderSettingsSectionHeader(t("Reading mode", "Modo de lectura"))
+                                            ReaderModeSegmentedGrid(
+                                                selected = mode,
+                                                onSelect = { next ->
+                                                    mode = next
+                                                    onUpdatePreferences { it.copy(mode = next) }
+                                                },
+                                                modes = epubModes,
+                                            )
+                                        }
 
-                            // Custom .ttf fonts section
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        t("Custom fonts (.ttf)", "Fuentes personalizadas (.ttf)"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Ink.Text,
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable {
-                                                scope.launch {
-                                                    val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFontFiles() }
-                                                    if (picked.isEmpty()) return@launch
-                                                    var lastImported: CustomFontEntry? = null
-                                                    var lastError: String? = null
-                                                    withContext(Dispatchers.IO) {
-                                                        for (f in picked) {
-                                                            EpubCustomFonts.importFontFile(
-                                                                sourceFile = f,
-                                                                fontsDir = fontsDir,
-                                                                validator = DesktopCustomFontLoader::validate,
-                                                            ).onSuccess { lastImported = it }
-                                                                .onFailure { lastError = it.message }
-                                                        }
-                                                    }
-                                                    customFonts = withContext(Dispatchers.IO) { EpubCustomFonts.listCustomFonts(fontsDir) }
-                                                    if (lastImported != null) {
-                                                        selectCustomFont(lastImported!!)
-                                                    } else if (lastError != null) {
-                                                        toastMessage = lastError
-                                                    }
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(Symbols.Add, null, tint = Ink.Accent, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            t("Add .ttf", "Añadir .ttf"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Ink.Accent,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                                if (customFonts.isEmpty()) {
-                                    Text(
-                                        t("Import a .ttf font file to use custom typography.", "Importa un archivo .ttf para usar tu propia tipografía."),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Ink.Muted,
-                                    )
-                                } else {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        customFonts.forEach { entry ->
-                                            val active = typography.customFontKey == entry.fileName
-                                            val previewFamily = remember(entry.file) { DesktopCustomFontLoader.load(entry.file) }
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ReaderSettingsSectionHeader(t("Page appearance", "Aspecto de página"))
+                                            ReaderPageThemeTray(
+                                                selected = pageTheme,
+                                                onSelect = { next ->
+                                                    pageTheme = next
+                                                    onUpdatePreferences { it.copy(pageTheme = next) }
+                                                },
+                                            )
+                                        }
+
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            ReaderSettingsSectionHeader(t("Typography", "Tipografía"))
+                                            val fontTrayShape = RoundedCornerShape(8.dp)
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Ink.Raised)
-                                                    .pointerHoverIcon(PointerIcon.Hand)
-                                                    .clickable { selectCustomFont(entry) }
-                                                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                                    .clip(fontTrayShape)
+                                                    .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), fontTrayShape)
+                                                    .height(IntrinsicSize.Min),
                                             ) {
-                                                Text(
-                                                    text = entry.displayName,
-                                                    fontFamily = previewFamily ?: typography.fontFamily.composeFamily,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (active) Ink.Accent else Ink.Text,
-                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (active) {
-                                                    Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(14.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        val wasActive = typography.customFontKey == entry.fileName
-                                                        EpubCustomFonts.deleteFont(entry.fileName, fontsDir)
-                                                        customFonts = EpubCustomFonts.listCustomFonts(fontsDir)
-                                                        if (wasActive) selectBuiltInFont(EpubFontFamily.SERIF)
-                                                    },
-                                                    modifier = Modifier.size(24.dp),
-                                                ) {
-                                                    Icon(Symbols.Delete, t("Remove font", "Eliminar fuente"), tint = Ink.Muted, modifier = Modifier.size(14.dp))
+                                                EpubFontFamily.entries.forEachIndexed { idx, fam ->
+                                                    val active = typography.customFontKey == null && typography.fontFamily == fam
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .fillMaxHeight()
+                                                            .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                                            .pointerHoverIcon(PointerIcon.Hand)
+                                                            .clickable { selectBuiltInFont(fam) }
+                                                            .padding(vertical = 8.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = fam.label,
+                                                            fontFamily = fam.composeFamily,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (active) Ink.Accent else Ink.Muted,
+                                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    if (idx < EpubFontFamily.entries.lastIndex) {
+                                                        VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                                                    }
                                                 }
                                             }
+
+                                            // Custom .ttf fonts section (flat hairline rows, zero pill boxes)
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        t("Custom fonts (.ttf)", "Fuentes personalizadas (.ttf)"),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = Ink.Text,
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .pointerHoverIcon(PointerIcon.Hand)
+                                                            .clickable {
+                                                                scope.launch {
+                                                                    val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickFontFiles() }
+                                                                    if (picked.isEmpty()) return@launch
+                                                                    var lastImported: CustomFontEntry? = null
+                                                                    var lastError: String? = null
+                                                                    withContext(Dispatchers.IO) {
+                                                                        for (f in picked) {
+                                                                            EpubCustomFonts.importFontFile(
+                                                                                sourceFile = f,
+                                                                                fontsDir = fontsDir,
+                                                                                validator = DesktopCustomFontLoader::validate,
+                                                                            ).onSuccess { lastImported = it }
+                                                                                .onFailure { lastError = it.message }
+                                                                        }
+                                                                    }
+                                                                    customFonts = withContext(Dispatchers.IO) { EpubCustomFonts.listCustomFonts(fontsDir) }
+                                                                    if (lastImported != null) {
+                                                                        selectCustomFont(lastImported!!)
+                                                                    } else if (lastError != null) {
+                                                                        toastMessage = lastError
+                                                                    }
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Icon(Symbols.Add, null, tint = Ink.Accent, modifier = Modifier.size(13.dp))
+                                                        Text(
+                                                            t("Add .ttf", "Añadir .ttf"),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Ink.Accent,
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                    }
+                                                }
+                                                if (customFonts.isEmpty()) {
+                                                    Text(
+                                                        t("Import a .ttf font file to use custom typography.", "Importa un archivo .ttf para usar tu propia tipografía."),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Ink.Muted,
+                                                    )
+                                                } else {
+                                                    Column {
+                                                        customFonts.forEachIndexed { fIdx, entry ->
+                                                            val active = typography.customFontKey == entry.fileName
+                                                            val previewFamily = remember(entry.file) { DesktopCustomFontLoader.load(entry.file) }
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .background(if (active) Ink.Accent.copy(alpha = 0.10f) else Color.Transparent)
+                                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                                    .clickable { selectCustomFont(entry) }
+                                                                    .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                Box(
+                                                                    Modifier
+                                                                        .width(2.dp)
+                                                                        .height(16.dp)
+                                                                        .background(if (active) Ink.Accent else Color.Transparent),
+                                                                )
+                                                                Spacer(Modifier.width(8.dp))
+                                                                Text(
+                                                                    text = entry.displayName,
+                                                                    fontFamily = previewFamily ?: typography.fontFamily.composeFamily,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = if (active) Ink.Accent else Ink.Text,
+                                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f),
+                                                                )
+                                                                if (active) {
+                                                                    Icon(Symbols.Check, null, tint = Ink.Accent, modifier = Modifier.size(14.dp))
+                                                                    Spacer(Modifier.width(4.dp))
+                                                                }
+                                                                IconButton(
+                                                                    onClick = {
+                                                                        val wasActive = typography.customFontKey == entry.fileName
+                                                                        EpubCustomFonts.deleteFont(entry.fileName, fontsDir)
+                                                                        customFonts = EpubCustomFonts.listCustomFonts(fontsDir)
+                                                                        if (wasActive) selectBuiltInFont(EpubFontFamily.SERIF)
+                                                                    },
+                                                                    modifier = Modifier.size(24.dp),
+                                                                ) {
+                                                                    Icon(Symbols.Delete, t("Remove font", "Eliminar fuente"), tint = Ink.Muted, modifier = Modifier.size(14.dp))
+                                                                }
+                                                            }
+                                                            if (fIdx < customFonts.lastIndex) {
+                                                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.25f), thickness = 0.5.dp)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Font size controls
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(t("Font size", "Tamaño de fuente"), style = MaterialTheme.typography.bodySmall, color = Ink.Text, modifier = Modifier.weight(1f))
+                                                    Text("${typography.clampedFontSizeSp.roundToInt()} pt", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = Ink.Accent)
+                                                }
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .pointerHoverIcon(PointerIcon.Hand)
+                                                            .clickable { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp - 1f).coerceAtLeast(13f)) } }
+                                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) { Text("A−", style = MaterialTheme.typography.labelMedium, color = Ink.Text) }
+                                                    ReaderSlimSlider(
+                                                        value = typography.clampedFontSizeSp,
+                                                        valueRange = 13f..32f,
+                                                        onValueChange = { v -> updateTypography { it.copy(fontSizeSp = v) } },
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .pointerHoverIcon(PointerIcon.Hand)
+                                                            .clickable { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp + 1f).coerceAtMost(32f)) } }
+                                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) { Text("A+", style = MaterialTheme.typography.labelMedium, color = Ink.Text) }
+                                                }
+                                            }
+
+                                            // Line spacing slider
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(t("Line spacing", "Interlineado"), style = MaterialTheme.typography.bodySmall, color = Ink.Text, modifier = Modifier.weight(1f))
+                                                    Text(String.format("%.2f×", typography.clampedLineHeight), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = Ink.Accent)
+                                                }
+                                                ReaderSlimSlider(
+                                                    value = typography.clampedLineHeight,
+                                                    valueRange = 1.2f..2.1f,
+                                                    onValueChange = { v -> updateTypography { it.copy(lineHeightMultiplier = v) } },
+                                                )
+                                            }
+
+                                            // Margins (uniform 1x3 hairline-divided row)
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(t("Margins", "Márgenes"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
+                                                val marginShape = RoundedCornerShape(8.dp)
+                                                val marginOptions = listOf(
+                                                    0 to t("Compact", "Compactos"),
+                                                    1 to t("Balanced", "Equilibrados"),
+                                                    2 to t("Wide", "Amplios"),
+                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(marginShape)
+                                                        .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), marginShape)
+                                                        .height(IntrinsicSize.Min),
+                                                ) {
+                                                    marginOptions.forEachIndexed { idx, (lvl, label) ->
+                                                        val active = typography.clampedMarginLevel == lvl
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .fillMaxHeight()
+                                                                .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                                .clickable { updateTypography { it.copy(marginLevel = lvl) } }
+                                                                .padding(vertical = 8.dp),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Text(
+                                                                label,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (active) Ink.Accent else Ink.Muted,
+                                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                        if (idx < marginOptions.lastIndex) {
+                                                            VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            ReaderFlatSwitchRow(
+                                                title = t("Justify text", "Justificar texto"),
+                                                checked = typography.justify,
+                                                onCheckedChange = { v -> updateTypography { it.copy(justify = v) } },
+                                            )
                                         }
                                     }
-                                }
-                            }
 
-                            // Font size controls
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(t("Font size", "Tamaño de fuente"), style = MaterialTheme.typography.bodySmall, color = Ink.Text, modifier = Modifier.weight(1f))
-                                    Text("${typography.clampedFontSizeSp.roundToInt()} pt", style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
-                                }
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp - 1f).coerceAtLeast(13f)) } }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) { Text("A−", style = MaterialTheme.typography.labelMedium, color = Ink.Text) }
-                                    ReaderSlimSlider(
-                                        value = typography.clampedFontSizeSp,
-                                        valueRange = 13f..32f,
-                                        onValueChange = { v -> updateTypography { it.copy(fontSizeSp = v) } },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable { updateTypography { it.copy(fontSizeSp = (it.clampedFontSizeSp + 1f).coerceAtMost(32f)) } }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) { Text("A+", style = MaterialTheme.typography.labelMedium, color = Ink.Text) }
-                                }
-                            }
+                                    "layout" -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ReaderSettingsSectionHeader(t("Display & comfort", "Pantalla y lectura"))
+                                            ReaderDimmingControlRow(
+                                                dimming = dimming,
+                                                onDimmingChange = { v ->
+                                                    dimming = v
+                                                    onUpdatePreferences { it.copy(pdfDimming = v) }
+                                                },
+                                            )
+                                        }
 
-                            // Line spacing slider
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(t("Line spacing", "Interlineado"), style = MaterialTheme.typography.bodySmall, color = Ink.Text, modifier = Modifier.weight(1f))
-                                    Text(String.format("%.2f×", typography.clampedLineHeight), style = MaterialTheme.typography.labelSmall, color = Ink.Accent)
-                                }
-                                ReaderSlimSlider(
-                                    value = typography.clampedLineHeight,
-                                    valueRange = 1.2f..2.1f,
-                                    onValueChange = { v -> updateTypography { it.copy(lineHeightMultiplier = v) } },
-                                )
-                            }
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
 
-                            // Margins
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(t("Margins", "Márgenes"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Ink.Raised, RoundedCornerShape(10.dp))
-                                        .padding(3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    listOf(
-                                        0 to t("Compact", "Compactos"),
-                                        1 to t("Balanced", "Equilibrados"),
-                                        2 to t("Wide", "Amplios"),
-                                    ).forEach { (lvl, label) ->
-                                        val active = typography.clampedMarginLevel == lvl
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .clickable { updateTypography { it.copy(marginLevel = lvl) } }
-                                                .padding(vertical = 7.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (active) Ink.Accent else Ink.Muted,
-                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ReaderSettingsSectionHeader(t("Progress bar", "Barra de progreso"))
+                                            ReaderProgressBarPositionPicker(
+                                                selected = progressBarPosition,
+                                                onSelect = { next ->
+                                                    progressBarPosition = next
+                                                    onUpdatePreferences { it.copy(readerProgressBarPosition = next) }
+                                                },
+                                            )
+                                        }
+
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            ReaderFlatSwitchRow(
+                                                title = t("RTL double-page spreads", "Páginas dobles D→I"),
+                                                checked = doublePageRtl,
+                                                onCheckedChange = { v ->
+                                                    doublePageRtl = v
+                                                    onUpdatePreferences { it.copy(pdfDoublePageRtl = v) }
+                                                },
+                                            )
+                                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.25f), thickness = 0.5.dp)
+                                            ReaderFlatSwitchRow(
+                                                title = t("Always-on Mini-HUD", "Mini-HUD siempre visible"),
+                                                checked = miniHud,
+                                                onCheckedChange = { v ->
+                                                    miniHud = v
+                                                    onUpdatePreferences { it.copy(readerMiniHud = v) }
+                                                },
+                                            )
+                                        }
+
+                                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+
+                                        DesktopActionRow(
+                                            label = t("Jump to chapter…", "Ir al capítulo…"),
+                                            icon = Symbols.Forward,
+                                            onClick = { showJumpDialog = true },
+                                        )
+                                    }
+
+                                    else -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            ReaderSettingsSectionHeader(t("Annotations", "Anotaciones"))
+                                            HighlighterColorPicker(
+                                                selectedArgb = highlightColor,
+                                                onColorSelected = { argb ->
+                                                    highlightColor = argb
+                                                    onUpdatePreferences { it.copy(pdfHighlightColor = argb) }
+                                                },
+                                                title = t("Highlighter", "Resaltador"),
+                                                paletteHeight = 92.dp,
+                                                compact = true,
+                                            )
+                                            DrawingColorPicker(
+                                                selectedArgb = drawingColor,
+                                                onColorSelected = { argb ->
+                                                    drawingColor = argb
+                                                    onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
+                                                },
+                                                title = t("Drawing pen", "Lápiz de dibujo"),
+                                                paletteHeight = 92.dp,
+                                                compact = true,
                                             )
                                         }
                                     }
                                 }
                             }
-
-                            ReaderFlatSwitchRow(
-                                title = t("Justify text", "Justificar texto"),
-                                checked = typography.justify,
-                                onCheckedChange = { v -> updateTypography { it.copy(justify = v) } },
-                            )
-
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                ReaderSettingsSectionHeader(t("Annotations", "Anotaciones"))
-                                HighlighterColorPicker(
-                                    selectedArgb = highlightColor,
-                                    onColorSelected = { argb ->
-                                        highlightColor = argb
-                                        onUpdatePreferences { it.copy(pdfHighlightColor = argb) }
-                                    },
-                                    title = t("Highlighter", "Resaltador"),
-                                    paletteHeight = 92.dp,
-                                    compact = true,
-                                )
-                                DrawingColorPicker(
-                                    selectedArgb = drawingColor,
-                                    onColorSelected = { argb ->
-                                        drawingColor = argb
-                                        onUpdatePreferences { it.copy(pdfDrawingColor = argb) }
-                                    },
-                                    title = t("Drawing pen", "Lápiz de dibujo"),
-                                    paletteHeight = 92.dp,
-                                    compact = true,
-                                )
-                            }
-
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ReaderSettingsSectionHeader(t("Progress bar", "Barra de progreso"))
-                                ReaderProgressBarPositionPicker(
-                                    selected = progressBarPosition,
-                                    onSelect = { next ->
-                                        progressBarPosition = next
-                                        onUpdatePreferences { it.copy(readerProgressBarPosition = next) }
-                                    },
-                                )
-                            }
-
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
-
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ReaderSettingsSectionHeader(t("Display & comfort", "Pantalla y lectura"))
-                                Spacer(Modifier.height(2.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodySmall, color = Ink.Text)
-                                        Text("${(dimming * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Ink.Muted)
-                                    }
-                                    ReaderSlimSlider(
-                                        value = dimming,
-                                        valueRange = 0f..0.65f,
-                                        onValueChange = { v ->
-                                            dimming = v
-                                            onUpdatePreferences { it.copy(pdfDimming = v) }
-                                        },
-                                    )
-                                }
-
-                                ReaderFlatSwitchRow(
-                                    title = t("RTL double-page spreads", "Páginas dobles D→I"),
-                                    checked = doublePageRtl,
-                                    onCheckedChange = { v ->
-                                        doublePageRtl = v
-                                        onUpdatePreferences { it.copy(pdfDoublePageRtl = v) }
-                                    },
-                                )
-
-                                ReaderFlatSwitchRow(
-                                    title = t("Always-on Mini-HUD", "Mini-HUD siempre visible"),
-                                    checked = miniHud,
-                                    onCheckedChange = { v ->
-                                        miniHud = v
-                                        onUpdatePreferences { it.copy(readerMiniHud = v) }
-                                    },
-                                )
-                            }
-
-                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                            DesktopActionRow(
-                                label = t("Jump to chapter…", "Ir al capítulo…"),
-                                icon = Symbols.Forward,
-                                onClick = { showJumpDialog = true },
-                            )
                         }
                     }
                 }
