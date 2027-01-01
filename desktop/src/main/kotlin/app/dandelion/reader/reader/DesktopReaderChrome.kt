@@ -14,9 +14,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -374,7 +378,7 @@ fun ReaderSettingsSectionHeader(
 ) {
     Text(
         text = text.uppercase(),
-        fontSize = 10.5.sp,
+        fontSize = 10.sp,
         lineHeight = 14.sp,
         letterSpacing = 0.85.sp,
         fontWeight = FontWeight.SemiBold,
@@ -384,7 +388,105 @@ fun ReaderSettingsSectionHeader(
 }
 
 /**
- * Unified borderless 2x2 segmented tray for ReadingMode matching AppLanguagePicker / AppThemePicker.
+ * Crisp equal-width editorial underline sub-tabs for in-reader quick options panels
+ * (zero pill containers or boxed buttons).
+ */
+@Composable
+fun ReaderQuickUnderlineTabs(
+    tabs: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { (key, label) ->
+                val active = key == selectedKey
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onSelect(key) }
+                        .padding(top = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(7.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.62f)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (active) Ink.Accent else Color.Transparent),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+    }
+}
+
+/** Shared brightness dimming slider row with quick Reset link and accent percentage readout. */
+@Composable
+fun ReaderDimmingControlRow(
+    dimming: Float,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..0.65f,
+    onDimmingChange: (Float) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                t("Brightness dimming", "Atenuación de brillo"),
+                style = MaterialTheme.typography.bodySmall,
+                color = Ink.Text,
+                modifier = Modifier.weight(1f),
+            )
+            if (dimming > 0.005f) {
+                Text(
+                    t("Reset", "Restablecer"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ink.Muted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onDimmingChange(0f) }
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                "${(dimming * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = Ink.Accent,
+            )
+        }
+        ReaderSlimSlider(
+            value = dimming,
+            valueRange = valueRange,
+            onValueChange = onDimmingChange,
+        )
+    }
+}
+
+/**
+ * Uniform hairline-divided selector for ReadingMode:
+ * - 3 modes (EPUB): single 1x3 equal-width row (icon over label) so every option has identical width.
+ * - 4 modes (PDF): balanced 2x2 equal-width grid with crisp internal hairlines and zero stretched orphan cells.
  */
 @Composable
 fun ReaderModeSegmentedGrid(
@@ -393,46 +495,100 @@ fun ReaderModeSegmentedGrid(
     modifier: Modifier = Modifier,
     modes: List<ReadingMode> = ReadingMode.entries,
 ) {
-    val rows = remember(modes) { modes.chunked(2) }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        rows.forEach { rowModes ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                rowModes.forEach { mode ->
-                    val active = mode == selected
-                    val icon = when (mode) {
-                        ReadingMode.CONTINUOUS -> Symbols.Continuous
-                        ReadingMode.BOOK -> Symbols.Book
-                        ReadingMode.PAPER -> Symbols.Paper
-                        ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+    val shape = RoundedCornerShape(8.dp)
+    if (modes.size <= 3) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+                .height(IntrinsicSize.Min),
+        ) {
+            modes.forEachIndexed { idx, mode ->
+                val active = mode == selected
+                val icon = when (mode) {
+                    ReadingMode.CONTINUOUS -> Symbols.Continuous
+                    ReadingMode.BOOK -> Symbols.Book
+                    ReadingMode.PAPER -> Symbols.Paper
+                    ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onSelect(mode) }
+                        .padding(horizontal = 4.dp, vertical = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(icon, null, tint = if (active) Ink.Accent else Ink.Muted, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = mode.localizedLabel(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (idx < modes.lastIndex) {
+                    VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                }
+            }
+        }
+    } else {
+        val rows = remember(modes) { modes.chunked(2) }
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape),
+        ) {
+            rows.forEachIndexed { rowIdx, rowModes ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                ) {
+                    rowModes.forEachIndexed { colIdx, mode ->
+                        val active = mode == selected
+                        val icon = when (mode) {
+                            ReadingMode.CONTINUOUS -> Symbols.Continuous
+                            ReadingMode.BOOK -> Symbols.Book
+                            ReadingMode.PAPER -> Symbols.Paper
+                            ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable { onSelect(mode) }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(icon, null, tint = if (active) Ink.Accent else Ink.Muted, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = mode.localizedLabel(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) Ink.Accent else Ink.Muted,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (colIdx < rowModes.lastIndex) {
+                            VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        }
                     }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { onSelect(mode) }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(icon, null, tint = if (active) Ink.Accent else Ink.Muted, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = mode.localizedLabel(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Ink.Accent else Ink.Muted,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                }
+                if (rowIdx < rows.lastIndex) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
                 }
             }
         }
@@ -440,7 +596,7 @@ fun ReaderModeSegmentedGrid(
 }
 
 /**
- * Unified borderless segmented swatch tray for PageTheme matching AppThemePicker.
+ * Uniform hairline-divided swatch strip for PageTheme (4 equal-width columns).
  */
 @Composable
 fun ReaderPageThemeTray(
@@ -448,26 +604,28 @@ fun ReaderPageThemeTray(
     onSelect: (PageTheme) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        PageTheme.entries.forEach { theme ->
+        PageTheme.entries.forEachIndexed { idx, theme ->
             val active = theme == selected
             val fill = DesktopPageThemeFilter.pageFillColor(theme)
             val ring = if (active) Ink.Accent else if (theme == PageTheme.NIGHT) Ink.Warm.copy(alpha = 0.65f) else Ink.Line
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .fillMaxHeight()
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { onSelect(theme) }
                     .padding(vertical = 8.dp, horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Box(
                     Modifier
@@ -486,12 +644,15 @@ fun ReaderPageThemeTray(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (idx < PageTheme.entries.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+            }
         }
     }
 }
 
 /**
- * Clean Android-style flat 2x2 segmented tray for MangaReaderMode.
+ * Uniform hairline-divided 2x2 selector for MangaReaderMode (4 equal-width cells).
  */
 @Composable
 fun MangaReaderModeSegmentedGrid(
@@ -500,16 +661,16 @@ fun MangaReaderModeSegmentedGrid(
     modifier: Modifier = Modifier,
 ) {
     val rows = remember { MangaReaderMode.entries.chunked(2) }
+    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape),
     ) {
-        rows.forEach { rowModes ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                rowModes.forEach { mode ->
+        rows.forEachIndexed { rowIdx, rowModes ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                rowModes.forEachIndexed { colIdx, mode ->
                     val active = mode == selected
                     val icon = when (mode) {
                         MangaReaderMode.WEBTOON -> Symbols.Webtoon
@@ -520,8 +681,8 @@ fun MangaReaderModeSegmentedGrid(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .fillMaxHeight()
+                            .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(mode) }
                             .padding(horizontal = 8.dp, vertical = 9.dp),
@@ -539,14 +700,20 @@ fun MangaReaderModeSegmentedGrid(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (colIdx < rowModes.lastIndex) {
+                        VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
                 }
+            }
+            if (rowIdx < rows.lastIndex) {
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
 }
 
 /**
- * Clean Android-style flat 2x2 segmented swatch tray for MangaBackground.
+ * Uniform hairline-divided 2x2 swatch selector for MangaBackground (4 equal-width cells).
  */
 @Composable
 fun MangaBackgroundSegmentedGrid(
@@ -555,16 +722,16 @@ fun MangaBackgroundSegmentedGrid(
     modifier: Modifier = Modifier,
 ) {
     val rows = remember { MangaBackground.entries.chunked(2) }
+    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape),
     ) {
-        rows.forEach { rowBgs ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                rowBgs.forEach { bg ->
+        rows.forEachIndexed { rowIdx, rowBgs ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                rowBgs.forEachIndexed { colIdx, bg ->
                     val active = bg == selected
                     val swatch = when (bg) {
                         MangaBackground.INK -> Ink.Background
@@ -575,8 +742,8 @@ fun MangaBackgroundSegmentedGrid(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .fillMaxHeight()
+                            .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(bg) }
                             .padding(horizontal = 8.dp, vertical = 9.dp),
@@ -588,7 +755,7 @@ fun MangaBackgroundSegmentedGrid(
                                 .size(12.dp)
                                 .clip(CircleShape)
                                 .background(swatch)
-                                .border(0.75.dp, if (active) Ink.Accent else Ink.Line, CircleShape),
+                                .border(0.85.dp, if (active) Ink.Accent else Ink.Line, CircleShape),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -600,16 +767,21 @@ fun MangaBackgroundSegmentedGrid(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (colIdx < rowBgs.lastIndex) {
+                        VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                    }
                 }
+            }
+            if (rowIdx < rows.lastIndex) {
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
 }
 
 /**
- * Clean flat 2-row segmented selector for ReaderProgressBarPosition so full labels
- * ("Bottom", "Top", "Left", "Right", "Off" / Spanish equivalents) never truncate even
- * in narrow reader sidebars.
+ * Uniform 1x5 equal-width selector for ReaderProgressBarPosition with miniature edge-position
+ * glyphs so every button has identical width (zero uneven 2-over-3 rows or gaps).
  */
 @Composable
 fun ReaderProgressBarPositionPicker(
@@ -618,51 +790,100 @@ fun ReaderProgressBarPositionPicker(
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
-    val rows = remember {
-        listOf(
-            listOf(ReaderProgressBarPosition.BOTTOM, ReaderProgressBarPosition.TOP),
-            listOf(ReaderProgressBarPosition.LEFT, ReaderProgressBarPosition.RIGHT, ReaderProgressBarPosition.HIDDEN),
-        )
-    }
-    Column(
+    val shape = RoundedCornerShape(8.dp)
+    val options = ReaderProgressBarPosition.entries
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        rows.forEach { rowItems ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                rowItems.forEach { pos ->
-                    val active = pos == selected
-                    val label = when (pos) {
-                        ReaderProgressBarPosition.BOTTOM -> tr("Bottom", "Abajo", lang)
-                        ReaderProgressBarPosition.TOP -> tr("Top", "Arriba", lang)
-                        ReaderProgressBarPosition.LEFT -> tr("Left", "Izquierda", lang)
-                        ReaderProgressBarPosition.RIGHT -> tr("Right", "Derecha", lang)
-                        ReaderProgressBarPosition.HIDDEN -> tr("Hidden", "Oculta", lang)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { onSelect(pos) }
-                            .padding(horizontal = 6.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) Ink.Accent else Ink.Muted,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+        options.forEachIndexed { idx, pos ->
+            val active = pos == selected
+            val label = when (pos) {
+                ReaderProgressBarPosition.BOTTOM -> tr("Bottom", "Abajo", lang)
+                ReaderProgressBarPosition.TOP -> tr("Top", "Arriba", lang)
+                ReaderProgressBarPosition.LEFT -> tr("Left", "Izq.", lang)
+                ReaderProgressBarPosition.RIGHT -> tr("Right", "Der.", lang)
+                ReaderProgressBarPosition.HIDDEN -> tr("Off", "Oculta", lang)
+            }
+            val glyphTint = if (active) Ink.Accent else Ink.Muted
+            val frameTint = if (active) Ink.Accent.copy(alpha = 0.45f) else Ink.Line
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable { onSelect(pos) }
+                    .padding(horizontal = 2.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Canvas(modifier = Modifier.size(width = 16.dp, height = 12.dp)) {
+                    val strokeW = 1.dp.toPx()
+                    drawRoundRect(
+                        color = frameTint,
+                        topLeft = Offset(strokeW / 2f, strokeW / 2f),
+                        size = Size(size.width - strokeW, size.height - strokeW),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                        style = Stroke(width = strokeW),
+                    )
+                    val barStroke = 2.dp.toPx()
+                    val pad = 2.2.dp.toPx()
+                    when (pos) {
+                        ReaderProgressBarPosition.BOTTOM -> drawLine(
+                            color = glyphTint,
+                            start = Offset(pad, size.height - pad),
+                            end = Offset(size.width - pad, size.height - pad),
+                            strokeWidth = barStroke,
+                            cap = StrokeCap.Round,
+                        )
+                        ReaderProgressBarPosition.TOP -> drawLine(
+                            color = glyphTint,
+                            start = Offset(pad, pad),
+                            end = Offset(size.width - pad, pad),
+                            strokeWidth = barStroke,
+                            cap = StrokeCap.Round,
+                        )
+                        ReaderProgressBarPosition.LEFT -> drawLine(
+                            color = glyphTint,
+                            start = Offset(pad, pad),
+                            end = Offset(pad, size.height - pad),
+                            strokeWidth = barStroke,
+                            cap = StrokeCap.Round,
+                        )
+                        ReaderProgressBarPosition.RIGHT -> drawLine(
+                            color = glyphTint,
+                            start = Offset(size.width - pad, pad),
+                            end = Offset(size.width - pad, size.height - pad),
+                            strokeWidth = barStroke,
+                            cap = StrokeCap.Round,
+                        )
+                        ReaderProgressBarPosition.HIDDEN -> drawLine(
+                            color = glyphTint.copy(alpha = 0.75f),
+                            start = Offset(pad, size.height - pad),
+                            end = Offset(size.width - pad, pad),
+                            strokeWidth = 1.3.dp.toPx(),
+                            cap = StrokeCap.Round,
                         )
                     }
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    color = if (active) Ink.Accent else Ink.Muted,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (idx < options.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }

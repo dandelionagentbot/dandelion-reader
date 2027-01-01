@@ -18,8 +18,10 @@ import app.dandelion.reader.network.SuwayomiConnection
 import app.dandelion.reader.epub.EpubCustomFonts
 import app.dandelion.reader.reader.DesktopCustomFontLoader
 import app.dandelion.reader.reader.DesktopEpubReader
+import app.dandelion.reader.reader.DesktopMangaReader
 import app.dandelion.reader.reader.DesktopPdfEngine
 import app.dandelion.reader.reader.DesktopPdfReader
+import app.dandelion.reader.reader.MangaLeftTab
 import app.dandelion.reader.reader.PdfWord
 import app.dandelion.reader.reader.ReaderLeftTab
 import app.dandelion.reader.reader.ReaderZoomPreset
@@ -31,6 +33,7 @@ import app.dandelion.reader.tts.TtsLanguageMode
 import app.dandelion.reader.tts.TtsModelDownloadState
 import app.dandelion.reader.ui.DesktopDestination
 import app.dandelion.reader.ui.DesktopDandelionTheme
+import app.dandelion.reader.ui.DesktopSettingsCategory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.apache.pdfbox.pdmodel.PDDocument
@@ -583,12 +586,13 @@ fun main(args: Array<String>) {
             )
         }
 
-        // 23. Server Manga Mode — Settings with "S" Server Badge, Local Mode OFF, and Suwayomi Server Options
+        // 23. Server Manga Mode — Settings (Files & sources with Suwayomi Server Options)
         container.preferences.update { it.copy(appMode = AppMode.MANGA, mangaLocalMode = false, sidebarCollapsed = false, appTheme = AppTheme.GREEN) }
         renderPng(File(outDir, "23-manga-server-settings.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
             DandelionDesktopApp(
                 container = container,
                 initialDestination = DesktopDestination.SETTINGS,
+                initialSettingsCategory = DesktopSettingsCategory.FILES_AND_SOURCES,
             )
         }
 
@@ -826,12 +830,12 @@ fun main(args: Array<String>) {
             )
         }
 
-        // 32. Book Settings — Local Folders Section (Watched Folders, Counts, Rescan)
+        // 32. Book Settings — Files & Sources Category (Watched Folders, Counts, Calibre-Web & Shelfmark)
         renderPng(File(outDir, "32-books-settings-local-folders.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
             DandelionDesktopApp(
                 container = container,
                 initialDestination = DesktopDestination.SETTINGS,
-                initialSettingsScrollPx = 620,
+                initialSettingsCategory = DesktopSettingsCategory.FILES_AND_SOURCES,
             )
         }
 
@@ -869,12 +873,12 @@ fun main(args: Array<String>) {
             )
         }
 
-        // 34. Manga Settings — Local Comics & Folders Section
+        // 34. Manga Settings — Files & Sources Category (Local Comics, Folders, Local Mode & Shelves)
         renderPng(File(outDir, "34-manga-settings-local-comics.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 300L) {
             DandelionDesktopApp(
                 container = container,
                 initialDestination = DesktopDestination.SETTINGS,
-                initialSettingsScrollPx = 760,
+                initialSettingsCategory = DesktopSettingsCategory.FILES_AND_SOURCES,
             )
         }
 
@@ -925,7 +929,65 @@ fun main(args: Array<String>) {
             emptySandbox.deleteRecursively()
         }
 
-        println("Rendered 38 desktop screenshots into ${outDir.absolutePath}")
+        // 39. Settings — Appearance & HUD Category (6-Theme Swatch Strip, Language, Uniform 1x5 Progress Bar Picker)
+        container.preferences.update { it.copy(appMode = AppMode.BOOKS, appTheme = AppTheme.GREEN, sidebarCollapsed = false) }
+        renderPng(File(outDir, "39-settings-appearance-hud.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 250L) {
+            DandelionDesktopApp(
+                container = container,
+                initialDestination = DesktopDestination.SETTINGS,
+                initialSettingsCategory = DesktopSettingsCategory.APPEARANCE,
+            )
+        }
+
+        // 40. Manga Reader — Revamped Quick Options (Display | Controls tabs)
+        val valleySeries = container.db.queryMangaSeriesForServer(LOCAL_COMIC_SERVER_ID)
+            .firstOrNull { it.id == valleySeriesId }
+        val valleyChapters = valleySeriesId?.let { container.db.queryMangaChapters(it) }.orEmpty()
+        if (valleySeries != null && valleyChapters.isNotEmpty()) {
+            container.preferences.update { it.copy(appMode = AppMode.MANGA, appTheme = AppTheme.GREEN, mangaReaderMode = MangaReaderMode.PAGED_RTL, mangaReaderBackground = MangaBackground.INK, mangaDimming = 0f) }
+            renderPng(File(outDir, "40-manga-reader-quick-options.png"), width = 1440, height = 900, warmupFrames = 10, waitMs = 450L) {
+                DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                    DesktopMangaReader(
+                        series = valleySeries,
+                        chapters = valleyChapters,
+                        initialChapter = valleyChapters.first(),
+                        preferences = container.preferences.current,
+                        loadPages = { ch -> container.mangaRepo.loadChapterPages(ch) },
+                        shelfNames = emptyList(),
+                        onUpdatePreferences = container.preferences::update,
+                        onUpdateChapterProgress = { _, _, _ -> },
+                        onRecordSession = {},
+                        onToggleFullscreen = {},
+                        onClose = {},
+                        initialPanelOpen = true,
+                        initialLeftTab = MangaLeftTab.DISPLAY,
+                    )
+                }
+            }
+        }
+
+        // 41. PDF Reader — Revamped Quick Options (Display | Tools tabs)
+        container.preferences.update { it.copy(appMode = AppMode.BOOKS, appTheme = AppTheme.GREEN, mode = ReadingMode.DOUBLE_PAGE, pageTheme = PageTheme.SEPIA, pdfDimming = 0.1f, cropMargins = true) }
+        renderPng(File(outDir, "41-pdf-reader-quick-options.png"), width = 1440, height = 900, warmupFrames = 8, waitMs = 350L) {
+            DesktopDandelionTheme(theme = AppTheme.GREEN) {
+                DesktopPdfReader(
+                    book = fieldBook.book,
+                    pdfFile = samplePdf,
+                    initialProgress = ReadingProgress("book:field-notes", page = 0, pageCount = 6, mode = ReadingMode.DOUBLE_PAGE),
+                    preferences = container.preferences.current,
+                    db = container.db,
+                    onUpdatePreferences = container.preferences::update,
+                    onSaveProgress = {},
+                    onRecordSession = {},
+                    onToggleFullscreen = {},
+                    onClose = {},
+                    initialLeftPanelTab = ReaderLeftTab.DISPLAY,
+                    initialLeftPanelOpen = true,
+                )
+            }
+        }
+
+        println("Rendered 41 desktop screenshots into ${outDir.absolutePath}")
     } finally {
         container.close()
         sandbox.deleteRecursively()

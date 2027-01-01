@@ -344,16 +344,20 @@ class SuwayomiUiVerificationTest {
             device.findObject(By.text("All")).click()
             SystemClock.sleep(400)
 
-            // 3. Manga Settings: verify clean controls, Reading Statistics, and Remove all downloads (device + server)
-            val w = device.displayWidth
-            val h = device.displayHeight
+            // 3. Manga Settings (Editorial Folio Hub): verify Reading sub-screen, Reading Statistics, and Remove all downloads
             device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
-            assertNotNull("New chapter notifications toggle must be visible", device.wait(Until.findObject(By.text("New chapter notifications")), 5_000))
-            assertNotNull("Double Page option in unified picker must be visible", device.findObject(By.text("Double Page")))
+            assertNotNull("Manga settings hub should open", device.wait(Until.findObject(By.text("Manga settings")), 5_000))
             assertNull("Manage extensions must be removed from Manga settings", device.findObject(By.text("Manage extensions")))
             assertNull("Sync library now must be removed from Manga settings", device.findObject(By.text("Sync library now")))
             assertNull("Switch to Books mode must be removed from Manga settings", device.findObject(By.text("Switch to Books mode")))
+            capture("03_manga_settings_hub")
+
+            device.wait(Until.findObject(By.text("Reading")), 5_000).click()
+            assertNotNull("Double Page option in unified picker must be visible", device.wait(Until.findObject(By.text("Double Page")), 5_000))
+            assertNotNull("New chapter notifications toggle must be visible", device.wait(Until.findObject(By.text("New chapter notifications")), 5_000))
             capture("03_manga_settings")
+            device.pressBack()
+            SystemClock.sleep(300)
 
             // 4. Reading Statistics sheet: verify ZERO vertical jump when toggling Manga -> Books!
             device.wait(Until.findObject(By.text("Reading statistics & history")), 5_000).click()
@@ -380,17 +384,18 @@ class SuwayomiUiVerificationTest {
             device.pressBack()
             SystemClock.sleep(500)
 
-            // 4a. Reopen Manga Settings and scroll down to verify "Remove all downloads" sheet (device + server)
+            // 4a. Reopen Manga Settings -> Local files & sources to verify "Remove all downloads" sheet (device + server)
             device.wait(Until.findObject(By.desc("Manga settings")), 5_000).click()
-            assertNotNull("Manga settings should reopen", device.wait(Until.findObject(By.text("New chapter notifications")), 5_000))
-            device.swipe(w / 2, (h * 0.8f).toInt(), w / 2, (h * 0.35f).toInt(), 12)
-            SystemClock.sleep(400)
+            assertNotNull("Manga settings should reopen", device.wait(Until.findObject(By.text("Local files & sources")), 5_000))
+            device.findObject(By.text("Local files & sources")).click()
             val removeAllRow = device.wait(Until.findObject(By.text("Remove all downloads")), 5_000)
             assertNotNull("Remove all downloads option must exist in Manga settings", removeAllRow)
             removeAllRow.click()
             assertNotNull("Clear device downloads option must appear", device.wait(Until.findObject(By.text("Clear device downloads")), 5_000))
             assertNotNull("Clear server downloads option must appear", device.findObject(By.text("Clear server downloads")))
             capture("03b_manga_remove_downloads")
+            device.pressBack()
+            SystemClock.sleep(300)
             device.pressBack()
             SystemClock.sleep(300)
             device.pressBack()
@@ -406,6 +411,8 @@ class SuwayomiUiVerificationTest {
             SystemClock.sleep(400)
 
             // 5. Open Jujutsu Kaisen entry detail -> verify refined pills, bottom-right Resume FAB & swipe-right mark read!
+            val w = device.displayWidth
+            val h = device.displayHeight
             val jjk = device.wait(Until.findObject(By.text("Jujutsu Kaisen")), 10_000)
             assertNotNull("Jujutsu Kaisen entry should be visible", jjk)
             val jjkBounds = jjk.visibleBounds

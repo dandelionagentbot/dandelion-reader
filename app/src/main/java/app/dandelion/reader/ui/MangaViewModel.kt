@@ -80,6 +80,7 @@ data class MangaLibraryUi(
     val showAllShelf: Boolean = true,
     val series: List<MangaSeriesWithCategories> = emptyList(),
     val allLibraryCount: Int = 0,
+    val readingSeriesCount: Int = 0,
     val countByCategory: Map<Int, Int> = emptyMap(),
     val continueReading: MangaSeriesEntity? = null,
     val availableSources: List<String> = emptyList(),
@@ -359,6 +360,7 @@ class MangaViewModel(
             showAllShelf = prefs.mangaShowAllShelf,
             series = filtered,
             allLibraryCount = bundle.series.size,
+            readingSeriesCount = bundle.series.count { it.lastReadAt > 0L },
             countByCategory = countByCat,
             continueReading = continueReading,
             availableSources = availableSources,
@@ -791,8 +793,12 @@ class MangaViewModel(
         }
     }
 
+    fun setPullUpdatesServer(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.mangaPullUpdatesServer(enabled) }
+    }
+
     fun refreshLibraryManual() {
-        repository.refreshLibrary(userInitiated = true)
+        repository.refreshLibrary(userInitiated = true, categoryId = libraryUi.value.selectedCategoryId)
     }
 
     fun triggerServerLibraryUpdate(categoryId: Int? = null) {

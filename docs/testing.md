@@ -45,6 +45,19 @@ python3 tools/calibre_fixture_server.py --port 8765
 
 On an emulator, connect to `http://10.0.2.2:8765/calibre`, with `reader` / `test-password`, explicitly approving HTTP. This server exists only for verification; no fixture endpoint or credentials enter production builds.
 
+## Verification record (v3.15.0)
+
+Verified on **2027-01-01** using Linux x64, JDK 21 (Desktop) / JDK 17 target (Android), Android SDK/Build Tools 36, and the checked-in Gradle wrapper.
+
+| Check | Result |
+| --- | --- |
+| Android JUnit/Robolectric suite (`:app:testDebugUnitTest`) | **240 passed** across 34 suites (including `V3150SuwayomiRefreshToggleTest`); 0 failures, 0 errors, 0 skipped |
+| Desktop JVM test suite (`:desktop:test`) | **67 passed** across 10 suites (including `DesktopV3150Test`); 0 failures, 0 errors, 0 skipped |
+| Android lint & builds (`:app:lintDebug`, `:app:lintVitalRelease`, `:app:assembleDebug`, `:app:assembleDebugAndroidTest`, `:app:assembleRelease`) | **0 errors**; debug, androidTest, and signed R8-minified release APKs built cleanly |
+| Desktop visual verification (`:desktop:renderScreenshots`) | Rendered and visually inspected **41** headless Skiko screenshots (incl. `04-manga-library.png`, `06-settings-ocean-theme.png`, `09-epub-reader-custom-ttf-settings.png`, `12-pdf-reader-highlights-palette.png`, `15-ai-openrouter-settings.png`, `22-manga-local-settings.png`, `23-manga-server-settings.png`, `25-pdf-drawing-mode.png`, `32-books-settings-local-folders.png`, `34-manga-settings-local-comics.png`, `36-servers-suwayomi.png`, `39-settings-appearance-hud.png`, `40-manga-reader-quick-options.png`, `41-pdf-reader-quick-options.png`) |
+| Windows classpath verification (`:desktop:stageWindowsLibs`) | Verified **98** staged Windows JARs (Skiko, PDFium, ONNX Runtime, `unrar5j`, Mihon `source-api`, `dex2jar`, icons) |
+| Live Android 16 emulator verification (`T3_Pixel_8`, API 36, 1080×2400) | Installed signed R8-minified release APK (`versionCode=56`, `versionName=3.15.0`), visually verified aligned Editorial Folio Book & Manga Settings hubs (with matching 3-column reading snapshots), bottom-ruled settings search, Reading sub-screens with live mini-previews, Suwayomi 1×5 uniform Auth picker, live `"Update Suwayomi on pull to refresh"` toggle in both OFF/ON states, Appearance & HUD 2×3 hairline theme picker, EPUB Reader tabbed quick options (`Text`, `Display`, `Tools` with uniform 1×3 reading mode selector), and aligned Manga Reader tabbed quick options (`Display` & `Controls`) |
+
 ## Verification record (v3.14.0)
 
 Verified on **2026-12-29** using Linux x64, JDK 21 (Desktop) / JDK 17 target (Android), Android SDK/Build Tools 36, and the checked-in Gradle wrapper.

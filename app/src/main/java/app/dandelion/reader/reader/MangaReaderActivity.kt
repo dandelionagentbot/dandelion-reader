@@ -2293,121 +2293,135 @@ private fun MangaReaderSettingsSheet(
     dismiss: () -> Unit,
 ) {
     var localDimming by remember(prefs.mangaDimming) { mutableFloatStateOf(prefs.mangaDimming) }
+    var tab by rememberSaveable { mutableStateOf("display") }
     ReaderSheet(dismiss) {
-        Text(t("Reader settings", "Ajustes del lector"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 10.dp))
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                if (isLandscapeAutoDouble) t("Reading mode (auto double-page in landscape)", "Modo de lectura (doble página automática en horizontal)")
-                else t("Reading mode (saved for this series)", "Modo de lectura (guardado para esta serie)"),
+                t("Reader settings", "Ajustes del lector"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = Ink.Text,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${mode.localizedLabel()} · ${prefs.mangaReaderBackground.localizedLabel()}",
+                style = MaterialTheme.typography.labelSmall,
                 color = Ink.Muted,
-                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(10.dp))
-            MangaReaderModePicker(mode, onMode)
-
-            Spacer(Modifier.height(18.dp))
-            Text(t("Background", "Fondo"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            val bgRows = remember { MangaBackground.entries.chunked(2) }
-            Column(
-                Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                bgRows.forEach { rowBgs ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        rowBgs.forEach { bg ->
-                            val active = bg == prefs.mangaReaderBackground
-                            val swatch = when (bg) {
-                                MangaBackground.INK -> Ink.Background
-                                MangaBackground.DARK_INK -> Color(0xFF0D1011)
-                                MangaBackground.BLACK -> Color.Black
-                                MangaBackground.GRAY -> Color(0xFF1E2224)
-                            }
-                            Surface(
-                                onClick = { onBackground(bg) },
-                                modifier = Modifier.weight(1f).heightIn(min = 42.dp).semantics { selected = active },
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(horizontal = 10.dp),
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(swatch)
-                                            .border(.5.dp, Ink.Line, CircleShape),
-                                    )
-                                    Spacer(Modifier.width(7.dp))
-                                    Text(bg.localizedLabel(), color = if (active) Ink.Accent else Ink.Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
+        }
+        EditorialEqualTabBar(
+            tabs = listOf(
+                EditorialTab("display", t("Display", "Vista")),
+                EditorialTab("controls", t("Controls", "Controles")),
+            ),
+            selectedKey = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.padding(horizontal = 24.dp),
+        )
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(top = 18.dp, bottom = 24.dp),
+        ) {
+            if (tab == "display") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    AndroidSettingsEyebrow(t("Reading mode", "Modo de lectura"), modifier = Modifier.weight(1f))
+                    Text(
+                        if (isLandscapeAutoDouble) t("Auto double-page", "Doble página auto.")
+                        else t("Saved for this series", "Guardado para esta serie"),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            }
+                Spacer(Modifier.height(8.dp))
+                MangaReaderModePicker(mode, onMode)
 
-            if (mode == MangaReaderMode.WEBTOON) {
                 Spacer(Modifier.height(18.dp))
-                Text(t("Webtoon side padding", "Márgenes laterales de Webtoon"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
-                SegmentedRowPicker(
-                    options = listOf(0, 12, 24, 36),
-                    selected = prefs.mangaWebtoonSidePadding,
-                    labelOf = { dpVal ->
-                        when (dpVal) {
-                            0 -> t("None", "Ninguno")
-                            12 -> t("Small", "Pequeño")
-                            24 -> t("Medium", "Medio")
-                            else -> t("Wide", "Ancho")
-                        }
+                AndroidSettingsEyebrow(t("Background", "Fondo"))
+                Spacer(Modifier.height(8.dp))
+                MangaBackgroundPicker(prefs.mangaReaderBackground, onBackground)
+
+                Spacer(Modifier.height(18.dp))
+                AndroidDimmingControlRow(
+                    dimming = localDimming,
+                    onDimmingChange = {
+                        localDimming = it
+                        onDimmingPreview(it)
                     },
-                    onSelect = onSidePadding,
+                    onDimmingFinished = { onDimmingCommit(localDimming) },
                 )
-            }
 
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text("${(localDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Slider(
-                value = localDimming,
-                onValueChange = {
-                    localDimming = it
-                    onDimmingPreview(it)
-                },
-                onValueChangeFinished = { onDimmingCommit(localDimming) },
-                valueRange = 0f..0.75f,
-            )
+                if (mode == MangaReaderMode.WEBTOON) {
+                    Spacer(Modifier.height(12.dp))
+                    AndroidSettingsEyebrow(t("Webtoon side padding", "Márgenes laterales de Webtoon"))
+                    Spacer(Modifier.height(8.dp))
+                    SegmentedRowPicker(
+                        options = listOf(0, 12, 24, 36),
+                        selected = prefs.mangaWebtoonSidePadding,
+                        labelOf = { dpVal ->
+                            when (dpVal) {
+                                0 -> t("None", "Ninguno")
+                                12 -> t("Small", "Pequeño")
+                                24 -> t("Medium", "Medio")
+                                else -> t("Wide", "Ancho")
+                            }
+                        },
+                        onSelect = onSidePadding,
+                    )
+                }
 
-            Spacer(Modifier.height(8.dp))
-            Text(t("Preload pages ahead (${prefs.mangaPreloadPages})", "Precargar páginas siguientes (${prefs.mangaPreloadPages})"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            SegmentedRowPicker(
-                options = listOf(1, 3, 5, 8),
-                selected = prefs.mangaPreloadPages,
-                labelOf = { "$it" },
-                onSelect = onPreload,
-            )
+                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
 
-            Spacer(Modifier.height(12.dp))
-            ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.mangaTapZones, onTapZones)
-            ReaderSettingsSwitchRow(t("Crop borders", "Recortar bordes"), t("Trim solid white or black edges", "Recorta bordes sólidos blancos o negros"), prefs.mangaCropBorders, onCropBorders)
-            ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.mangaDoublePageLandscape, onDoublePageLandscape)
-            if (mode == MangaReaderMode.DOUBLE_PAGE || prefs.mangaDoublePageLandscape) {
                 ReaderSettingsSwitchRow(
-                    t("Right-to-left spreads", "Doble página de derecha a izquierda"),
-                    t("Turn off for Western comics or left-to-right double pages", "Desactívalo para cómics occidentales o doble página de izquierda a derecha"),
-                    prefs.mangaDoublePageRtl,
-                    onDoublePageRtl,
+                    t("Crop white borders", "Recortar bordes blancos"),
+                    t("Trim solid white or black edges", "Recorta bordes sólidos blancos o negros"),
+                    prefs.mangaCropBorders,
+                    onCropBorders,
                 )
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(
+                    t("Double-page in landscape", "Doble página en horizontal"),
+                    t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"),
+                    prefs.mangaDoublePageLandscape,
+                    onDoublePageLandscape,
+                )
+                if (mode == MangaReaderMode.DOUBLE_PAGE || prefs.mangaDoublePageLandscape) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                    ReaderSettingsSwitchRow(
+                        t("Right-to-left spreads", "Doble página de derecha a izquierda"),
+                        t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"),
+                        prefs.mangaDoublePageRtl,
+                        onDoublePageRtl,
+                    )
+                }
+            } else {
+                AndroidSettingsEyebrow(t("Preload pages ahead (${prefs.mangaPreloadPages})", "Precargar páginas siguientes (${prefs.mangaPreloadPages})"))
+                Spacer(Modifier.height(8.dp))
+                SegmentedRowPicker(
+                    options = listOf(1, 3, 5, 8),
+                    selected = prefs.mangaPreloadPages,
+                    labelOf = { "$it" },
+                    onSelect = onPreload,
+                )
+
+                HorizontalDivider(Modifier.padding(vertical = 14.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+
+                AndroidSettingsEyebrow(t("Controls", "Controles"))
+                Spacer(Modifier.height(4.dp))
+                ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.mangaTapZones, onTapZones)
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Incognito mode", "Modo incógnito"), t("Pause history & progress sync", "Pausa el historial y la sincronización de progreso"), prefs.mangaIncognito, onIncognito)
             }
-            ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
-            ReaderSettingsSwitchRow(t("Incognito mode", "Modo incógnito"), t("Pause history & progress sync", "Pausa el historial y la sincronización de progreso"), prefs.mangaIncognito, onIncognito)
         }
     }
 }

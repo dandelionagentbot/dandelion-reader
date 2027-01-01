@@ -1834,84 +1834,92 @@ private fun PdfReaderSettingsSheet(
     onKeepAwake: (Boolean) -> Unit,
     dismiss: () -> Unit,
 ) {
+    var tab by rememberSaveable { mutableStateOf("display") }
     ReaderSheet(dismiss) {
-        Text(
-            t("Reader settings", "Ajustes del lector"),
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                t("Reader settings", "Ajustes del lector"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = Ink.Text,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${mode.localizedLabel()} · ${prefs.pageTheme.localizedLabel()}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Ink.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        EditorialEqualTabBar(
+            tabs = listOf(
+                EditorialTab("display", t("Display", "Vista")),
+                EditorialTab("tools", t("Tools", "Herramientas")),
+            ),
+            selectedKey = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.padding(horizontal = 24.dp),
         )
         Column(
             Modifier
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
-                .padding(bottom = 26.dp),
+                .padding(top = 18.dp, bottom = 24.dp),
         ) {
-            Text(
-                t("READING MODE", "MODO DE LECTURA"),
-                color = Ink.Muted.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Spacer(Modifier.height(8.dp))
-            ModePicker(mode, onMode)
+            if (tab == "display") {
+                AndroidSettingsEyebrow(t("Reading mode", "Modo de lectura"))
+                Spacer(Modifier.height(8.dp))
+                ModePicker(mode, onMode)
 
-            Spacer(Modifier.height(18.dp))
-            Text(
-                t("PAGE APPEARANCE", "ASPECTO DE PÁGINA"),
-                color = Ink.Muted.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Spacer(Modifier.height(8.dp))
-            PageThemePicker(prefs.pageTheme, onPageTheme)
+                Spacer(Modifier.height(18.dp))
+                AndroidSettingsEyebrow(t("Page appearance", "Aspecto de página"))
+                Spacer(Modifier.height(8.dp))
+                PageThemePicker(prefs.pageTheme, onPageTheme)
 
-            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                Spacer(Modifier.height(18.dp))
+                AndroidDimmingControlRow(
+                    dimming = dimming,
+                    onDimmingChange = onDimmingChange,
+                    onDimmingFinished = onDimmingFinished,
+                )
 
-            Text(
-                t("ANNOTATIONS", "ANOTACIONES"),
-                color = Ink.Muted.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Spacer(Modifier.height(12.dp))
-            HighlighterColorPicker(
-                selectedArgb = highlightColor,
-                onColorSelected = onHighlightColor,
-                title = t("Highlighter", "Resaltador"),
-            )
+                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
 
-            Spacer(Modifier.height(16.dp))
-            DrawingColorPicker(
-                selectedArgb = drawingColor,
-                onColorSelected = onDrawingColor,
-                title = t("Drawing pen", "Lápiz de dibujo"),
-            )
+                ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), prefs.cropMargins, onCropMargins)
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.pdfDoublePageLandscape, onDoublePageLandscape)
+                if (mode == ReadingMode.DOUBLE_PAGE || prefs.pdfDoublePageLandscape) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                    ReaderSettingsSwitchRow(t("Right-to-left spreads", "Doble página de derecha a izquierda"), t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"), prefs.pdfDoublePageRtl, onDoublePageRtl)
+                }
+            } else {
+                AndroidSettingsEyebrow(t("Annotations", "Anotaciones"))
+                Spacer(Modifier.height(12.dp))
+                HighlighterColorPicker(
+                    selectedArgb = highlightColor,
+                    onColorSelected = onHighlightColor,
+                    title = t("Highlighter", "Resaltador"),
+                )
 
-            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                Spacer(Modifier.height(16.dp))
+                DrawingColorPicker(
+                    selectedArgb = drawingColor,
+                    onColorSelected = onDrawingColor,
+                    title = t("Drawing pen", "Lápiz de dibujo"),
+                )
 
-            Text(
-                t("DISPLAY & COMFORT", "PANTALLA Y LECTURA"),
-                color = Ink.Muted.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelSmall,
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                Text("${(dimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+
+                AndroidSettingsEyebrow(t("Controls", "Controles"))
+                Spacer(Modifier.height(4.dp))
+                ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.pdfTapZones, onTapZones)
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
             }
-            Slider(
-                value = dimming,
-                onValueChange = onDimmingChange,
-                onValueChangeFinished = onDimmingFinished,
-                valueRange = 0f..0.75f,
-            )
-
-            Spacer(Modifier.height(6.dp))
-            ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.pdfTapZones, onTapZones)
-            ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), prefs.cropMargins, onCropMargins)
-            ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.pdfDoublePageLandscape, onDoublePageLandscape)
-            if (mode == ReadingMode.DOUBLE_PAGE || prefs.pdfDoublePageLandscape) {
-                ReaderSettingsSwitchRow(t("Right-to-left spreads", "Doble página de derecha a izquierda"), t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"), prefs.pdfDoublePageRtl, onDoublePageRtl)
-            }
-            ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
         }
     }
 }

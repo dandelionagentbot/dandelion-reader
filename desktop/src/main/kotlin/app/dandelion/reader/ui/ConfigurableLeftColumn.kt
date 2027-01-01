@@ -151,8 +151,9 @@ fun sidebarDestinationFor(id: SidebarItemId): DesktopDestination? = when (id) {
 }
 
 /**
- * Clean flat segmented control tray matching Android's ModePicker / AppThemePicker style
- * (no heavy outlined pill chips).
+ * Clean hairline-divided segmented selector matching the Editorial Folio aesthetic:
+ * transparent resting surface, crisp 0.5dp hairlines between equal-width segments,
+ * and a soft accent wash on the active option (zero heavy pill containers).
  */
 @Composable
 fun <T> CleanSegmentedTray(
@@ -163,27 +164,29 @@ fun <T> CleanSegmentedTray(
     modifier: Modifier = Modifier,
 ) {
     val compactText = options.size >= 5
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        options.forEach { option ->
+        options.forEachIndexed { idx, option ->
             val active = option == selected
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (active) Ink.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .fillMaxHeight()
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { onSelect(option) }
                     .padding(
                         horizontal = when {
                             compactText -> 4.dp
-                            options.size >= 4 -> 5.dp
+                            options.size >= 4 -> 6.dp
                             else -> 10.dp
                         },
-                        vertical = 7.dp,
+                        vertical = 9.dp,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -196,6 +199,9 @@ fun <T> CleanSegmentedTray(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (idx < options.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }

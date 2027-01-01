@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -203,7 +204,7 @@ private fun EditorialUnderlineTabItem(
 }
 
 /**
- * Flat segmented tray matching ModePicker / AppThemePicker (replaces raw Material3 FilterChip rows).
+ * Uniform hairline-divided segmented selector (zero heavy pill containers or uneven rows).
  */
 @Composable
 fun <T> SegmentedRowPicker(
@@ -214,37 +215,38 @@ fun <T> SegmentedRowPicker(
     modifier: Modifier = Modifier,
 ) {
     val compact = options.size >= 5
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        options.forEach { option ->
+        options.forEachIndexed { idx, option ->
             val active = option == selected
-            Surface(
-                onClick = { onSelect(option) },
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .semantics { this.selected = active },
-                shape = RoundedCornerShape(7.dp),
-                color = if (active) Ink.Accent.copy(alpha = .15f) else Color.Transparent,
+                    .fillMaxHeight()
+                    .heightIn(min = 42.dp)
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .clickable(role = Role.Tab) { onSelect(option) }
+                    .semantics { this.selected = active }
+                    .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 9.dp),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = labelOf(option),
-                        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
-                        color = if (active) Ink.Accent else Ink.Muted,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = labelOf(option),
+                    style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                    color = if (active) Ink.Accent else Ink.Muted,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (idx < options.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }

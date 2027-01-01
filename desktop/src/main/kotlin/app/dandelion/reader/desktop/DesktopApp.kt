@@ -128,6 +128,7 @@ fun DandelionDesktopApp(
     initialShowOpenRouterDialog: Boolean = false,
     initialOpenRouterModelsOverride: List<OpenRouterModel>? = null,
     initialSettingsScrollPx: Int = 0,
+    initialSettingsCategory: DesktopSettingsCategory? = null,
     initialServersTab: String? = null,
     updateStateOverride: AppUpdateState? = null,
 ) {
@@ -667,7 +668,7 @@ fun DandelionDesktopApp(
                         ev.key == Key.F5 || (ev.isCtrlPressed && ev.key == Key.R) -> {
                             scope.launch {
                                 if (prefs.appMode == AppMode.BOOKS) container.libraryRepo.refresh(forceFull = true)
-                                else container.mangaRepo.syncLibrary()
+                                else container.mangaRepo.syncLibrary(categoryId = effectiveShelf, userInitiated = true)
                             }
                             true
                         }
@@ -703,7 +704,7 @@ fun DandelionDesktopApp(
                     when (action) {
                         SidebarItemId.ACTION_SYNC -> scope.launch {
                             if (prefs.appMode == AppMode.BOOKS) container.libraryRepo.refresh(forceFull = true)
-                            else container.mangaRepo.syncLibrary()
+                            else container.mangaRepo.syncLibrary(categoryId = effectiveShelf, userInitiated = true)
                         }
                         SidebarItemId.ACTION_IMPORT_PDF -> scope.launch {
                             val picked = withContext(Dispatchers.IO) { WindowsPlatform.pickPdfFiles() }
@@ -1044,7 +1045,7 @@ fun DandelionDesktopApp(
                             }
                         },
                         onRefreshLibrary = {
-                            scope.launch { container.mangaRepo.syncLibrary() }
+                            scope.launch { container.mangaRepo.syncLibrary(categoryId = effectiveShelf, userInitiated = true) }
                         },
                         onOpenBrowseExtensions = {
                             requestedMangaBrowseSection = "extensions"
@@ -1347,6 +1348,7 @@ fun DandelionDesktopApp(
                             scope.launch { container.mangaRepo.scanLocalComicFolders() }
                         },
                         initialScrollPx = initialSettingsScrollPx,
+                        initialCategory = initialSettingsCategory,
                     )
                     }
                 }

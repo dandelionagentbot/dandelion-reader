@@ -1,35 +1,45 @@
 package app.dandelion.reader.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.dandelion.reader.BuildConfig
 import app.dandelion.reader.ai.OpenRouterConfig
 import app.dandelion.reader.ai.OpenRouterConfigPanel
@@ -39,6 +49,7 @@ import app.dandelion.reader.desktop.DesktopPaths
 import app.dandelion.reader.desktop.WindowsPlatform
 import app.dandelion.reader.i18n.*
 import app.dandelion.reader.network.*
+import app.dandelion.reader.reader.ReaderSlimSlider
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -208,10 +219,26 @@ private fun FlatStatCell(value: String, label: String, modifier: Modifier = Modi
     }
 }
 
+enum class DesktopSettingsCategory {
+    READING,
+    FILES_AND_SOURCES,
+    DOWNLOADS,
+    AI_ASSISTANT,
+    APPEARANCE,
+    UPDATES_AND_ABOUT,
+}
+
+private data class DesktopSettingsSearchHit(
+    val category: DesktopSettingsCategory,
+    val title: String,
+    val section: String,
+    val keywords: String,
+)
+
 /**
- * Clean flat Settings view matching Android's `SettingsSheet` —
- * typography, flat section headings, hairline dividers, and Android's exact Mode/Page/Theme pickers.
- * Zero pill/card containers dividing sections.
+ * Editorial Folio Settings view (Proposal A) —
+ * flat master-detail sub-rail + spacious detail column using typography, whitespace,
+ * and quiet 0.5dp hairlines (zero boxed cards or pill badges).
  */
 @Composable
 fun DesktopSettingsView(
@@ -242,6 +269,7 @@ fun DesktopSettingsView(
     onRemoveComicFolder: (String) -> Unit = {},
     onRescanComicFolders: () -> Unit = {},
     initialScrollPx: Int = 0,
+    initialCategory: DesktopSettingsCategory? = null,
     onOpenHistory: () -> Unit = {},
     onOpenShelfmark: () -> Unit = onOpenServers,
     categories: List<MangaCategoryEntity> = emptyList(),
@@ -258,336 +286,1070 @@ fun DesktopSettingsView(
     onRemoveBooks: suspend (List<LibraryBook>) -> Unit = {},
 ) {
     val manga = preferences.appMode == AppMode.MANGA
+    val lang = LocalAppLanguage.current
     val folder = if (manga) paths.mangaDownloadDir else paths.booksDownloadDir
-    val scroll = key(manga, initialScrollPx) { rememberScrollState(initialScrollPx) }
-    var showOpenRouterDialog by remember { mutableStateOf(initialShowOpenRouterDialog) }
-    var confirmRemoveBookFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
-    Box(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
-    Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
-        DesktopWorkspaceHeader(
-            title = if (manga) t("Manga settings", "Ajustes de manga") else t("Book settings", "Ajustes de libros"),
-        )
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scroll),
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 760.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 20.dp),
-            ) {
-                // 1. Reading (identical top-level structure in Books and Manga modes)
-                if (manga) {
-                    MangaReadingSettings(preferences, onUpdatePreferences)
-                } else {
-                    DesktopSectionLabel(t("Reading", "Lectura"), topPadding = 22.dp)
-                    Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(10.dp))
-                    DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
-                    Spacer(Modifier.height(18.dp))
-                    Text(t("Page appearance", "Apariencia de la página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(10.dp))
-                    DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
 
-                    Spacer(Modifier.height(18.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                        Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Slider(
-                        value = preferences.pdfDimming,
-                        onValueChange = { v -> onUpdatePreferences { it.copy(pdfDimming = v) } },
-                        valueRange = 0f..0.7f,
-                    )
-
-                    Spacer(Modifier.height(4.dp))
-                    BookReadingSettings(preferences, onUpdatePreferences)
-                    DesktopSettingsSwitchRow(
-                        t("Keep screen awake", "Mantener la pantalla encendida"),
-                        t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
-                        preferences.keepAwake,
-                    ) { v -> onUpdatePreferences { it.copy(keepAwake = v) } }
-                }
-
-                Spacer(Modifier.height(6.dp))
-                DesktopActionRow(t("Reading statistics & history", "Estadísticas e historial de lectura"), Symbols.History, onClick = onOpenHistory)
-                HorizontalDivider(Modifier.padding(top = 12.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                // 2. Local files & folders (exact same position and structure in Books and Manga modes)
-                if (manga) {
-                    MangaLocalFilesSettings(
-                        comicLocalFolders = mangaLocalFolders,
-                        onImportLocalComic = onImportLocalComic,
-                        onAddComicFolder = onAddComicFolder,
-                        onRemoveComicFolder = onRemoveComicFolder,
-                        onRescanComicFolders = onRescanComicFolders,
-                    )
-                } else {
-                    DesktopSectionLabel(t("Local files & folders", "Archivos y carpetas locales"))
-                    val folderLang = LocalAppLanguage.current
-                    if (bookLocalFolders.isEmpty()) {
-                        Text(
-                            t(
-                                "Import individual PDF or EPUB files, or add a folder to scan subfolders automatically when refreshing.",
-                                "Importa archivos PDF o EPUB individuales, o añade una carpeta para escanear subcarpetas automáticamente al actualizar.",
-                            ),
-                            color = Ink.Muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    } else {
-                        bookLocalFolders.forEach { f ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(f.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sub = f.lastError ?: listOf(
-                                        LocalFolderSupport.formatBookCount(f.bookCount, folderLang),
-                                        f.pathLabel,
-                                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                                    Text(
-                                        sub,
-                                        color = if (f.lastError != null) Ink.Error else Ink.Muted,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                IconButton(onClick = { WindowsPlatform.openInFileManager(java.io.File(f.uri)) }) {
-                                    Icon(Symbols.Export, t("Open folder", "Abrir carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
-                                }
-                                IconButton(onClick = { confirmRemoveBookFolder = f }) {
-                                    Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
-                                }
-                            }
-                        }
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-                    }
-                    DesktopActionRow(
-                        t("Import local book", "Importar libro local"),
-                        Symbols.File,
-                        t("Open PDF or EPUB files from this computer", "Abre archivos PDF o EPUB desde este ordenador"),
-                        onClick = onImportPdf,
-                    )
-                    DesktopActionRow(
-                        t("Add local folder", "Añadir carpeta local"),
-                        Symbols.FolderAdd,
-                        t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
-                        onClick = onAddBookFolder,
-                    )
-                    if (bookLocalFolders.isNotEmpty()) {
-                        DesktopActionRow(
-                            t("Rescan local folders", "Reescanear carpetas locales"),
-                            Symbols.Refresh,
-                            t("Also runs when clicking Refresh alongside Calibre-Web", "También se ejecuta al pulsar Actualizar junto con Calibre-Web"),
-                            onClick = onRescanBookFolders,
-                        )
-                    }
-                }
-                HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-                // 3. Library & sources (exact same position in Books and Manga modes)
-                if (manga) {
-                    key(if (preferences.mangaLocalMode) app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID else activeSuwayomi?.id) {
-                        MangaLibraryAndSourcesSettings(
-                            p = preferences,
-                            change = onUpdatePreferences,
-                            server = activeSuwayomi,
-                            categories = categories,
-                            library = mangaLibrary,
-                            selectedShelf = selectedShelf,
-                            repo = mangaRepo,
-                            openServers = onOpenServers,
-                            localRepos = localRepos,
-                            repoBusy = repoBusy,
-                            repoError = repoError,
-                            onAddLocalRepo = onAddLocalRepo,
-                            onRemoveLocalRepo = onRemoveLocalRepo,
-                            onClearRepoError = onClearRepoError,
-                        )
-                    }
-                } else {
-                    DesktopSectionLabel(t("Library & sources", "Biblioteca y fuentes"))
-                    DesktopActionRow(t("Manage Calibre servers", "Gestionar servidores Calibre"), Symbols.Server, activeCalibre?.displayName, onClick = onOpenServers)
-                    DesktopActionRow(t("Configure Shelfmark", "Configurar Shelfmark"), Symbols.Browse, shelfmarkConnection?.displayName, onClick = onOpenShelfmark)
-                    DesktopSettingsSwitchRow(t("PDF & EPUB only", "Solo PDF y EPUB"), t("Hide formats that cannot be opened here", "Oculta formatos que no se pueden abrir aquí"), preferences.bookHideNonPdf) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
-                }
-                HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-            // 4. Downloads (Documents\DandelionReader)
-            DesktopSectionLabel(t("Downloads", "Descargas"))
-            Text(folder.absolutePath, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(6.dp))
-            DesktopActionRow(t("Open downloads folder", "Abrir carpeta de descargas"), Symbols.Export) {
-                WindowsPlatform.openInFileManager(folder)
-            }
-            if (!manga && removableBooks.isNotEmpty()) {
-                ConfirmDownloadRemoval(t("Remove downloaded PDFs", "Eliminar PDF descargados"),
-                    t("Keep imported PDFs and reading progress.", "Se conservarán los PDF importados y el progreso de lectura.")) { onRemoveBooks(removableBooks) }
-            }
-            if (manga && mangaRepo != null) {
-                if (preferences.mangaLocalMode) {
-                    ConfirmDownloadRemoval(
-                        t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
-                        t(
-                            "Remove downloaded chapters on this computer? Your local library and reading progress will be kept.",
-                            "¿Eliminar los capítulos descargados en este ordenador? Se conservarán tu biblioteca local y tu progreso de lectura.",
-                        ),
-                    ) { mangaRepo.removeLocalDownloads(app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID) }
-                } else if (activeSuwayomi != null) {
-                    key(activeSuwayomi.id) {
-                        val host = activeSuwayomi.displayName
-                        ConfirmDownloadRemoval(
-                            t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
-                            t("Remove chapters from $host on this computer? Server copies will be kept.",
-                                "¿Eliminar de este ordenador los capítulos de $host? Se conservarán las copias del servidor."),
-                        ) { mangaRepo.removeLocalDownloads(activeSuwayomi.id) }
-                        ConfirmDownloadRemoval(
-                            t("Remove downloads on Suwayomi", "Eliminar descargas de Suwayomi"),
-                            t("Delete every downloaded chapter on $host for all users? This cannot be undone. Local copies will be kept.",
-                                "¿Eliminar todos los capítulos descargados en $host para todos los usuarios? No se puede deshacer. Se conservarán las copias locales."),
-                        ) { mangaRepo.removeServerDownloads(activeSuwayomi.id) }
-                    }
-                }
-            }
-
-            HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-            // 3. Left column configuration
-            DesktopSectionLabel(t("Left column", "Columna izquierda"))
-            val lang = LocalAppLanguage.current
-            val sidebarSummary = if (preferences.sidebarCollapsed) {
-                t("Icon Rail (68dp)", "Barra de iconos (68dp)")
-            } else if (preferences.leftSidebarWidthDp != null) {
-                t("Custom (${preferences.effectiveLeftSidebarWidthDp}dp)", "Personalizado (${preferences.effectiveLeftSidebarWidthDp}dp)")
-            } else {
-                "${SharedLabels.desktopSidebarWidth(preferences.sidebarWidthPreset.name, lang)} (${preferences.sidebarWidthPreset.widthDp}dp)"
-            }
-            DesktopActionRow(t("Customize left column", "Personalizar columna izquierda"), Symbols.Edit, sidebarSummary, onClick = onOpenLeftColumnCustomizer)
-
-            HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-            // 4. AI Assistant (OpenRouter — Books mode only)
-            if (!manga) {
-                DesktopSectionLabel(t("AI Assistant", "Asistente IA"))
-                if (openRouterConfig.isConfigured) {
-                    Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                    Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(4.dp))
-                    DesktopActionRow(
-                        t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"),
-                        Symbols.Sparkle,
-                        onClick = { showOpenRouterDialog = true },
-                    )
-                } else {
-                    Text(
-                        t(
-                            "Connect OpenRouter to explain passages, attach native PDF pages, run Python, and search the web.",
-                            "Conecta OpenRouter para explicar pasajes, adjuntar páginas PDF nativas, ejecutar Python y buscar en la web.",
-                        ),
-                        color = Ink.Muted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    DesktopActionRow(
-                        t("Configure OpenRouter", "Configurar OpenRouter"),
-                        Symbols.Sparkle,
-                        onClick = { showOpenRouterDialog = true },
-                    )
-                }
-
-                HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-            }
-
-            // 5. Global settings (exact Android AppThemePicker, Language picker & wording)
-            DesktopSectionLabel(t("Global settings", "Ajustes globales"))
-            Text(t("App theme", "Tema de la aplicación"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            DesktopAppThemePicker(preferences.appTheme) { theme -> onUpdatePreferences { it.copy(appTheme = theme) } }
-            Spacer(Modifier.height(14.dp))
-            Text(t("Language", "Idioma"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            CleanSegmentedTray(
-                options = AppLanguage.entries,
-                selected = preferences.appLanguage,
-                labelOf = { it.nativeLabel },
-                onSelect = { selectedLang -> onUpdatePreferences { it.copy(appLanguage = selectedLang) } },
-                modifier = Modifier.fillMaxWidth(),
+    val availableCategories = remember(manga) {
+        if (manga) {
+            listOf(
+                DesktopSettingsCategory.READING,
+                DesktopSettingsCategory.FILES_AND_SOURCES,
+                DesktopSettingsCategory.DOWNLOADS,
+                DesktopSettingsCategory.APPEARANCE,
+                DesktopSettingsCategory.UPDATES_AND_ABOUT,
             )
-            Spacer(Modifier.height(14.dp))
-            Text(t("Reading progress bar position", "Posición de la barra de progreso"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            app.dandelion.reader.reader.ReaderProgressBarPositionPicker(
-                selected = preferences.readerProgressBarPosition,
-                onSelect = { pos -> onUpdatePreferences { it.copy(readerProgressBarPosition = pos) } },
+        } else {
+            listOf(
+                DesktopSettingsCategory.READING,
+                DesktopSettingsCategory.FILES_AND_SOURCES,
+                DesktopSettingsCategory.DOWNLOADS,
+                DesktopSettingsCategory.AI_ASSISTANT,
+                DesktopSettingsCategory.APPEARANCE,
+                DesktopSettingsCategory.UPDATES_AND_ABOUT,
             )
-            Spacer(Modifier.height(12.dp))
-            DesktopSettingsSwitchRow(
-                t("Always-on mini-HUD", "Mini-HUD siempre visible"),
-                t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con la página, el reloj y la batería al leer"),
-                preferences.readerMiniHud,
-            ) { v -> onUpdatePreferences { it.copy(readerMiniHud = v) } }
-            DesktopCheckForUpdatesRow(
-                state = updateState,
-                currentVersion = BuildConfig.VERSION_NAME,
-                onCheck = onCheckForUpdates,
-                onInstall = onInstallUpdate,
-            )
-
-            HorizontalDivider(Modifier.padding(top = 14.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
-
-            // 6. About
-            DesktopSectionLabel(t("About", "Acerca de"))
-            val platformLabel = when {
-                DesktopPaths.isWindows -> t("Windows Desktop", "Escritorio de Windows")
-                DesktopPaths.isMac -> t("macOS Desktop", "Escritorio de macOS")
-                else -> t("Linux Desktop", "Escritorio de Linux")
-            }
-            Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
-            Text(t("Version ${BuildConfig.VERSION_NAME} · $platformLabel", "Versión ${BuildConfig.VERSION_NAME} · $platformLabel"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
         }
     }
-    if (showOpenRouterDialog) {
-        DesktopOpenRouterConfigDialog(
-            config = openRouterConfig,
-            onSave = onSaveOpenRouter,
-            onClear = onClearOpenRouter,
-            onDismiss = { showOpenRouterDialog = false },
-            initialModelsOverride = initialOpenRouterModelsOverride,
-        )
+
+    val resolvedInitialCategory = remember(manga, initialCategory, initialShowOpenRouterDialog) {
+        val candidate = when {
+            initialCategory != null -> initialCategory
+            initialShowOpenRouterDialog && !manga -> DesktopSettingsCategory.AI_ASSISTANT
+            else -> DesktopSettingsCategory.READING
+        }
+        if (candidate in availableCategories) candidate else DesktopSettingsCategory.READING
     }
-    confirmRemoveBookFolder?.let { folder ->
-        AlertDialog(
-            onDismissRequest = { confirmRemoveBookFolder = null },
-            containerColor = Ink.Surface,
-            title = { Text(t("Remove local folder?", "¿Quitar carpeta local?")) },
-            text = {
-                Text(
-                    t(
-                        "Stops scanning \"${folder.displayName}\" on refresh and removes its books from Dandelion Reader. Your original files on disk are never deleted and reading progress is kept.",
-                        "Deja de escanear \"${folder.displayName}\" al actualizar y quita sus libros de Dandelion Reader. Tus archivos originales nunca se eliminan y tu progreso de lectura se conserva.",
-                    ),
+
+    var selectedCategory by remember(manga, resolvedInitialCategory) { mutableStateOf(resolvedInitialCategory) }
+    var searchQuery by remember(manga) { mutableStateOf("") }
+    val scroll = key(manga, selectedCategory, initialScrollPx) { rememberScrollState(initialScrollPx) }
+    var showOpenRouterDialog by remember { mutableStateOf(initialShowOpenRouterDialog) }
+    var confirmRemoveBookFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
+
+    val readingSummary = if (manga) {
+        "${SharedLabels.mangaReaderMode(preferences.mangaReaderMode.name, lang)} · ${SharedLabels.mangaBackground(preferences.mangaReaderBackground.name, lang)}"
+    } else {
+        "${SharedLabels.readingMode(preferences.mode.name, lang)} · ${preferences.pageTheme.localizedLabel()}"
+    }
+    val sourcesSummary = if (manga) {
+        buildList {
+            if (mangaLocalFolders.isNotEmpty()) add(if (mangaLocalFolders.size == 1) t("1 folder", "1 carpeta") else t("${mangaLocalFolders.size} folders", "${mangaLocalFolders.size} carpetas"))
+            if (preferences.mangaLocalMode) {
+                add(if (localRepos.isEmpty()) t("Local mode", "Modo local") else t("Local · ${localRepos.size} repo${if (localRepos.size == 1) "" else "s"}", "Local · ${localRepos.size} repo${if (localRepos.size == 1) "" else "s"}"))
+            } else {
+                add(activeSuwayomi?.displayName ?: t("No server", "Sin servidor"))
+            }
+        }.joinToString(" · ")
+    } else {
+        buildList {
+            if (bookLocalFolders.isNotEmpty()) add(if (bookLocalFolders.size == 1) t("1 folder", "1 carpeta") else t("${bookLocalFolders.size} folders", "${bookLocalFolders.size} carpetas"))
+            activeCalibre?.displayName?.let(::add)
+            if (isEmpty()) add(t("Local & servers", "Local y servidores"))
+        }.joinToString(" · ")
+    }
+    val downloadsSummary = if (!manga && removableBooks.isNotEmpty()) {
+        if (removableBooks.size == 1) t("1 cached book", "1 libro en caché")
+        else t("${removableBooks.size} cached books", "${removableBooks.size} libros en caché")
+    } else {
+        folder.name
+    }
+    val aiSummary = if (openRouterConfig.isConfigured) {
+        openRouterConfig.displayModel
+    } else {
+        t("Not configured", "Sin configurar")
+    }
+    val appearanceSummary = "${preferences.appTheme.localizedLabel()} · ${preferences.appLanguage.nativeLabel}"
+    val updateSummary = when (updateState) {
+        is AppUpdateState.UpdateAvailable -> t("v${updateState.release.version} available", "v${updateState.release.version} disponible")
+        is AppUpdateState.Downloading -> t("Downloading…", "Descargando…")
+        else -> "v${BuildConfig.VERSION_NAME}"
+    }
+
+    val searchCatalog = remember(manga, lang) {
+        buildList {
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.READING, tr("Reading mode & page appearance", "Modo de lectura y apariencia", lang), tr("Reading", "Lectura", lang), "mode continuous paged paper double webtoon rtl ltr sepia dark night background"))
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.READING, tr("Brightness dimming", "Atenuación de brillo", lang), tr("Reading", "Lectura", lang), "brightness dimming dark screen night"))
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.READING, tr("Tap zones, crop margins & keep awake", "Zonas táctiles, márgenes y pantalla encendida", lang), tr("Reading", "Lectura", lang), "tap zones crop white margins double page wide rtl awake"))
+            if (manga) {
+                add(DesktopSettingsSearchHit(DesktopSettingsCategory.READING, tr("Incognito, notifications & preload pages", "Incógnito, notificaciones y precarga", lang), tr("Reading", "Lectura", lang), "incognito chapter notifications preload webtoon side padding"))
+            }
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.FILES_AND_SOURCES, tr("Local files & watched folders", "Archivos y carpetas locales", lang), tr("Files & sources", "Archivos y fuentes", lang), "local folder import pdf epub cbz cbr comic rescan"))
+            add(
+                DesktopSettingsSearchHit(
+                    DesktopSettingsCategory.FILES_AND_SOURCES,
+                    if (manga) tr("Local mode, extension repos & shelves", "Modo local, repositorios y estanterías", lang) else tr("Calibre-Web, Shelfmark & format filter", "Calibre-Web, Shelfmark y formatos", lang),
+                    tr("Files & sources", "Archivos y fuentes", lang),
+                    if (manga) "suwayomi server local mode mihon tachiyomi extension repo shelf category queue pull refresh sync update" else "calibre opds shelfmark server pdf epub only",
+                ),
+            )
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.DOWNLOADS, tr("Downloads folder & offline cleanup", "Carpeta de descargas y limpieza", lang), tr("Downloads", "Descargas", lang), "downloads folder open remove delete clear storage cache"))
+            if (!manga) {
+                add(DesktopSettingsSearchHit(DesktopSettingsCategory.AI_ASSISTANT, tr("OpenRouter AI Assistant & model", "Asistente IA OpenRouter y modelo", lang), tr("AI Assistant", "Asistente IA", lang), "ai assistant openrouter api key model claude gemini gpt python web search"))
+            }
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.APPEARANCE, tr("App theme & language", "Tema de la aplicación e idioma", lang), tr("Appearance & HUD", "Apariencia y HUD", lang), "theme green purple oled dark ocean light language english español"))
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.APPEARANCE, tr("Progress bar, Mini-HUD & left column", "Barra de progreso, Mini-HUD y columna izquierda", lang), tr("Appearance & HUD", "Apariencia y HUD", lang), "progress bar position mini hud sidebar left column width customize"))
+            add(DesktopSettingsSearchHit(DesktopSettingsCategory.UPDATES_AND_ABOUT, tr("Check for updates & version info", "Buscar actualizaciones y versión", lang), tr("Updates & about", "Actualizaciones", lang), "update release github version about dandelion"))
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+        Column(modifier = Modifier.fillMaxSize().background(Ink.Background)) {
+            DesktopWorkspaceHeader(
+                title = if (manga) t("Manga settings", "Ajustes de manga") else t("Book settings", "Ajustes de libros"),
+                trailingContent = {
+                    DesktopEditorialSearchField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = t("Search settings…", "Buscar ajustes…"),
+                        modifier = Modifier.width(220.dp),
+                    )
+                },
+            )
+            HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // Left Editorial Folio Sub-Rail (flat, hairline-separated, zero pills/cards)
+                Column(
+                    modifier = Modifier
+                        .width(244.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 14.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        availableCategories.forEach { cat ->
+                            val (label, subtitle, icon, accentSub) = when (cat) {
+                                DesktopSettingsCategory.READING -> Quad(
+                                    t("Reading", "Lectura"),
+                                    readingSummary,
+                                    if (manga) Symbols.Manga else Symbols.Book,
+                                    false,
+                                )
+                                DesktopSettingsCategory.FILES_AND_SOURCES -> Quad(
+                                    t("Files & sources", "Archivos y fuentes"),
+                                    sourcesSummary,
+                                    Symbols.Folder,
+                                    false,
+                                )
+                                DesktopSettingsCategory.DOWNLOADS -> Quad(
+                                    t("Downloads", "Descargas"),
+                                    downloadsSummary,
+                                    Symbols.Download,
+                                    false,
+                                )
+                                DesktopSettingsCategory.AI_ASSISTANT -> Quad(
+                                    t("AI Assistant", "Asistente IA"),
+                                    aiSummary,
+                                    Symbols.Sparkle,
+                                    openRouterConfig.isConfigured,
+                                )
+                                DesktopSettingsCategory.APPEARANCE -> Quad(
+                                    t("Appearance & HUD", "Apariencia y HUD"),
+                                    appearanceSummary,
+                                    Symbols.Contrast,
+                                    false,
+                                )
+                                DesktopSettingsCategory.UPDATES_AND_ABOUT -> Quad(
+                                    t("Updates & about", "Actualizaciones"),
+                                    updateSummary,
+                                    Symbols.CloudUpdate,
+                                    updateState is AppUpdateState.UpdateAvailable,
+                                )
+                            }
+                            DesktopSettingsRailItem(
+                                label = label,
+                                subtitle = subtitle,
+                                icon = icon,
+                                selected = searchQuery.isBlank() && selectedCategory == cat,
+                                accentSubtitle = accentSub,
+                                onClick = {
+                                    searchQuery = ""
+                                    selectedCategory = cat
+                                },
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        color = Ink.Line.copy(alpha = 0.45f),
+                        thickness = 0.5.dp,
+                    )
+                    DesktopSettingsRailItem(
+                        label = t("Reading history", "Historial de lectura"),
+                        subtitle = t("Stats, streak & sessions", "Estadísticas y sesiones"),
+                        icon = Symbols.History,
+                        selected = false,
+                        accentSubtitle = false,
+                        onClick = onOpenHistory,
+                    )
+                }
+
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                // Right Focused Detail Column (flat on Ink.Background, generous editorial spacing)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(scroll),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 700.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 36.dp, vertical = 26.dp),
+                    ) {
+                        val trimmedQuery = searchQuery.trim()
+                        if (trimmedQuery.isNotEmpty()) {
+                            val needle = normalizeSearch(trimmedQuery)
+                            val hits = searchCatalog.filter { hit ->
+                                normalizeSearch("${hit.title} ${hit.section} ${hit.keywords}").contains(needle)
+                            }
+                            Text(
+                                t("Search results", "Resultados"),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Ink.Text,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (hits.isEmpty()) t("No settings matching \"$trimmedQuery\"", "No hay ajustes que coincidan con «$trimmedQuery»")
+                                else if (hits.size == 1) t("1 matching group", "1 grupo coincidente")
+                                else t("${hits.size} matching groups", "${hits.size} grupos coincidentes"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.Muted,
+                            )
+                            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                            hits.forEachIndexed { idx, hit ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable {
+                                            selectedCategory = hit.category
+                                            searchQuery = ""
+                                        }
+                                        .padding(vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(hit.title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(hit.section, style = MaterialTheme.typography.bodySmall, color = Ink.Accent)
+                                    }
+                                    Icon(Symbols.Forward, null, tint = Ink.Muted, modifier = Modifier.size(16.dp))
+                                }
+                                if (idx < hits.lastIndex) {
+                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+                                }
+                            }
+                        } else when (selectedCategory) {
+                            DesktopSettingsCategory.READING -> {
+                                DesktopSettingsPaneHeader(
+                                    title = t("Reading", "Lectura"),
+                                    subtitle = if (manga) {
+                                        t("Default manga canvas, pacing, and chapter comfort.", "Lienzo predeterminado de manga, ritmo y comodidad.")
+                                    } else {
+                                        t("Default book layout, page tones, and reading comfort.", "Diseño predeterminado de libros, tonos de página y comodidad.")
+                                    },
+                                )
+                                if (manga) {
+                                    MangaReadingSettings(preferences, onUpdatePreferences)
+                                } else {
+                                    DesktopBookReadingPreview(
+                                        mode = preferences.mode,
+                                        pageTheme = preferences.pageTheme,
+                                        dimming = preferences.pdfDimming,
+                                        rtlSpreads = preferences.pdfDoublePageRtl,
+                                        miniHud = preferences.readerMiniHud,
+                                    )
+                                    Spacer(Modifier.height(20.dp))
+                                    DesktopSettingsEyebrow(t("Default reading mode", "Modo de lectura predeterminado"))
+                                    Spacer(Modifier.height(8.dp))
+                                    DesktopModePicker(preferences.mode) { m -> onUpdatePreferences { it.copy(mode = m) } }
+
+                                    Spacer(Modifier.height(20.dp))
+                                    DesktopSettingsEyebrow(t("Page appearance", "Apariencia de la página"))
+                                    Spacer(Modifier.height(8.dp))
+                                    DesktopPageThemePicker(preferences.pageTheme) { pt -> onUpdatePreferences { it.copy(pageTheme = pt) } }
+
+                                    Spacer(Modifier.height(20.dp))
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
+                                        if (preferences.pdfDimming > 0.005f) {
+                                            Text(
+                                                t("Reset", "Restablecer"),
+                                                color = Ink.Muted,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable { onUpdatePreferences { it.copy(pdfDimming = 0f) } }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Accent, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    ReaderSlimSlider(
+                                        value = preferences.pdfDimming,
+                                        valueRange = 0f..0.7f,
+                                        onValueChange = { v -> onUpdatePreferences { it.copy(pdfDimming = v) } },
+                                    )
+
+                                    HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                    DesktopSettingsEyebrow(t("Behavior & comfort", "Comportamiento y comodidad"))
+                                    Spacer(Modifier.height(6.dp))
+                                    BookReadingSettings(preferences, onUpdatePreferences)
+                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+                                    DesktopSettingsSwitchRow(
+                                        t("Keep screen awake", "Mantener la pantalla encendida"),
+                                        t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
+                                        preferences.keepAwake,
+                                    ) { v -> onUpdatePreferences { it.copy(keepAwake = v) } }
+                                }
+                            }
+
+                            DesktopSettingsCategory.FILES_AND_SOURCES -> {
+                                DesktopSettingsPaneHeader(
+                                    title = t("Files & sources", "Archivos y fuentes"),
+                                    subtitle = if (manga) {
+                                        t("Watched local comic folders, Mihon extensions, Suwayomi servers, and shelves.", "Carpetas locales de cómics, extensiones Mihon, servidores Suwayomi y estanterías.")
+                                    } else {
+                                        t("Watched local folders, direct file imports, Calibre-Web, and Shelfmark.", "Carpetas locales supervisadas, importaciones directas, Calibre-Web y Shelfmark.")
+                                    },
+                                )
+                                if (manga) {
+                                    MangaLocalFilesSettings(
+                                        comicLocalFolders = mangaLocalFolders,
+                                        onImportLocalComic = onImportLocalComic,
+                                        onAddComicFolder = onAddComicFolder,
+                                        onRemoveComicFolder = onRemoveComicFolder,
+                                        onRescanComicFolders = onRescanComicFolders,
+                                    )
+                                    HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                    key(if (preferences.mangaLocalMode) app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID else activeSuwayomi?.id) {
+                                        MangaLibraryAndSourcesSettings(
+                                            p = preferences,
+                                            change = onUpdatePreferences,
+                                            server = activeSuwayomi,
+                                            categories = categories,
+                                            library = mangaLibrary,
+                                            selectedShelf = selectedShelf,
+                                            repo = mangaRepo,
+                                            openServers = onOpenServers,
+                                            localRepos = localRepos,
+                                            repoBusy = repoBusy,
+                                            repoError = repoError,
+                                            onAddLocalRepo = onAddLocalRepo,
+                                            onRemoveLocalRepo = onRemoveLocalRepo,
+                                            onClearRepoError = onClearRepoError,
+                                        )
+                                    }
+                                } else {
+                                    DesktopSettingsEyebrow(t("Local files & folders", "Archivos y carpetas locales"))
+                                    Spacer(Modifier.height(6.dp))
+                                    if (bookLocalFolders.isEmpty()) {
+                                        Text(
+                                            t(
+                                                "Import individual PDF or EPUB files, or add a folder to scan subfolders automatically when refreshing.",
+                                                "Importa archivos PDF o EPUB individuales, o añade una carpeta para escanear subcarpetas automáticamente al actualizar.",
+                                            ),
+                                            color = Ink.Muted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                    } else {
+                                        bookLocalFolders.forEachIndexed { idx, f ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(f.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    val sub = f.lastError ?: listOf(
+                                                        LocalFolderSupport.formatBookCount(f.bookCount, lang),
+                                                        f.pathLabel,
+                                                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                                                    Text(
+                                                        sub,
+                                                        color = if (f.lastError != null) Ink.Error else Ink.Muted,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                IconButton(onClick = { WindowsPlatform.openInFileManager(java.io.File(f.uri)) }) {
+                                                    Icon(Symbols.Export, t("Open folder", "Abrir carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                                                }
+                                                IconButton(onClick = { confirmRemoveBookFolder = f }) {
+                                                    Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
+                                                }
+                                            }
+                                            if (idx < bookLocalFolders.lastIndex) {
+                                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+                                            }
+                                        }
+                                        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                    }
+                                    DesktopActionRow(
+                                        t("Import local book", "Importar libro local"),
+                                        Symbols.File,
+                                        t("Open PDF or EPUB files from this computer", "Abre archivos PDF o EPUB desde este ordenador"),
+                                        onClick = onImportPdf,
+                                    )
+                                    DesktopActionRow(
+                                        t("Add local folder", "Añadir carpeta local"),
+                                        Symbols.FolderAdd,
+                                        t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
+                                        onClick = onAddBookFolder,
+                                    )
+                                    if (bookLocalFolders.isNotEmpty()) {
+                                        DesktopActionRow(
+                                            t("Rescan local folders", "Reescanear carpetas locales"),
+                                            Symbols.Refresh,
+                                            t("Also runs when clicking Refresh in Library", "También se ejecuta al pulsar Actualizar en la Biblioteca"),
+                                            onClick = onRescanBookFolders,
+                                        )
+                                    }
+
+                                    HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                    DesktopSettingsEyebrow(t("Library & sources", "Biblioteca y fuentes"))
+                                    Spacer(Modifier.height(6.dp))
+                                    DesktopConnectionStatusRow(
+                                        title = t("Manage Calibre servers", "Gestionar servidores Calibre"),
+                                        subtitle = activeCalibre?.let { "${it.displayName} · ${it.endpoint}" } ?: t("Not connected", "Sin conectar"),
+                                        connected = activeCalibre != null,
+                                        icon = Symbols.Server,
+                                        onClick = onOpenServers,
+                                    )
+                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+                                    DesktopConnectionStatusRow(
+                                        title = t("Configure Shelfmark", "Configurar Shelfmark"),
+                                        subtitle = shelfmarkConnection?.let { "${it.displayName} · ${it.normalizedEndpoint}" } ?: t("Not connected", "Sin conectar"),
+                                        connected = shelfmarkConnection != null,
+                                        icon = Symbols.Browse,
+                                        onClick = onOpenShelfmark,
+                                    )
+                                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+                                    DesktopSettingsSwitchRow(
+                                        t("PDF & EPUB only", "Solo PDF y EPUB"),
+                                        t("Hide formats that cannot be opened here", "Oculta formatos que no se pueden abrir aquí"),
+                                        preferences.bookHideNonPdf,
+                                    ) { v -> onUpdatePreferences { it.copy(bookHideNonPdf = v) } }
+                                }
+                            }
+
+                            DesktopSettingsCategory.DOWNLOADS -> {
+                                DesktopSettingsPaneHeader(
+                                    title = t("Downloads", "Descargas"),
+                                    subtitle = t("Offline storage location and cached file cleanup.", "Ubicación de almacenamiento sin conexión y limpieza de archivos en caché."),
+                                )
+                                DesktopSettingsEyebrow(t("Storage folder", "Carpeta de almacenamiento"))
+                                Spacer(Modifier.height(8.dp))
+                                Text(folder.absolutePath, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                                Spacer(Modifier.height(8.dp))
+                                DesktopActionRow(t("Open downloads folder", "Abrir carpeta de descargas"), Symbols.Export) {
+                                    WindowsPlatform.openInFileManager(folder)
+                                }
+
+                                val hasCleanup = (!manga && removableBooks.isNotEmpty()) || (manga && mangaRepo != null && (preferences.mangaLocalMode || activeSuwayomi != null))
+                                if (hasCleanup) {
+                                    HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                    DesktopSettingsEyebrow(t("Storage cleanup", "Limpieza de almacenamiento"))
+                                    Spacer(Modifier.height(6.dp))
+                                    if (!manga && removableBooks.isNotEmpty()) {
+                                        ConfirmDownloadRemoval(
+                                            t("Remove downloaded PDFs", "Eliminar PDF descargados"),
+                                            t("Keep imported PDFs and reading progress.", "Se conservarán los PDF importados y el progreso de lectura."),
+                                        ) { onRemoveBooks(removableBooks) }
+                                    }
+                                    if (manga && mangaRepo != null) {
+                                        if (preferences.mangaLocalMode) {
+                                            ConfirmDownloadRemoval(
+                                                t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
+                                                t(
+                                                    "Remove downloaded chapters on this computer? Your local library and reading progress will be kept.",
+                                                    "¿Eliminar los capítulos descargados en este ordenador? Se conservarán tu biblioteca local y tu progreso de lectura.",
+                                                ),
+                                            ) { mangaRepo.removeLocalDownloads(app.dandelion.reader.localmanga.LOCAL_MANGA_SERVER_ID) }
+                                        } else if (activeSuwayomi != null) {
+                                            key(activeSuwayomi.id) {
+                                                val host = activeSuwayomi.displayName
+                                                ConfirmDownloadRemoval(
+                                                    t("Remove local chapter downloads", "Eliminar capítulos descargados localmente"),
+                                                    t(
+                                                        "Remove chapters from $host on this computer? Server copies will be kept.",
+                                                        "¿Eliminar de este ordenador los capítulos de $host? Se conservarán las copias del servidor.",
+                                                    ),
+                                                ) { mangaRepo.removeLocalDownloads(activeSuwayomi.id) }
+                                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+                                                ConfirmDownloadRemoval(
+                                                    t("Remove downloads on Suwayomi", "Eliminar descargas de Suwayomi"),
+                                                    t(
+                                                        "Delete every downloaded chapter on $host for all users? This cannot be undone. Local copies will be kept.",
+                                                        "¿Eliminar todos los capítulos descargados en $host para todos los usuarios? No se puede deshacer. Se conservarán las copias locales.",
+                                                    ),
+                                                ) { mangaRepo.removeServerDownloads(activeSuwayomi.id) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            DesktopSettingsCategory.AI_ASSISTANT -> {
+                                DesktopSettingsPaneHeader(
+                                    title = t("AI Assistant", "Asistente IA"),
+                                    subtitle = t("Explain passages, attach native PDF pages, run Python, and search the web via OpenRouter.", "Explica pasajes, adjunta páginas PDF nativas, ejecuta Python y busca en la web con OpenRouter."),
+                                )
+                                DesktopSettingsEyebrow(t("OpenRouter provider", "Proveedor OpenRouter"))
+                                Spacer(Modifier.height(10.dp))
+                                if (openRouterConfig.isConfigured) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(Ink.Accent))
+                                        Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "${openRouterConfig.modelSlug} · ${if (DesktopPaths.isWindows) t("Encrypted with Windows DPAPI", "Cifrado con Windows DPAPI") else t("Encrypted with AES-256-GCM", "Cifrado con AES-256-GCM")}",
+                                        color = Ink.Muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    DesktopActionRow(
+                                        t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"),
+                                        Symbols.Sparkle,
+                                        onClick = { showOpenRouterDialog = true },
+                                    )
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(Ink.Muted.copy(alpha = 0.5f)))
+                                        Text(t("Not configured", "Sin configurar"), color = Ink.Muted, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    DesktopActionRow(
+                                        t("Configure OpenRouter", "Configurar OpenRouter"),
+                                        Symbols.Sparkle,
+                                        t("Add your API key and choose a file-capable model", "Añade tu clave API y elige un modelo compatible con archivos"),
+                                        onClick = { showOpenRouterDialog = true },
+                                    )
+                                }
+                            }
+
+                            DesktopSettingsCategory.APPEARANCE -> {
+                                DesktopSettingsPaneHeader(
+                                    title = t("Appearance & HUD", "Apariencia y HUD"),
+                                    subtitle = t("Global theme, language, reader overlays, and desktop navigation layout.", "Tema global, idioma, indicadores del lector y diseño de navegación."),
+                                )
+                                DesktopSettingsEyebrow(t("App theme", "Tema de la aplicación"))
+                                Spacer(Modifier.height(10.dp))
+                                DesktopAppThemePicker(preferences.appTheme) { theme -> onUpdatePreferences { it.copy(appTheme = theme) } }
+
+                                Spacer(Modifier.height(20.dp))
+                                DesktopSettingsEyebrow(t("Language", "Idioma"))
+                                Spacer(Modifier.height(10.dp))
+                                CleanSegmentedTray(
+                                    options = AppLanguage.entries,
+                                    selected = preferences.appLanguage,
+                                    labelOf = { it.nativeLabel },
+                                    onSelect = { selectedLang -> onUpdatePreferences { it.copy(appLanguage = selectedLang) } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                HorizontalDivider(Modifier.padding(vertical = 20.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                DesktopSettingsEyebrow(t("Reader chrome", "Interfaz del lector"))
+                                Spacer(Modifier.height(10.dp))
+                                Text(t("Reading progress bar position", "Posición de la barra de progreso"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                                Spacer(Modifier.height(8.dp))
+                                app.dandelion.reader.reader.ReaderProgressBarPositionPicker(
+                                    selected = preferences.readerProgressBarPosition,
+                                    onSelect = { pos -> onUpdatePreferences { it.copy(readerProgressBarPosition = pos) } },
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                DesktopSettingsSwitchRow(
+                                    t("Always-on mini-HUD", "Mini-HUD siempre visible"),
+                                    t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con la página, el reloj y la batería al leer"),
+                                    preferences.readerMiniHud,
+                                ) { v -> onUpdatePreferences { it.copy(readerMiniHud = v) } }
+
+                                HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                                DesktopSettingsEyebrow(t("Workspace navigation", "Navegación del espacio de trabajo"))
+                                Spacer(Modifier.height(6.dp))
+                                val sidebarSummary = if (preferences.sidebarCollapsed) {
+                                    t("Icon Rail (68dp)", "Barra de iconos (68dp)")
+                                } else if (preferences.leftSidebarWidthDp != null) {
+                                    t("Custom (${preferences.effectiveLeftSidebarWidthDp}dp)", "Personalizado (${preferences.effectiveLeftSidebarWidthDp}dp)")
+                                } else {
+                                    "${SharedLabels.desktopSidebarWidth(preferences.sidebarWidthPreset.name, lang)} (${preferences.sidebarWidthPreset.widthDp}dp)"
+                                }
+                                DesktopActionRow(t("Customize left column", "Personalizar columna izquierda"), Symbols.Edit, sidebarSummary, onClick = onOpenLeftColumnCustomizer)
+                            }
+
+                            DesktopSettingsCategory.UPDATES_AND_ABOUT -> {
+                                DesktopSettingsPaneHeader(
+                                    title = t("Updates & about", "Actualizaciones y acerca de"),
+                                    subtitle = t("Release checks and installation details for this desktop build.", "Comprobación de versiones y detalles de esta compilación de escritorio."),
+                                )
+                                DesktopCheckForUpdatesRow(
+                                    state = updateState,
+                                    currentVersion = BuildConfig.VERSION_NAME,
+                                    onCheck = onCheckForUpdates,
+                                    onInstall = onInstallUpdate,
+                                )
+                                HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                                DesktopSettingsEyebrow(t("About", "Acerca de"))
+                                Spacer(Modifier.height(8.dp))
+                                val platformLabel = when {
+                                    DesktopPaths.isWindows -> t("Windows Desktop", "Escritorio de Windows")
+                                    DesktopPaths.isMac -> t("macOS Desktop", "Escritorio de macOS")
+                                    else -> t("Linux Desktop", "Escritorio de Linux")
+                                }
+                                Text("Dandelion Reader", style = MaterialTheme.typography.titleMedium, color = Ink.Text)
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    t("Version ${BuildConfig.VERSION_NAME} · $platformLabel", "Versión ${BuildConfig.VERSION_NAME} · $platformLabel"),
+                                    color = Ink.Muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showOpenRouterDialog) {
+            DesktopOpenRouterConfigDialog(
+                config = openRouterConfig,
+                onSave = onSaveOpenRouter,
+                onClear = onClearOpenRouter,
+                onDismiss = { showOpenRouterDialog = false },
+                initialModelsOverride = initialOpenRouterModelsOverride,
+            )
+        }
+        confirmRemoveBookFolder?.let { targetFolder ->
+            AlertDialog(
+                onDismissRequest = { confirmRemoveBookFolder = null },
+                containerColor = Ink.Surface,
+                title = { Text(t("Remove local folder?", "¿Quitar carpeta local?")) },
+                text = {
+                    Text(
+                        t(
+                            "Stops scanning \"${targetFolder.displayName}\" on refresh and removes its books from Dandelion Reader. Your original files on disk are never deleted and reading progress is kept.",
+                            "Deja de escanear \"${targetFolder.displayName}\" al actualizar y quita sus libros de Dandelion Reader. Tus archivos originales nunca se eliminan y tu progreso de lectura se conserva.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmRemoveBookFolder = null
+                        onRemoveBookFolder(targetFolder.id)
+                    }) { Text(t("Remove", "Quitar"), color = Ink.Error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmRemoveBookFolder = null }) { Text(t("Cancel", "Cancelar")) }
+                },
+            )
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@Composable
+internal fun DesktopSettingsEyebrow(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text.uppercase(),
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.85.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Ink.Muted.copy(alpha = 0.82f),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DesktopSettingsPaneHeader(title: String, subtitle: String) {
+    Text(title, style = MaterialTheme.typography.headlineMedium, color = Ink.Text)
+    Spacer(Modifier.height(4.dp))
+    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+    HorizontalDivider(Modifier.padding(top = 16.dp, bottom = 20.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+}
+
+@Composable
+private fun DesktopSettingsRailItem(
+    label: String,
+    subtitle: String,
+    icon: ImageVector,
+    selected: Boolean,
+    accentSubtitle: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val bg = when {
+        selected -> Ink.Surface.copy(alpha = 0.82f)
+        hovered -> Ink.Surface.copy(alpha = 0.40f)
+        else -> Color.Transparent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .hoverable(interactionSource)
+            .background(bg)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(end = 14.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .height(26.dp)
+                .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
+                .background(if (selected) Ink.Accent else Color.Transparent),
+        )
+        Spacer(Modifier.width(14.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) Ink.Accent else Ink.Muted,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) Ink.Text else Ink.Text.copy(alpha = 0.86f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (accentSubtitle) Ink.Accent else Ink.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopEditorialSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val ruleColor by animateColorAsState(
+        targetValue = if (focused) Ink.Accent else Ink.Line.copy(alpha = 0.7f),
+        animationSpec = tween(140),
+        label = "settingsSearchRule",
+    )
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Symbols.Search, null, tint = if (focused) Ink.Accent else Ink.Muted, modifier = Modifier.size(15.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text(placeholder, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = Ink.Text),
+                    cursorBrush = SolidColor(Ink.Accent),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRemoveBookFolder = null
-                    onRemoveBookFolder(folder.id)
-                }) { Text(t("Remove", "Quitar"), color = Ink.Error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmRemoveBookFolder = null }) { Text(t("Cancel", "Cancelar")) }
-            },
-        )
+            }
+            if (value.isNotEmpty()) {
+                Icon(
+                    Symbols.Close,
+                    contentDescription = t("Clear search", "Limpiar búsqueda"),
+                    tint = Ink.Muted,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onValueChange("") },
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(if (focused) 1.2.dp else 0.75.dp).background(ruleColor))
     }
+}
+
+@Composable
+internal fun DesktopConnectionStatusRow(
+    title: String,
+    subtitle: String,
+    connected: Boolean,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = if (connected) Ink.Accent else Ink.Muted, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (connected) Ink.Accent else Ink.Muted.copy(alpha = 0.45f)),
+                )
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ink.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Symbols.Forward, null, tint = Ink.Muted, modifier = Modifier.size(15.dp))
+    }
+}
+
+@Composable
+internal fun DesktopBookReadingPreview(
+    mode: ReadingMode,
+    pageTheme: PageTheme,
+    dimming: Float,
+    rtlSpreads: Boolean,
+    miniHud: Boolean,
+) {
+    val (frameBg, pageBg, inkColor) = when (pageTheme) {
+        PageTheme.ORIGINAL -> Triple(Color(0xFF1A1E20), Color(0xFFF3F3EE), Color(0xFF282C2A))
+        PageTheme.SEPIA -> Triple(Color(0xFF241F17), Color(0xFFEBD9B7), Color(0xFF453621))
+        PageTheme.DARK -> Triple(Color(0xFF101314), Color(0xFF1C2224), Color(0xFFCBD3D0))
+        PageTheme.NIGHT -> Triple(Color(0xFF050506), Color(0xFF0A0B0C), Color(0xFFD7C79E))
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(106.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(frameBg)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (mode) {
+            ReadingMode.DOUBLE_PAGE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PreviewBookLeaf(pageBg, inkColor, if (rtlSpreads) "p. 115" else "Ch. IV", 84.dp, 74.dp)
+                    PreviewBookLeaf(pageBg, inkColor, if (rtlSpreads) "Ch. IV" else "p. 115", 84.dp, 74.dp)
+                }
+            }
+            ReadingMode.CONTINUOUS -> {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    PreviewBookLeaf(pageBg, inkColor, "The Quiet Atlas", 104.dp, 54.dp)
+                    Box(Modifier.width(104.dp).height(20.dp).clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)).background(pageBg))
+                }
+            }
+            ReadingMode.PAPER -> {
+                Box(
+                    modifier = Modifier
+                        .width(96.dp)
+                        .height(78.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(pageBg)
+                        .padding(6.dp),
+                ) {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(inkColor.copy(alpha = 0.72f)))
+                            repeat(5) { Box(Modifier.fillMaxWidth(0.9f).height(2.dp).background(inkColor.copy(alpha = 0.35f))) }
+                        }
+                        Box(Modifier.width(0.5.dp).fillMaxHeight().background(Ink.Accent.copy(alpha = 0.55f)))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            repeat(6) { Box(Modifier.fillMaxWidth(0.85f).height(2.dp).background(inkColor.copy(alpha = 0.35f))) }
+                        }
+                    }
+                    Box(Modifier.align(Alignment.Center).fillMaxWidth().height(0.5.dp).background(Ink.Accent.copy(alpha = 0.55f)))
+                }
+            }
+            ReadingMode.BOOK -> {
+                PreviewBookLeaf(pageBg, inkColor, "The Quiet Atlas", 92.dp, 76.dp)
+            }
+        }
+        if (dimming > 0.005f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimming.coerceIn(0f, 0.75f))))
+        }
+        if (miniHud) {
+            Text(
+                text = "114 / 320 · 36% · 22:40",
+                fontSize = 9.5.sp,
+                color = Color(0xCCECEEE8),
+                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewBookLeaf(
+    pageBg: Color,
+    inkColor: Color,
+    heading: String,
+    width: androidx.compose.ui.unit.Dp,
+    height: androidx.compose.ui.unit.Dp,
+) {
+    Column(
+        modifier = Modifier
+            .width(width)
+            .height(height)
+            .clip(RoundedCornerShape(3.dp))
+            .background(pageBg)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(heading, fontFamily = FontFamily.Serif, fontSize = 8.sp, lineHeight = 10.sp, color = inkColor, maxLines = 1)
+        Box(Modifier.fillMaxWidth(0.92f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+        Box(Modifier.fillMaxWidth(0.84f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+        Box(Modifier.fillMaxWidth(0.88f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+        Box(Modifier.fillMaxWidth(0.64f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+    }
+}
+
+@Composable
+internal fun DesktopMangaReadingPreview(
+    mode: MangaReaderMode,
+    background: MangaBackground,
+    dimming: Float,
+    rtlSpreads: Boolean,
+    webtoonSidePadding: Int,
+    miniHud: Boolean,
+) {
+    val palette = LocalAppPalette.current
+    val canvasBg = mangaBackgroundColor(background, palette)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(106.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(canvasBg)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (mode) {
+            MangaReaderMode.WEBTOON -> {
+                val stripWidth = (128f - (webtoonSidePadding.coerceIn(0, 360) / 360f) * 56f).dp
+                Column(
+                    modifier = Modifier.width(stripWidth).fillMaxHeight().background(Color(0xFFF1F2EE)).padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth().weight(1f).background(Color(0xFFD7DCD9)).border(1.dp, Color(0xFF1E2224)))
+                    Box(Modifier.fillMaxWidth().weight(1.3f).background(Color(0xFFC9D0CD)).border(1.dp, Color(0xFF1E2224)))
+                }
+            }
+            MangaReaderMode.DOUBLE_PAGE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PreviewMangaLeaf(if (rtlSpreads) "2" else "1")
+                    PreviewMangaLeaf(if (rtlSpreads) "1" else "2")
+                }
+            }
+            MangaReaderMode.PAGED_RTL -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("←", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                    PreviewMangaLeaf("RTL")
+                }
+            }
+            MangaReaderMode.PAGED_LTR -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PreviewMangaLeaf("LTR")
+                    Text("→", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        if (dimming > 0.005f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimming.coerceIn(0f, 0.75f))))
+        }
+        if (miniHud) {
+            Text(
+                text = "Ch. 142 · 11 / 24 · 22:40",
+                fontSize = 9.5.sp,
+                color = Color(0xCCECEEE8),
+                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewMangaLeaf(badge: String) {
+    Column(
+        modifier = Modifier
+            .width(68.dp)
+            .height(78.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(Color(0xFFF3F3F0))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color(0xFFD9DFDD))
+                .border(1.dp, Color(0xFF1D2022)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(badge, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B3133))
+        }
+        Row(Modifier.fillMaxWidth().weight(1.1f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Box(Modifier.weight(1f).fillMaxHeight().background(Color(0xFFC8D0CD)).border(1.dp, Color(0xFF1D2022)))
+            Box(Modifier.weight(0.75f).fillMaxHeight().background(Color(0xFFDCE1DF)).border(1.dp, Color(0xFF1D2022)))
+        }
+    }
+}
+
+@Composable
+internal fun DesktopSlimSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val thumbOffset by animateDpAsState(targetValue = if (checked) 16.dp else 2.dp)
+    Box(
+        modifier = Modifier
+            .width(36.dp)
+            .height(20.dp)
+            .clip(CircleShape)
+            .background(if (checked) Ink.Accent else Ink.Raised)
+            .border(
+                width = 0.6.dp,
+                color = if (checked) Ink.Accent else Ink.Line,
+                shape = CircleShape,
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(if (checked) Ink.OnAccent else Ink.Muted.copy(alpha = 0.85f)),
+        )
     }
 }
 
@@ -883,11 +1645,15 @@ private fun DesktopModePicker(selected: ReadingMode, onSelect: (ReadingMode) -> 
 
 @Composable
 private fun DesktopPageThemePicker(selected: PageTheme, onSelect: (PageTheme) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
-        Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        PageTheme.entries.forEach { theme ->
+        PageTheme.entries.forEachIndexed { idx, theme ->
             val active = theme == selected
             val fill = when (theme) {
                 PageTheme.ORIGINAL -> Color(0xFFF3F3EE)
@@ -899,17 +1665,26 @@ private fun DesktopPageThemePicker(selected: PageTheme, onSelect: (PageTheme) ->
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (active) Ink.Accent.copy(alpha = 0.15f) else Color.Transparent)
+                    .fillMaxHeight()
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { onSelect(theme) }
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(15.dp).clip(CircleShape).background(fill).border(1.2.dp, ring, CircleShape))
-                    Spacer(Modifier.height(4.dp))
-                    Text(theme.localizedLabel(), style = MaterialTheme.typography.labelSmall, color = if (active) Ink.Accent else Ink.Muted)
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        theme.localizedLabel(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                    )
                 }
+            }
+            if (idx < PageTheme.entries.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
@@ -917,21 +1692,26 @@ private fun DesktopPageThemePicker(selected: PageTheme, onSelect: (PageTheme) ->
 
 @Composable
 private fun DesktopAppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
-        Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        AppTheme.entries.forEach { theme ->
+        AppTheme.entries.forEachIndexed { idx, theme ->
             val active = theme == selected
             val p = paletteFor(theme)
             val ring = if (active) Ink.Accent else p.line
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (active) Ink.Accent.copy(alpha = 0.15f) else Color.Transparent)
+                    .fillMaxHeight()
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .pointerHoverIcon(PointerIcon.Hand)
                     .clickable { onSelect(theme) }
-                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -945,11 +1725,15 @@ private fun DesktopAppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Un
                     Text(
                         theme.localizedLabel(),
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (active) Ink.Accent else Ink.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            if (idx < AppTheme.entries.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
@@ -960,15 +1744,16 @@ internal fun DesktopSettingsSwitchRow(title: String, subtitle: String, checked: 
     Row(
         Modifier
             .fillMaxWidth()
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable { onChange(!checked) }
-            .padding(vertical = 8.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ink.Muted)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        DesktopSlimSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 

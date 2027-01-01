@@ -1,5 +1,6 @@
 package app.dandelion.reader.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
@@ -22,22 +24,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -491,6 +498,393 @@ private fun EditLocalBookMetadataDialog(
     )
 }
 
+internal data class AndroidSettingsSearchHit(
+    val sectionKey: String,
+    val title: String,
+    val groupLabel: String,
+    val keywords: String,
+)
+
+/**
+ * Full-screen Editorial Folio Settings Hub & drill-down container for Android (Proposal A).
+ * Uses calm typography, flat rows, and 0.5dp hairlines — zero boxed cards or pill badges.
+ */
+@Composable
+internal fun AndroidSettingsScaffold(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    PredictiveBackContainer(onBack = onBack) {
+        Surface(Modifier.fillMaxSize(), color = Ink.Background, contentColor = Ink.Text) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 20.dp, top = 6.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Symbols.Back, t("Back", "Atrás"), tint = Ink.Text, modifier = Modifier.size(21.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Ink.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.48f), thickness = 0.5.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp)
+                        .padding(top = 16.dp, bottom = 32.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AndroidSettingsEyebrow(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text.uppercase(),
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.85.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Ink.Muted.copy(alpha = 0.84f),
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun AndroidSettingsHubRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accentSubtitle: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Ink.Accent, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = Ink.Text)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (accentSubtitle) Ink.Accent else Ink.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(Symbols.Forward, null, tint = Ink.Muted, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+internal fun AndroidSettingsSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val ruleColor by animateColorAsState(
+        targetValue = if (focused) Ink.Accent else Ink.Line.copy(alpha = 0.7f),
+        animationSpec = tween(140),
+        label = "androidSettingsSearchRule",
+    )
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Symbols.Search, null, tint = if (focused) Ink.Accent else Ink.Muted, modifier = Modifier.size(17.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = Ink.Muted)
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.Text),
+                    cursorBrush = SolidColor(Ink.Accent),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+                )
+            }
+            if (value.isNotEmpty()) {
+                Icon(
+                    Symbols.Close,
+                    contentDescription = t("Clear search", "Limpiar búsqueda"),
+                    tint = Ink.Muted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable { onValueChange("") },
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(if (focused) 1.2.dp else 0.75.dp).background(ruleColor))
+    }
+}
+
+@Composable
+internal fun AndroidDimmingControlRow(
+    dimming: Float,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..0.75f,
+    onDimmingChange: (Float) -> Unit,
+    onDimmingFinished: (() -> Unit)? = null,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                t("Brightness dimming", "Atenuación de brillo"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ink.Text,
+                modifier = Modifier.weight(1f),
+            )
+            if (dimming > 0.005f) {
+                Text(
+                    t("Reset", "Restablecer"),
+                    color = Ink.Muted,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable {
+                            onDimmingChange(0f)
+                            onDimmingFinished?.invoke()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                "${(dimming * 100).roundToInt()}%",
+                color = Ink.Accent,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+        Slider(
+            value = dimming,
+            onValueChange = onDimmingChange,
+            onValueChangeFinished = onDimmingFinished,
+            valueRange = valueRange,
+        )
+    }
+}
+
+@Composable
+internal fun AndroidBookReadingPreview(
+    mode: ReadingMode,
+    pageTheme: PageTheme,
+    dimming: Float,
+    rtlSpreads: Boolean,
+    miniHud: Boolean,
+) {
+    val (frameBg, pageBg, inkColor) = when (pageTheme) {
+        PageTheme.ORIGINAL -> Triple(Color(0xFF1A1E20), Color(0xFFF3F3EE), Color(0xFF282C2A))
+        PageTheme.SEPIA -> Triple(Color(0xFF241F17), Color(0xFFEBD9B7), Color(0xFF453621))
+        PageTheme.DARK -> Triple(Color(0xFF101314), Color(0xFF1C2224), Color(0xFFCBD3D0))
+        PageTheme.NIGHT -> Triple(Color(0xFF050506), Color(0xFF0A0B0C), Color(0xFFD7C79E))
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(98.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(frameBg)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (mode) {
+            ReadingMode.DOUBLE_PAGE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AndroidPreviewBookLeaf(pageBg, inkColor, if (rtlSpreads) "p. 115" else "Ch. IV", 76.dp, 68.dp)
+                    AndroidPreviewBookLeaf(pageBg, inkColor, if (rtlSpreads) "Ch. IV" else "p. 115", 76.dp, 68.dp)
+                }
+            }
+            ReadingMode.CONTINUOUS -> {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    AndroidPreviewBookLeaf(pageBg, inkColor, "The Quiet Atlas", 98.dp, 50.dp)
+                    Box(Modifier.width(98.dp).height(18.dp).clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)).background(pageBg))
+                }
+            }
+            ReadingMode.PAPER -> {
+                Box(
+                    modifier = Modifier
+                        .width(88.dp)
+                        .height(72.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(pageBg)
+                        .padding(6.dp),
+                ) {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(inkColor.copy(alpha = 0.72f)))
+                            repeat(5) { Box(Modifier.fillMaxWidth(0.9f).height(2.dp).background(inkColor.copy(alpha = 0.35f))) }
+                        }
+                        Box(Modifier.width(0.5.dp).fillMaxHeight().background(Ink.Accent.copy(alpha = 0.55f)))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(6) { Box(Modifier.fillMaxWidth(0.85f).height(2.dp).background(inkColor.copy(alpha = 0.35f))) }
+                        }
+                    }
+                    Box(Modifier.align(Alignment.Center).fillMaxWidth().height(0.5.dp).background(Ink.Accent.copy(alpha = 0.55f)))
+                }
+            }
+            ReadingMode.BOOK -> {
+                AndroidPreviewBookLeaf(pageBg, inkColor, "The Quiet Atlas", 86.dp, 70.dp)
+            }
+        }
+        if (dimming > 0.005f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimming.coerceIn(0f, 0.75f))))
+        }
+        if (miniHud) {
+            Text(
+                text = "114 / 320 · 36% · 22:40",
+                fontSize = 9.sp,
+                color = Color(0xCCECEEE8),
+                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AndroidPreviewBookLeaf(
+    pageBg: Color,
+    inkColor: Color,
+    heading: String,
+    width: Dp,
+    height: Dp,
+) {
+    Column(
+        modifier = Modifier
+            .width(width)
+            .height(height)
+            .clip(RoundedCornerShape(3.dp))
+            .background(pageBg)
+            .padding(horizontal = 7.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(heading, fontFamily = FontFamily.Serif, fontSize = 7.5.sp, lineHeight = 9.sp, color = inkColor, maxLines = 1)
+        Box(Modifier.fillMaxWidth(0.92f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+        Box(Modifier.fillMaxWidth(0.84f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+        Box(Modifier.fillMaxWidth(0.88f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+        Box(Modifier.fillMaxWidth(0.64f).height(2.dp).clip(CircleShape).background(inkColor.copy(alpha = 0.42f)))
+    }
+}
+
+@Composable
+internal fun AndroidMangaReadingPreview(
+    mode: MangaReaderMode,
+    background: MangaBackground,
+    dimming: Float,
+    rtlSpreads: Boolean,
+    miniHud: Boolean,
+) {
+    val canvasBg = when (background) {
+        MangaBackground.INK -> Ink.Background
+        MangaBackground.DARK_INK -> Color(0xFF0D1011)
+        MangaBackground.BLACK -> Color.Black
+        MangaBackground.GRAY -> Color(0xFF1E2224)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(98.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(canvasBg)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (mode) {
+            MangaReaderMode.WEBTOON -> {
+                Column(
+                    modifier = Modifier.width(88.dp).fillMaxHeight().background(Color(0xFFF1F2EE)).padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth().weight(1f).background(Color(0xFFD7DCD9)).border(1.dp, Color(0xFF1E2224)))
+                    Box(Modifier.fillMaxWidth().weight(1.3f).background(Color(0xFFC9D0CD)).border(1.dp, Color(0xFF1E2224)))
+                }
+            }
+            MangaReaderMode.DOUBLE_PAGE -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AndroidPreviewMangaLeaf(if (rtlSpreads) "2" else "1")
+                    AndroidPreviewMangaLeaf(if (rtlSpreads) "1" else "2")
+                }
+            }
+            MangaReaderMode.PAGED_RTL -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("←", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                    AndroidPreviewMangaLeaf("RTL")
+                }
+            }
+            MangaReaderMode.PAGED_LTR -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AndroidPreviewMangaLeaf("LTR")
+                    Text("→", color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        if (dimming > 0.005f) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dimming.coerceIn(0f, 0.75f))))
+        }
+        if (miniHud) {
+            Text(
+                text = "Ch. 142 · 11 / 24 · 22:40",
+                fontSize = 9.sp,
+                color = Color(0xCCECEEE8),
+                modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AndroidPreviewMangaLeaf(badge: String) {
+    Column(
+        modifier = Modifier
+            .width(62.dp)
+            .height(72.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(Color(0xFFF3F3F0))
+            .padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color(0xFFD9DFDD))
+                .border(1.dp, Color(0xFF1D2022)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(badge, fontSize = 7.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B3133))
+        }
+        Row(Modifier.fillMaxWidth().weight(1.1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(Modifier.weight(1f).fillMaxHeight().background(Color(0xFFC8D0CD)).border(1.dp, Color(0xFF1D2022)))
+            Box(Modifier.weight(0.75f).fillMaxHeight().background(Color(0xFFDCE1DF)).border(1.dp, Color(0xFF1D2022)))
+        }
+    }
+}
+
 @Composable
 fun SettingsSheet(
     vm: LibraryViewModel,
@@ -509,239 +903,372 @@ fun SettingsSheet(
     val shelfmarkConnection by shelfmarkVm.connection.collectAsStateWithLifecycle()
     val shelfmarkSources by shelfmarkVm.sources.collectAsStateWithLifecycle()
     val openRouterConfig by vm.openRouterConfig.collectAsStateWithLifecycle()
+    val updater = (LocalContext.current.applicationContext as? DandelionApplication)?.appUpdater
+    val updateState = updater?.state?.collectAsStateWithLifecycle()?.value ?: AppUpdateState.Idle
+    val lang = LocalAppLanguage.current
+
+    var activeSection by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var confirmRemoveAll by remember { mutableStateOf(false) }
     var confirmRemoveFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
     var showOpenRouterSheet by rememberSaveable { mutableStateOf(false) }
 
-    ReaderSheet(dismiss) {
-        Text(t("Book settings", "Ajustes de libros"), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 26.dp)) {
-            SectionLabel(t("Reading", "Lectura"), topPadding = 16.dp)
-            Text(t("Default reading mode", "Modo de lectura predeterminado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            ModePicker(preferences.mode, vm::mode)
+    val searchCatalog = remember(lang) {
+        listOf(
+            AndroidSettingsSearchHit("reading", tr("Default reading mode & page appearance", "Modo de lectura y aspecto de página", lang), tr("Reading", "Lectura", lang), "mode continuous paged paper double sepia dark night"),
+            AndroidSettingsSearchHit("reading", tr("Brightness dimming, tap zones & crop margins", "Brillo, zonas táctiles y recorte de márgenes", lang), tr("Reading", "Lectura", lang), "brightness dimming tap zones crop margins double landscape rtl awake"),
+            AndroidSettingsSearchHit("sources", tr("Local files, watched folders & rescan", "Archivos locales, carpetas y reescaneo", lang), tr("Local files & sources", "Archivos y fuentes", lang), "local book folder import pdf epub rescan"),
+            AndroidSettingsSearchHit("sources", tr("Calibre-Web, Shelfmark & downloads", "Calibre-Web, Shelfmark y descargas", lang), tr("Local files & sources", "Archivos y fuentes", lang), "calibre opds shelfmark server remove downloads"),
+            AndroidSettingsSearchHit("ai", tr("OpenRouter AI Assistant & model", "Asistente IA OpenRouter y modelo", lang), tr("AI Assistant", "Asistente IA", lang), "ai openrouter api key model claude gemini python web"),
+            AndroidSettingsSearchHit("appearance", tr("App theme, language & mini-HUD", "Tema de la app, idioma y mini-HUD", lang), tr("Appearance & HUD", "Apariencia y HUD", lang), "theme green purple oled dark ocean light language english español volume keys hud haptic"),
+            AndroidSettingsSearchHit("updates", tr("Check for updates & version info", "Buscar actualizaciones y versión", lang), tr("Updates & about", "Actualizaciones", lang), "update github release version about"),
+        )
+    }
 
-            Spacer(Modifier.height(16.dp))
-            Text(t("Page appearance", "Aspecto de página"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            PageThemePicker(preferences.pageTheme, vm::pageTheme)
+    val currentTitle = when (activeSection) {
+        "reading" -> t("Reading", "Lectura")
+        "sources" -> t("Local files & sources", "Archivos y fuentes")
+        "ai" -> t("AI Assistant", "Asistente IA")
+        "appearance" -> t("Appearance & HUD", "Apariencia y HUD")
+        "updates" -> t("Updates & about", "Actualizaciones")
+        else -> t("Book settings", "Ajustes de libros")
+    }
 
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Brightness dimming", "Atenuación de brillo"), style = MaterialTheme.typography.bodyMedium, color = Ink.Text, modifier = Modifier.weight(1f))
-                Text("${(preferences.pdfDimming * 100).roundToInt()}%", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Slider(
-                value = preferences.pdfDimming,
-                onValueChange = vm::pdfDimming,
-                valueRange = 0f..0.75f,
-            )
-
-            Spacer(Modifier.height(4.dp))
-            ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), preferences.pdfTapZones, vm::pdfTapZones)
-            ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), preferences.cropMargins, vm::cropMargins)
-            ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), preferences.pdfDoublePageLandscape, vm::pdfDoublePageLandscape)
-            if (preferences.mode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageLandscape) {
-                ReaderSettingsSwitchRow(t("Right-to-left spreads", "Doble página de derecha a izquierda"), t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"), preferences.pdfDoublePageRtl, vm::pdfDoublePageRtl)
-            }
-            ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), preferences.keepAwake, vm::keepAwake)
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenStats)
-                    .padding(vertical = 14.dp),
-            ) {
-                if (stats.total > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        StatCell(stats.total.toString(), t("Books", "Libros"), Modifier.weight(1f))
-                        StatCell(stats.reading.toString(), t("Reading", "Leyendo"), Modifier.weight(1f))
-                        StatCell(stats.finished.toString(), t("Finished", "Terminados"), Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
-                    Spacer(Modifier.width(10.dp))
-                    val historyHint = when {
-                        history.totalDurationMs > 0L && history.streakDays > 0 ->
-                            t(
-                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
-                                "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
-                            )
-                        history.totalDurationMs > 0L ->
-                            t(
-                                "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
-                                "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
-                            )
-                        else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
-                    }
-                    Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
-                }
-            }
-            HorizontalDivider(color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
-
-            SectionLabel(t("Local files & folders", "Archivos y carpetas locales"))
-            if (localFolders.isEmpty()) {
-                Text(
-                    t(
-                        "Import individual PDF or EPUB files, or add a folder to scan subfolders automatically when pulling down to refresh.",
-                        "Importa archivos PDF o EPUB individuales, o añade una carpeta para escanear subcarpetas automáticamente al deslizar para actualizar.",
-                    ),
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.bodySmall,
+    AndroidSettingsScaffold(
+        title = currentTitle,
+        onBack = {
+            if (activeSection != null) activeSection = null else dismiss()
+        },
+    ) {
+        when (activeSection) {
+            null -> {
+                AndroidSettingsSearchField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = t("Search settings…", "Buscar ajustes…"),
                 )
-                Spacer(Modifier.height(4.dp))
-            } else {
-                val lang = LocalAppLanguage.current
-                localFolders.forEach { folder ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Symbols.Folder, null, Modifier.size(19.dp), tint = Ink.Accent)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                folder.displayName,
-                                color = Ink.Text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val countText = LocalFolderSupport.formatBookCount(folder.bookCount, lang)
-                            val subtitle = folder.lastError
-                                ?: listOf(countText, folder.pathLabel).filter { it.isNotBlank() }.joinToString(" · ")
-                            Text(
-                                subtitle,
-                                color = if (folder.lastError != null) Ink.Error else Ink.Muted,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(onClick = { confirmRemoveFolder = folder }) {
-                            Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), Modifier.size(18.dp), tint = Ink.Muted)
-                        }
-                    }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = .5f), thickness = .5.dp)
-            }
-            ActionRow(
-                t("Import local book", "Importar libro local"),
-                Symbols.File,
-                t("Open PDF or EPUB files from this device", "Abre archivos PDF o EPUB desde este dispositivo"),
-            ) { onOpenLocalPdf() }
-            ActionRow(
-                t("Add local folder", "Añadir carpeta local"),
-                Symbols.FolderAdd,
-                t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
-            ) { onAddLocalFolder() }
-            if (localFolders.isNotEmpty()) {
-                ActionRow(
-                    t("Rescan local folders", "Reescanear carpetas locales"),
-                    Symbols.Refresh,
-                    t("Also runs when pulling down in Library", "También se ejecuta al deslizar en la Biblioteca"),
-                ) { dismiss(); vm.rescanLocalFolders() }
-            }
+                Spacer(Modifier.height(14.dp))
 
-            SectionLabel(t("Library & sources", "Biblioteca y fuentes"))
-            if (connection == null) {
-                Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(4.dp))
-                ActionRow(t("Connect Calibre-Web", "Conectar Calibre-Web"), Symbols.Server) { dismiss(); vm.addServer(true) }
-            } else {
-                if (servers.size > 1) {
-                    servers.forEach { server ->
-                        val active = server.id == connection?.id
-                        Row(
-                            Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val routeHint = if (server.allRoutes.size > 1) t("${server.endpoint} · ${server.allRoutes.size} routes", "${server.endpoint} · ${server.allRoutes.size} rutas") else server.endpoint
-                                Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val trimmed = searchQuery.trim()
+                if (trimmed.isNotEmpty()) {
+                    val needle = normalizeSearch(trimmed)
+                    val hits = searchCatalog.filter { normalizeSearch("${it.title} ${it.groupLabel} ${it.keywords}").contains(needle) }
+                    if (hits.isEmpty()) {
+                        Text(
+                            t("No settings matching \"$trimmed\"", "No hay ajustes que coincidan con «$trimmed»"),
+                            color = Ink.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    } else {
+                        hits.forEachIndexed { idx, hit ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        activeSection = hit.sectionKey
+                                        searchQuery = ""
+                                    }
+                                    .padding(vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(hit.title, style = MaterialTheme.typography.bodyMedium, color = Ink.Text)
+                                    Text(hit.groupLabel, style = MaterialTheme.typography.bodySmall, color = Ink.Accent)
+                                }
+                                Icon(Symbols.Forward, null, tint = Ink.Muted, modifier = Modifier.size(16.dp))
                             }
-                            if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
+                            if (idx < hits.lastIndex) {
+                                HorizontalDivider(color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+                            }
                         }
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line)
                 } else {
-                    Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                    val endpointLine = connection?.let { c ->
-                        if (c.allRoutes.size > 1) t("${c.endpoint} · ${c.allRoutes.size} routes", "${c.endpoint} · ${c.allRoutes.size} rutas") else c.endpoint
-                    }.orEmpty()
-                    Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    if (!connection?.username.isNullOrBlank()) {
-                        Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    // Calm hairline-framed Reading Snapshot (zero heavy box)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenStats)
+                            .padding(vertical = 10.dp),
+                    ) {
+                        if (stats.total > 0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                StatCell(stats.total.toString(), t("Books", "Libros"), Modifier.weight(1f))
+                                StatCell(stats.reading.toString(), t("Reading", "Leyendo"), Modifier.weight(1f))
+                                StatCell(stats.finished.toString(), t("Finished", "Terminados"), Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
+                            Spacer(Modifier.width(10.dp))
+                            val historyHint = when {
+                                history.totalDurationMs > 0L && history.streakDays > 0 ->
+                                    t(
+                                        "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
+                                        "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
+                                    )
+                                history.totalDurationMs > 0L ->
+                                    t(
+                                        "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
+                                        "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
+                                    )
+                                else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
+                            }
+                            Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
+                        }
                     }
-                }
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.48f), thickness = 0.5.dp)
 
-                ActionRow(t("Edit Calibre-Web server", "Editar servidor Calibre-Web"), Symbols.Server) { dismiss(); vm.editConnection(true) }
-                ActionRow(t("Add Calibre-Web server", "Añadir servidor Calibre-Web"), Symbols.Add) { dismiss(); vm.addServer(true) }
+                    val readingSub = buildList {
+                        add(preferences.mode.localizedLabel())
+                        add(preferences.pageTheme.localizedLabel())
+                        if (preferences.pdfDimming > 0.005f) add("${(preferences.pdfDimming * 100).roundToInt()}%")
+                    }.joinToString(" · ")
+                    val sourcesSub = buildList {
+                        if (localFolders.isNotEmpty()) add(if (localFolders.size == 1) t("1 folder", "1 carpeta") else t("${localFolders.size} folders", "${localFolders.size} carpetas"))
+                        connection?.displayName?.let(::add)
+                        shelfmarkConnection?.displayName?.let(::add)
+                        if (isEmpty()) add(t("Local files, Calibre-Web & Shelfmark", "Archivos locales, Calibre-Web y Shelfmark"))
+                    }.joinToString(" · ")
+                    val aiSub = if (openRouterConfig.isConfigured) openRouterConfig.displayModel else t("Not configured", "Sin configurar")
+                    val appearanceSub = "${preferences.appTheme.localizedLabel()} · ${preferences.appLanguage.nativeLabel}"
+                    val updateSub = when (updateState) {
+                        is AppUpdateState.UpdateAvailable -> t("v${updateState.release.version} available", "v${updateState.release.version} disponible")
+                        is AppUpdateState.Downloading -> t("Downloading…", "Descargando…")
+                        else -> "v${BuildConfig.VERSION_NAME} · ${t("Check for updates", "Buscar actualizaciones")}"
+                    }
+
+                    AndroidSettingsHubRow(Symbols.Book, t("Reading", "Lectura"), readingSub) { activeSection = "reading" }
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.38f), thickness = 0.5.dp)
+                    AndroidSettingsHubRow(Symbols.Folder, t("Local files & sources", "Archivos y fuentes"), sourcesSub) { activeSection = "sources" }
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.38f), thickness = 0.5.dp)
+                    AndroidSettingsHubRow(Symbols.Sparkle, t("AI Assistant", "Asistente IA"), aiSub, accentSubtitle = openRouterConfig.isConfigured) { activeSection = "ai" }
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.38f), thickness = 0.5.dp)
+                    AndroidSettingsHubRow(Symbols.Contrast, t("Appearance & HUD", "Apariencia y HUD"), appearanceSub) { activeSection = "appearance" }
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.38f), thickness = 0.5.dp)
+                    AndroidSettingsHubRow(Symbols.CloudUpdate, t("Updates & about", "Actualizaciones"), updateSub, accentSubtitle = updateState is AppUpdateState.UpdateAvailable) { activeSection = "updates" }
+                }
             }
 
-            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = .45f), thickness = .5.dp)
-            if (shelfmarkConnection == null) {
-                ActionRow(
-                    t("Connect Shelfmark", "Conectar Shelfmark"),
-                    Symbols.Browse,
-                    t("Search and send books straight to Calibre-Web-Automated", "Busca y envía libros directamente a Calibre-Web-Automated"),
-                ) { dismiss(); shelfmarkVm.editConnection(true) }
-            } else {
-                Text(shelfmarkConnection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                Text(shelfmarkConnection?.normalizedEndpoint.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                if (shelfmarkSources.isNotEmpty()) {
+            "reading" -> {
+                AndroidBookReadingPreview(
+                    mode = preferences.mode,
+                    pageTheme = preferences.pageTheme,
+                    dimming = preferences.pdfDimming,
+                    rtlSpreads = preferences.pdfDoublePageRtl,
+                    miniHud = preferences.readerMiniHud,
+                )
+                Spacer(Modifier.height(20.dp))
+                AndroidSettingsEyebrow(t("Default reading mode", "Modo de lectura predeterminado"))
+                Spacer(Modifier.height(8.dp))
+                ModePicker(preferences.mode, vm::mode)
+
+                Spacer(Modifier.height(20.dp))
+                AndroidSettingsEyebrow(t("Page appearance", "Aspecto de página"))
+                Spacer(Modifier.height(8.dp))
+                PageThemePicker(preferences.pageTheme, vm::pageTheme)
+
+                Spacer(Modifier.height(20.dp))
+                AndroidDimmingControlRow(
+                    dimming = preferences.pdfDimming,
+                    onDimmingChange = vm::pdfDimming,
+                )
+
+                HorizontalDivider(Modifier.padding(vertical = 14.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+                AndroidSettingsEyebrow(t("Behavior & comfort", "Comportamiento y comodidad"))
+                Spacer(Modifier.height(4.dp))
+                ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), preferences.pdfTapZones, vm::pdfTapZones)
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Crop white margins", "Recortar márgenes blancos"), t("Trim empty page borders while reading", "Recorta los bordes vacíos de la página al leer"), preferences.cropMargins, vm::cropMargins)
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), preferences.pdfDoublePageLandscape, vm::pdfDoublePageLandscape)
+                if (preferences.mode == ReadingMode.DOUBLE_PAGE || preferences.pdfDoublePageLandscape) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                    ReaderSettingsSwitchRow(t("Right-to-left spreads", "Doble página de derecha a izquierda"), t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"), preferences.pdfDoublePageRtl, vm::pdfDoublePageRtl)
+                }
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), preferences.keepAwake, vm::keepAwake)
+            }
+
+            "sources" -> {
+                AndroidSettingsEyebrow(t("Local files & folders", "Archivos y carpetas locales"))
+                Spacer(Modifier.height(8.dp))
+                if (localFolders.isEmpty()) {
                     Text(
-                        shelfmarkSources.joinToString(" · ") { it.displayName },
-                        color = Ink.Accent.copy(alpha = .9f),
+                        t(
+                            "Import individual PDF or EPUB files, or add a folder to scan subfolders automatically when pulling down to refresh.",
+                            "Importa archivos PDF o EPUB individuales, o añade una carpeta para escanear subcarpetas automáticamente al deslizar para actualizar.",
+                        ),
+                        color = Ink.Muted,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    Spacer(Modifier.height(6.dp))
+                } else {
+                    localFolders.forEachIndexed { idx, folder ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Symbols.Folder, null, Modifier.size(19.dp), tint = Ink.Accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(folder.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val countText = LocalFolderSupport.formatBookCount(folder.bookCount, lang)
+                                val subtitle = folder.lastError ?: listOf(countText, folder.pathLabel).filter { it.isNotBlank() }.joinToString(" · ")
+                                Text(subtitle, color = if (folder.lastError != null) Ink.Error else Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { confirmRemoveFolder = folder }) {
+                                Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), Modifier.size(18.dp), tint = Ink.Muted)
+                            }
+                        }
+                        if (idx < localFolders.lastIndex) {
+                            HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
                 }
-                ActionRow(t("Edit Shelfmark", "Editar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+                ActionRow(
+                    t("Import local book", "Importar libro local"),
+                    Symbols.File,
+                    t("Open PDF or EPUB files from this device", "Abre archivos PDF o EPUB desde este dispositivo"),
+                ) { onOpenLocalPdf() }
+                ActionRow(
+                    t("Add local folder", "Añadir carpeta local"),
+                    Symbols.FolderAdd,
+                    t("Scan a folder and subfolders for PDFs & EPUBs", "Escanea una carpeta y subcarpetas con PDF y EPUB"),
+                ) { onAddLocalFolder() }
+                if (localFolders.isNotEmpty()) {
+                    ActionRow(
+                        t("Rescan local folders", "Reescanear carpetas locales"),
+                        Symbols.Refresh,
+                        t("Also runs when pulling down in Library", "También se ejecuta al deslizar en la Biblioteca"),
+                    ) { dismiss(); vm.rescanLocalFolders() }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+
+                AndroidSettingsEyebrow(t("Library & sources", "Biblioteca y fuentes"))
+                Spacer(Modifier.height(10.dp))
+                if (connection == null) {
+                    Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    ActionRow(t("Connect Calibre-Web", "Conectar Calibre-Web"), Symbols.Server) { dismiss(); vm.addServer(true) }
+                } else {
+                    if (servers.size > 1) {
+                        servers.forEach { server ->
+                            val active = server.id == connection?.id
+                            Row(
+                                Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val routeHint = if (server.allRoutes.size > 1) t("${server.endpoint} · ${server.allRoutes.size} routes", "${server.endpoint} · ${server.allRoutes.size} rutas") else server.endpoint
+                                    Text(routeHint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
+                            }
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Ink.Accent))
+                            Text(connection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        val endpointLine = connection?.let { c ->
+                            if (c.allRoutes.size > 1) t("${c.endpoint} · ${c.allRoutes.size} routes", "${c.endpoint} · ${c.allRoutes.size} rutas") else c.endpoint
+                        }.orEmpty()
+                        Text(endpointLine, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        if (!connection?.username.isNullOrBlank()) {
+                            Text(connection?.username.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    ActionRow(t("Edit Calibre-Web server", "Editar servidor Calibre-Web"), Symbols.Server) { dismiss(); vm.editConnection(true) }
+                    ActionRow(t("Add Calibre-Web server", "Añadir servidor Calibre-Web"), Symbols.Add) { dismiss(); vm.addServer(true) }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+                if (shelfmarkConnection == null) {
+                    ActionRow(
+                        t("Connect Shelfmark", "Conectar Shelfmark"),
+                        Symbols.Browse,
+                        t("Search and send books straight to Calibre-Web-Automated", "Busca y envía libros directamente a Calibre-Web-Automated"),
+                    ) { dismiss(); shelfmarkVm.editConnection(true) }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Ink.Accent))
+                        Text(shelfmarkConnection?.displayName.orEmpty(), color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(shelfmarkConnection?.normalizedEndpoint.orEmpty(), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (shelfmarkSources.isNotEmpty()) {
+                        Text(shelfmarkSources.joinToString(" · ") { it.displayName }, color = Ink.Accent.copy(alpha = .9f), style = MaterialTheme.typography.bodySmall)
+                    }
+                    ActionRow(t("Edit Shelfmark", "Editar Shelfmark"), Symbols.Browse) { dismiss(); shelfmarkVm.editConnection(true) }
+                }
+
+                if (stats.removableDownloadsCount > 0 && connection != null) {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+                    val noun = if (stats.removableDownloadsCount == 1) t("book", "libro") else t("books", "libros")
+                    ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
+                }
             }
 
-            if (stats.removableDownloadsCount > 0 && connection != null) {
-                val noun = if (stats.removableDownloadsCount == 1) t("book", "libro") else t("books", "libros")
-                ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, "${stats.removableDownloadsCount} $noun · ${formatBytes(stats.removableDownloadsBytes)}") { confirmRemoveAll = true }
+            "ai" -> {
+                AndroidSettingsEyebrow(t("OpenRouter provider", "Proveedor OpenRouter"))
+                Spacer(Modifier.height(10.dp))
+                if (!openRouterConfig.isConfigured) {
+                    Text(
+                        t(
+                            "Explain selected passages, attach native PDF pages, run Python, and search the web via OpenRouter.",
+                            "Explica pasajes seleccionados, adjunta páginas PDF nativas, ejecuta Python y busca en la web con OpenRouter.",
+                        ),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ActionRow(t("Configure OpenRouter", "Configurar OpenRouter"), Symbols.Sparkle) {
+                        showOpenRouterSheet = true
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(Ink.Accent))
+                        Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    ActionRow(t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"), Symbols.Sparkle) {
+                        showOpenRouterSheet = true
+                    }
+                }
             }
 
-            SectionLabel(t("AI Assistant", "Asistente IA"))
-            if (!openRouterConfig.isConfigured) {
-                Text(
-                    t(
-                        "Explain selected passages, attach native PDF pages, run Python, and search the web via OpenRouter",
-                        "Explica pasajes seleccionados, adjunta páginas PDF nativas, ejecuta Python y busca en la web con OpenRouter",
-                    ),
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.bodySmall,
+            "appearance" -> {
+                GlobalAppearanceSection(
+                    prefs = preferences,
+                    onSelectTheme = vm::appTheme,
+                    onSelectLanguage = vm::appLanguage,
+                    onVolumeKeyNav = vm::volumeKeyNavigation,
+                    onReaderMiniHud = vm::readerMiniHud,
+                    onHapticChapterSwipe = vm::hapticChapterSwipe,
                 )
-                Spacer(Modifier.height(4.dp))
-                ActionRow(t("Configure OpenRouter", "Configurar OpenRouter"), Symbols.Sparkle) {
-                    showOpenRouterSheet = true
-                }
-            } else {
-                Text(openRouterConfig.displayModel, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                Text(openRouterConfig.modelSlug, color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                ActionRow(t("Edit OpenRouter model & key", "Editar modelo y clave de OpenRouter"), Symbols.Sparkle) {
-                    showOpenRouterSheet = true
-                }
             }
 
-            GlobalSettingsSection(
-                prefs = preferences,
-                onSelectTheme = vm::appTheme,
-                onSelectLanguage = vm::appLanguage,
-                onVolumeKeyNav = vm::volumeKeyNavigation,
-                onReaderMiniHud = vm::readerMiniHud,
-                onHapticChapterSwipe = vm::hapticChapterSwipe,
-            )
-
-            AboutSettingsSection()
+            "updates" -> {
+                if (updater != null) {
+                    CheckForUpdatesRow(
+                        state = updateState,
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        onCheck = updater::checkForUpdates,
+                        onInstall = updater::downloadAndInstall,
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+                }
+                AboutSettingsSection()
+            }
         }
     }
 
@@ -840,36 +1367,41 @@ fun OpenRouterSettingsSheet(
 
 @Composable
 fun PageThemePicker(selected: PageTheme, onSelect: (PageTheme) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(12.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        PageTheme.entries.forEach { theme ->
+        PageTheme.entries.forEachIndexed { idx, theme ->
             val active = theme == selected
-            Surface(
-                onClick = { onSelect(theme) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = active },
-                shape = RoundedCornerShape(9.dp),
-                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .heightIn(min = 50.dp)
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .clickable(role = Role.Tab) { onSelect(theme) }
+                    .semantics { this.selected = active }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Column(
-                    Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    PageThemeSwatch(theme, active)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        theme.localizedLabel(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) Ink.Accent else Ink.Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                PageThemeSwatch(theme, active)
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    theme.localizedLabel(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) Ink.Accent else Ink.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (idx < PageTheme.entries.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
@@ -892,6 +1424,47 @@ fun PageThemeSwatch(theme: PageTheme, active: Boolean) {
 }
 
 @Composable
+internal fun GlobalAppearanceSection(
+    prefs: AppPreferences,
+    onSelectTheme: (AppTheme) -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit = {},
+    onVolumeKeyNav: (Boolean) -> Unit,
+    onReaderMiniHud: (Boolean) -> Unit,
+    onHapticChapterSwipe: (Boolean) -> Unit,
+) {
+    AndroidSettingsEyebrow(t("App theme", "Tema de la aplicación"))
+    Spacer(Modifier.height(10.dp))
+    AppThemePicker(prefs.appTheme, onSelectTheme)
+    Spacer(Modifier.height(20.dp))
+    AndroidSettingsEyebrow(t("Language", "Idioma"))
+    Spacer(Modifier.height(10.dp))
+    AppLanguagePicker(prefs.appLanguage, onSelectLanguage)
+    HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+    AndroidSettingsEyebrow(t("Controls & HUD", "Controles y HUD"))
+    Spacer(Modifier.height(6.dp))
+    ReaderSettingsSwitchRow(
+        title = t("Volume-key page turning", "Pasar página con los botones de volumen"),
+        subtitle = t("Turn pages or scroll with hardware volume buttons", "Pasa página o desplázate con los botones físicos de volumen"),
+        checked = prefs.volumeKeyNavigation,
+        onCheckedChange = onVolumeKeyNav,
+    )
+    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+    ReaderSettingsSwitchRow(
+        title = t("Always-on mini-HUD", "Mini-HUD siempre visible"),
+        subtitle = t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con página, hora y batería al leer"),
+        checked = prefs.readerMiniHud,
+        onCheckedChange = onReaderMiniHud,
+    )
+    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+    ReaderSettingsSwitchRow(
+        title = t("Haptic feedback on chapter swipe", "Vibración al deslizar capítulos"),
+        subtitle = t("Subtle vibration when swiping a chapter to mark read", "Vibración sutil al deslizar un capítulo para marcarlo como leído"),
+        checked = prefs.hapticChapterSwipe,
+        onCheckedChange = onHapticChapterSwipe,
+    )
+}
+
+@Composable
 fun GlobalSettingsSection(
     prefs: AppPreferences,
     onSelectTheme: (AppTheme) -> Unit,
@@ -901,34 +1474,16 @@ fun GlobalSettingsSection(
     onHapticChapterSwipe: (Boolean) -> Unit,
     updater: AndroidAppUpdater? = (LocalContext.current.applicationContext as? DandelionApplication)?.appUpdater,
 ) {
-    SectionLabel(t("Global settings", "Ajustes globales"))
-    Text(t("App theme", "Tema de la aplicación"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.height(10.dp))
-    AppThemePicker(prefs.appTheme, onSelectTheme)
-    Spacer(Modifier.height(14.dp))
-    Text(t("Language", "Idioma"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.height(10.dp))
-    AppLanguagePicker(prefs.appLanguage, onSelectLanguage)
-    Spacer(Modifier.height(12.dp))
-    ReaderSettingsSwitchRow(
-        title = t("Volume-key page turning", "Pasar página con los botones de volumen"),
-        subtitle = t("Turn pages or scroll with hardware volume buttons", "Pasa página o desplázate con los botones físicos de volumen"),
-        checked = prefs.volumeKeyNavigation,
-        onCheckedChange = onVolumeKeyNav,
-    )
-    ReaderSettingsSwitchRow(
-        title = t("Always-on mini-HUD", "Mini-HUD siempre visible"),
-        subtitle = t("Show subtle page, clock, and battery strip while reading", "Muestra una discreta barra con página, hora y batería al leer"),
-        checked = prefs.readerMiniHud,
-        onCheckedChange = onReaderMiniHud,
-    )
-    ReaderSettingsSwitchRow(
-        title = t("Haptic feedback on chapter swipe", "Vibración al deslizar capítulos"),
-        subtitle = t("Subtle vibration when swiping a chapter to mark read", "Vibración sutil al deslizar un capítulo para marcarlo como leído"),
-        checked = prefs.hapticChapterSwipe,
-        onCheckedChange = onHapticChapterSwipe,
+    GlobalAppearanceSection(
+        prefs = prefs,
+        onSelectTheme = onSelectTheme,
+        onSelectLanguage = onSelectLanguage,
+        onVolumeKeyNav = onVolumeKeyNav,
+        onReaderMiniHud = onReaderMiniHud,
+        onHapticChapterSwipe = onHapticChapterSwipe,
     )
     if (updater != null) {
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
         val updateState by updater.state.collectAsStateWithLifecycle()
         CheckForUpdatesRow(
             state = updateState,
@@ -941,37 +1496,38 @@ fun GlobalSettingsSection(
 
 @Composable
 fun AppLanguagePicker(selected: AppLanguage, onSelect: (AppLanguage) -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(12.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+            .height(IntrinsicSize.Min),
     ) {
-        AppLanguage.entries.forEach { lang ->
+        AppLanguage.entries.forEachIndexed { idx, lang ->
             val active = lang == selected
-            Surface(
-                onClick = { onSelect(lang) },
+            Box(
                 modifier = Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .heightIn(min = 44.dp)
-                    .semantics { this.selected = active },
-                shape = RoundedCornerShape(9.dp),
-                color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                    .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .clickable(role = Role.Tab) { onSelect(lang) }
+                    .semantics { this.selected = active }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        lang.nativeLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (active) Ink.Accent else Ink.Muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    lang.nativeLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) Ink.Accent else Ink.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (idx < AppLanguage.entries.lastIndex) {
+                VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
@@ -1178,45 +1734,57 @@ fun UpdateCloudButton(
 
 @Composable
 fun AboutSettingsSection() {
-    SectionLabel(t("About", "Acerca de"))
-    Text("Dandelion Reader", style = MaterialTheme.typography.bodyMedium)
+    AndroidSettingsEyebrow(t("About", "Acerca de"))
+    Spacer(Modifier.height(8.dp))
+    Text("Dandelion Reader", style = MaterialTheme.typography.titleMedium, color = Ink.Text)
+    Spacer(Modifier.height(3.dp))
     Text(t("Version ${BuildConfig.VERSION_NAME}", "Versión ${BuildConfig.VERSION_NAME}"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 fun AppThemePicker(selected: AppTheme, onSelect: (AppTheme) -> Unit) {
     val rows = remember { AppTheme.entries.chunked(3) }
+    val shape = RoundedCornerShape(8.dp)
     Column(
-        Modifier.fillMaxWidth().background(Ink.Raised, RoundedCornerShape(12.dp)).padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape),
     ) {
-        rows.forEach { rowThemes ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                rowThemes.forEach { theme ->
+        rows.forEachIndexed { rowIdx, rowThemes ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                rowThemes.forEachIndexed { colIdx, theme ->
                     val active = theme == selected
-                    Surface(
-                        onClick = { onSelect(theme) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = active },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = 52.dp)
+                            .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable(role = Role.Tab) { onSelect(theme) }
+                            .semantics { this.selected = active }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Column(
-                            Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            AppThemeSwatch(theme, active)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                theme.localizedLabel(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) Ink.Accent else Ink.Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        AppThemeSwatch(theme, active)
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            theme.localizedLabel(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) Ink.Accent else Ink.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (colIdx < rowThemes.lastIndex) {
+                        VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
                     }
                 }
+            }
+            if (rowIdx < rows.lastIndex) {
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
             }
         }
     }
@@ -1458,48 +2026,96 @@ private fun formatSessionDate(epochMs: Long, lang: AppLanguage): String =
     formatLocalizedRelativeDate(epochMs, includeYear = false, lang = lang)
 
 @Composable
-private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
+internal fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = Ink.Text, style = MaterialTheme.typography.titleMedium)
         Text(label, color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
     }
 }
 
+/**
+ * Uniform hairline-divided selector for ReadingMode:
+ * - 3 modes (EPUB): single 1x3 equal-width row (icon over label) so every option has identical width.
+ * - 4 modes (PDF): balanced 2x2 equal-width grid with internal hairlines and zero stretched orphan rows.
+ */
 @Composable
 fun ModePicker(
     selected: ReadingMode,
     onSelect: (ReadingMode) -> Unit,
     modes: List<ReadingMode> = ReadingMode.entries,
 ) {
-    val rows = remember(modes) { modes.chunked(2) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(Ink.Raised, RoundedCornerShape(12.dp))
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        rows.forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                pair.forEach { mode ->
-                    val active = mode == selected
-                    val icon = when (mode) {
-                        ReadingMode.CONTINUOUS -> Symbols.Continuous
-                        ReadingMode.BOOK -> Symbols.Book
-                        ReadingMode.PAPER -> Symbols.Paper
-                        ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
-                    }
-                    Surface(
-                        onClick = { onSelect(mode) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .semantics { this.selected = active },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (active) Ink.Accent.copy(alpha = .15f) else Ink.Raised,
-                    ) {
+    val shape = RoundedCornerShape(8.dp)
+    if (modes.size <= 3) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape)
+                .height(IntrinsicSize.Min),
+        ) {
+            modes.forEachIndexed { idx, mode ->
+                val active = mode == selected
+                val icon = when (mode) {
+                    ReadingMode.CONTINUOUS -> Symbols.Continuous
+                    ReadingMode.BOOK -> Symbols.Book
+                    ReadingMode.PAPER -> Symbols.Paper
+                    ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 52.dp)
+                        .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable(role = Role.Tab) { onSelect(mode) }
+                        .semantics { this.selected = active }
+                        .padding(horizontal = 6.dp, vertical = 9.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(icon, null, Modifier.size(17.dp), tint = if (active) Ink.Accent else Ink.Muted)
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        mode.localizedLabel(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) Ink.Accent else Ink.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (idx < modes.lastIndex) {
+                    VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                }
+            }
+        }
+    } else {
+        val rows = remember(modes) { modes.chunked(2) }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(0.5.dp, Ink.Line.copy(alpha = 0.65f), shape),
+        ) {
+            rows.forEachIndexed { rowIdx, pair ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    pair.forEachIndexed { colIdx, mode ->
+                        val active = mode == selected
+                        val icon = when (mode) {
+                            ReadingMode.CONTINUOUS -> Symbols.Continuous
+                            ReadingMode.BOOK -> Symbols.Book
+                            ReadingMode.PAPER -> Symbols.Paper
+                            ReadingMode.DOUBLE_PAGE -> Symbols.DoublePage
+                        }
                         Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = 48.dp)
+                                .background(if (active) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable(role = Role.Tab) { onSelect(mode) }
+                                .semantics { this.selected = active }
+                                .padding(horizontal = 10.dp, vertical = 11.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1508,12 +2124,19 @@ fun ModePicker(
                             Text(
                                 mode.localizedLabel(),
                                 style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (active) Ink.Accent else Ink.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        if (colIdx < pair.lastIndex) {
+                            VerticalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        }
                     }
+                }
+                if (rowIdx < rows.lastIndex) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.5f), thickness = 0.5.dp)
                 }
             }
         }
