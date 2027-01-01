@@ -1134,7 +1134,7 @@ fun MangaSettingsSheet(
             AndroidSettingsSearchHit("reading", tr("Fallback reader mode & background", "Modo de lectura y fondo", lang), tr("Reading", "Lectura", lang), "mode webtoon rtl ltr double page background black ink gray"),
             AndroidSettingsSearchHit("reading", tr("Brightness, tap zones, crop & notifications", "Brillo, zonas táctiles, recorte y avisos", lang), tr("Reading", "Lectura", lang), "brightness dimming tap zones crop borders landscape rtl awake incognito chapter notifications"),
             AndroidSettingsSearchHit("sources", tr("Local comic folders & file imports", "Carpetas de cómics locales e importaciones", lang), tr("Local files & sources", "Archivos y fuentes", lang), "local comic folder cbz cbr pdf epub import rescan"),
-            AndroidSettingsSearchHit("sources", tr("Local mode, extension repos, Suwayomi & shelves", "Modo local, repositorios, Suwayomi y estanterías", lang), tr("Local files & sources", "Archivos y fuentes", lang), "local mode mihon tachiyomi extension repo suwayomi server shelf queue download remove"),
+            AndroidSettingsSearchHit("sources", tr("Local mode, extension repos, Suwayomi & shelves", "Modo local, repositorios, Suwayomi y estanterías", lang), tr("Local files & sources", "Archivos y fuentes", lang), "local mode mihon tachiyomi extension repo suwayomi server pull refresh sync update shelf queue download remove"),
             AndroidSettingsSearchHit("appearance", tr("App theme, language, mini-HUD & haptics", "Tema de la app, idioma, mini-HUD y vibración", lang), tr("Appearance & HUD", "Apariencia y HUD", lang), "theme green purple oled dark ocean light language english español volume keys hud haptic"),
             AndroidSettingsSearchHit("updates", tr("Check for updates & version info", "Buscar actualizaciones y versión", lang), tr("Updates & about", "Actualizaciones", lang), "update github release version about"),
         )
@@ -1201,33 +1201,43 @@ fun MangaSettingsSheet(
                         }
                     }
                 } else {
-                    Row(
+                    // Calm hairline-framed Reading Snapshot (aligned 1:1 with Books settings hub)
+                    Column(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
                                 dismiss()
                                 onOpenStats()
                             }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(vertical = 10.dp),
                     ) {
-                        Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
-                        Spacer(Modifier.width(10.dp))
-                        val historyHint = when {
-                            history.totalDurationMs > 0L && history.streakDays > 0 ->
-                                t(
-                                    "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
-                                    "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
-                                )
-                            history.totalDurationMs > 0L ->
-                                t(
-                                    "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
-                                    "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
-                                )
-                            else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
+                        if (ui.allLibraryCount > 0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                StatCell(ui.allLibraryCount.toString(), t("Series", "Series"), Modifier.weight(1f))
+                                StatCell(ui.readingSeriesCount.toString(), t("Reading", "Leyendo"), Modifier.weight(1f))
+                                StatCell(downloadedChapters.size.toString(), t("Downloaded", "Descargados"), Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(12.dp))
                         }
-                        Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Symbols.History, null, Modifier.size(16.dp), tint = Ink.Accent)
+                            Spacer(Modifier.width(10.dp))
+                            val historyHint = when {
+                                history.totalDurationMs > 0L && history.streakDays > 0 ->
+                                    t(
+                                        "${formatReadingDuration(history.totalDurationMs)} read · ${history.streakDays}d streak",
+                                        "${formatReadingDuration(history.totalDurationMs)} de lectura · racha de ${history.streakDays}d",
+                                    )
+                                history.totalDurationMs > 0L ->
+                                    t(
+                                        "${formatReadingDuration(history.totalDurationMs)} read · ${history.totalPagesRead} pages",
+                                        "${formatReadingDuration(history.totalDurationMs)} de lectura · ${history.totalPagesRead} páginas",
+                                    )
+                                else -> t("Reading statistics & history", "Estadísticas e historial de lectura")
+                            }
+                            Text(historyHint, Modifier.weight(1f), color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Symbols.Forward, t("Open reading history", "Abrir historial de lectura"), Modifier.size(15.dp), tint = Ink.Accent)
+                        }
                     }
                     HorizontalDivider(color = Ink.Line.copy(alpha = 0.48f), thickness = 0.5.dp)
 
@@ -1271,7 +1281,9 @@ fun MangaSettingsSheet(
                 )
                 Spacer(Modifier.height(20.dp))
                 AndroidSettingsEyebrow(t("Fallback reader mode", "Modo de lectura alternativo"))
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
+                MangaReaderModePicker(prefs.mangaReaderMode, vm::setDefaultReaderMode)
+                Spacer(Modifier.height(6.dp))
                 Text(
                     t(
                         "Manhwa/Manhua shelves default to Webtoon; Manga defaults to Paged (RTL).",
@@ -1280,8 +1292,6 @@ fun MangaSettingsSheet(
                     color = Ink.Muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Spacer(Modifier.height(10.dp))
-                MangaReaderModePicker(prefs.mangaReaderMode, vm::setDefaultReaderMode)
 
                 Spacer(Modifier.height(20.dp))
                 AndroidSettingsEyebrow(t("Reader background", "Fondo del lector"))
@@ -1299,7 +1309,7 @@ fun MangaSettingsSheet(
                 Spacer(Modifier.height(4.dp))
                 ReaderSettingsSwitchRow(
                     t("Tap zones", "Zonas táctiles"),
-                    t("Tap screen edges to turn pages", "Pulsa los bordes de la pantalla para pasar página"),
+                    t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"),
                     prefs.mangaTapZones,
                     vm::setTapZones,
                 )
@@ -1478,75 +1488,93 @@ fun MangaSettingsSheet(
                     }
                 } else {
                     HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
-                    if (servers.size > 1) {
-                        servers.forEach { server ->
-                            val active = server.id == connection?.id
-                            Row(
-                                Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(server.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (connection == null) {
+                        Text(t("No Suwayomi server connected", "Ningún servidor Suwayomi conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(4.dp))
+                        ActionRow(t("Connect Suwayomi", "Conectar Suwayomi"), Symbols.Server) { dismiss(); vm.addServer(true) }
+                    } else {
+                        if (servers.size > 1) {
+                            servers.forEach { server ->
+                                val active = server.id == connection?.id
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { vm.selectServer(server.id); dismiss() }.padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(server.displayName, color = if (active) Ink.Accent else Ink.Text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(server.endpoint, color = Ink.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
                                 }
-                                if (active) Icon(Symbols.Check, t("Active server", "Servidor activo"), Modifier.size(18.dp), tint = Ink.Accent)
                             }
+                            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(Ink.Accent))
+                                Text(connection!!.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            val routeHint = if (connection!!.allRoutes.size > 1) t("${connection!!.endpoint} · ${connection!!.allRoutes.size} routes", "${connection!!.endpoint} · ${connection!!.allRoutes.size} rutas") else connection!!.endpoint
+                            Text("$routeHint · ${connection!!.authMode.localizedLabel()}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
                         }
-                        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
-                    } else if (connection != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Ink.Accent))
-                            Text(connection!!.displayName, color = Ink.Text, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        val routeHint = if (connection!!.allRoutes.size > 1) t("${connection!!.endpoint} · ${connection!!.allRoutes.size} routes", "${connection!!.endpoint} · ${connection!!.allRoutes.size} rutas") else connection!!.endpoint
-                        Text("$routeHint · ${connection!!.authMode.localizedLabel()}", color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
 
-                    ActionRow(t("Edit Suwayomi server", "Editar servidor Suwayomi"), Symbols.Server) { dismiss(); vm.editConnection(true) }
-                    ActionRow(t("Add Suwayomi server", "Añadir servidor Suwayomi"), Symbols.Add) { dismiss(); vm.addServer(true) }
-                    ActionRow(t("Manage shelves", "Gestionar estanterías"), Symbols.Shelf) { dismiss(); onManageShelves() }
-                    val serverQueueSub = if (serverDownloadStatus.queue.isNotEmpty()) {
-                        t(
-                            "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
-                            "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
+                        ActionRow(t("Edit Suwayomi server", "Editar servidor Suwayomi"), Symbols.Server) { dismiss(); vm.editConnection(true) }
+                        ActionRow(t("Add Suwayomi server", "Añadir servidor Suwayomi"), Symbols.Add) { dismiss(); vm.addServer(true) }
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+                        ReaderSettingsSwitchRow(
+                            title = t("Update Suwayomi on pull to refresh", "Actualizar Suwayomi al deslizar"),
+                            subtitle = if (prefs.mangaPullUpdatesServer) {
+                                t("Updates sources on Suwayomi, then syncs your library", "Actualiza las fuentes en Suwayomi y luego sincroniza tu biblioteca")
+                            } else {
+                                t("Only syncs your library with Suwayomi", "Solo sincroniza tu biblioteca con Suwayomi")
+                            },
+                            checked = prefs.mangaPullUpdatesServer,
+                            onCheckedChange = vm::setPullUpdatesServer,
                         )
-                    } else {
-                        t("Inspect, pause, resume, or clear server downloads", "Revisa, pausa, reanuda o vacía las descargas del servidor")
-                    }
-                    ActionRow(t("Server download queue", "Cola de descargas del servidor"), Symbols.Download, serverQueueSub) {
-                        vm.refreshServerDownloadStatus()
-                        showServerQueue = true
-                    }
-                    val updateScopeSub = if (selectedShelfName != null) {
-                        t(
-                            "Checks \"$selectedShelfName\" shelf on Suwayomi for new chapters",
-                            "Busca nuevos capítulos en la estantería «$selectedShelfName» de Suwayomi",
-                        )
-                    } else {
-                        t(
-                            "Checks your full Suwayomi library for new chapters",
-                            "Busca nuevos capítulos en toda tu biblioteca de Suwayomi",
-                        )
-                    }
-                    ActionRow(t("Trigger server library update", "Actualizar biblioteca en el servidor"), Symbols.Updates, updateScopeSub) {
-                        vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
-                        dismiss()
-                    }
-                    val removeDownloadsSub = when {
-                        downloadedChapters.isNotEmpty() && serverDownloadedCount > 0 ->
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.35f), thickness = 0.5.dp)
+                        ActionRow(t("Manage shelves", "Gestionar estanterías"), Symbols.Shelf) { dismiss(); onManageShelves() }
+                        val serverQueueSub = if (serverDownloadStatus.queue.isNotEmpty()) {
                             t(
-                                "${downloadedChapters.size} on device (${formatBytes(localBytes)}) · $serverDownloadedCount on server",
-                                "${downloadedChapters.size} en el dispositivo (${formatBytes(localBytes)}) · $serverDownloadedCount en el servidor",
+                                "${serverDownloadStatus.queue.size} queued · ${if (serverDownloadStatus.isRunning) "Running" else "Paused"}",
+                                "${serverDownloadStatus.queue.size} en cola · ${if (serverDownloadStatus.isRunning) "En ejecución" else "En pausa"}",
                             )
-                        downloadedChapters.isNotEmpty() ->
-                            if (downloadedChapters.size == 1) t("1 chapter · ${formatBytes(localBytes)} on device", "1 capítulo · ${formatBytes(localBytes)} en el dispositivo")
-                            else t("${downloadedChapters.size} chapters · ${formatBytes(localBytes)} on device", "${downloadedChapters.size} capítulos · ${formatBytes(localBytes)} en el dispositivo")
-                        serverDownloadedCount > 0 ->
-                            t("$serverDownloadedCount cached on server", "$serverDownloadedCount en caché en el servidor")
-                        else -> t("Clear device or server downloads", "Borra las descargas del dispositivo o del servidor")
-                    }
-                    ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, removeDownloadsSub) {
-                        showRemoveDownloads = true
+                        } else {
+                            t("Inspect, pause, resume, or clear server downloads", "Revisa, pausa, reanuda o vacía las descargas del servidor")
+                        }
+                        ActionRow(t("Server download queue", "Cola de descargas del servidor"), Symbols.Download, serverQueueSub) {
+                            vm.refreshServerDownloadStatus()
+                            showServerQueue = true
+                        }
+                        val updateScopeSub = if (selectedShelfName != null) {
+                            t(
+                                "Checks \"$selectedShelfName\" shelf on Suwayomi for new chapters",
+                                "Busca nuevos capítulos en la estantería «$selectedShelfName» de Suwayomi",
+                            )
+                        } else {
+                            t(
+                                "Checks your full Suwayomi library for new chapters",
+                                "Busca nuevos capítulos en toda tu biblioteca de Suwayomi",
+                            )
+                        }
+                        ActionRow(t("Trigger server library update", "Actualizar biblioteca en el servidor"), Symbols.Updates, updateScopeSub) {
+                            vm.triggerServerLibraryUpdate(ui.selectedCategoryId)
+                            dismiss()
+                        }
+                        val removeDownloadsSub = when {
+                            downloadedChapters.isNotEmpty() && serverDownloadedCount > 0 ->
+                                t(
+                                    "${downloadedChapters.size} on device (${formatBytes(localBytes)}) · $serverDownloadedCount on server",
+                                    "${downloadedChapters.size} en el dispositivo (${formatBytes(localBytes)}) · $serverDownloadedCount en el servidor",
+                                )
+                            downloadedChapters.isNotEmpty() ->
+                                if (downloadedChapters.size == 1) t("1 chapter · ${formatBytes(localBytes)} on device", "1 capítulo · ${formatBytes(localBytes)} en el dispositivo")
+                                else t("${downloadedChapters.size} chapters · ${formatBytes(localBytes)} on device", "${downloadedChapters.size} capítulos · ${formatBytes(localBytes)} en el dispositivo")
+                            serverDownloadedCount > 0 ->
+                                t("$serverDownloadedCount cached on server", "$serverDownloadedCount en caché en el servidor")
+                            else -> t("Clear device or server downloads", "Borra las descargas del dispositivo o del servidor")
+                        }
+                        ActionRow(t("Remove all downloads", "Eliminar todas las descargas"), Symbols.Delete, removeDownloadsSub) {
+                            showRemoveDownloads = true
+                        }
                     }
                 }
             }

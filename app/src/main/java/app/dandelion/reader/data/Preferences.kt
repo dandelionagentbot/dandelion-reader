@@ -74,6 +74,7 @@ data class AppPreferences(
     val mangaLastSync: Long = 0L,
     val mangaSyncKey: String = "",
     val mangaNotifyNewChapters: Boolean = false,
+    val mangaPullUpdatesServer: Boolean = false,
     val mangaSelectedCategoryId: Int? = null,
     val shelfmarkFormatFilter: String = "ALL",
     val shelfmarkReleaseSort: String = "PDF_FIRST",
@@ -140,6 +141,7 @@ class Preferences(context: Context) {
             mangaLastSync = it[MANGA_SYNC_TIME] ?: 0L,
             mangaSyncKey = it[MANGA_SYNC_KEY].orEmpty(),
             mangaNotifyNewChapters = it[MANGA_NOTIFY_NEW_CHAPTERS] ?: false,
+            mangaPullUpdatesServer = it[MANGA_PULL_UPDATES_SERVER] ?: false,
             mangaSelectedCategoryId = it[MANGA_SELECTED_CATEGORY_ID],
             shelfmarkFormatFilter = it[SHELFMARK_FORMAT_FILTER].orEmpty().ifBlank { "ALL" },
             shelfmarkReleaseSort = it[SHELFMARK_RELEASE_SORT].orEmpty().ifBlank { "PDF_FIRST" },
@@ -196,6 +198,7 @@ class Preferences(context: Context) {
     suspend fun mangaLocalMode(value: Boolean) { store.edit { it[MANGA_LOCAL_MODE] = value } }
     suspend fun mangaIncognito(value: Boolean) { store.edit { it[MANGA_INCOGNITO] = value } }
     suspend fun mangaNotifyNewChapters(value: Boolean) { store.edit { it[MANGA_NOTIFY_NEW_CHAPTERS] = value } }
+    suspend fun mangaPullUpdatesServer(value: Boolean) { store.edit { it[MANGA_PULL_UPDATES_SERVER] = value } }
     suspend fun mangaSelectedCategoryId(categoryId: Int?) {
         store.edit { prefs ->
             if (categoryId == null) prefs.remove(MANGA_SELECTED_CATEGORY_ID)
@@ -314,6 +317,7 @@ class Preferences(context: Context) {
         private val MANGA_SYNC_KEY = stringPreferencesKey("manga_sync_key")
         private val MANGA_SYNC_TIME = longPreferencesKey("manga_sync_time")
         private val MANGA_NOTIFY_NEW_CHAPTERS = booleanPreferencesKey("manga_notify_new_chapters")
+        private val MANGA_PULL_UPDATES_SERVER = booleanPreferencesKey("manga_pull_updates_server")
         private val MANGA_SELECTED_CATEGORY_ID = intPreferencesKey("manga_selected_category_id")
         private val SHELFMARK_FORMAT_FILTER = stringPreferencesKey("shelfmark_format_filter")
         private val SHELFMARK_RELEASE_SORT = stringPreferencesKey("shelfmark_release_sort")

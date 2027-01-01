@@ -1730,7 +1730,7 @@ fun DesktopEpubReader(
 
                                     "layout" -> {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            ReaderSettingsSectionHeader(t("Display & comfort", "Pantalla y lectura"))
+                                            ReaderSettingsSectionHeader(t("Comfort", "Lectura"))
                                             ReaderDimmingControlRow(
                                                 dimming = dimming,
                                                 onDimmingChange = { v ->

@@ -378,7 +378,7 @@ fun DesktopSettingsView(
                     DesktopSettingsCategory.FILES_AND_SOURCES,
                     if (manga) tr("Local mode, extension repos & shelves", "Modo local, repositorios y estanterías", lang) else tr("Calibre-Web, Shelfmark & format filter", "Calibre-Web, Shelfmark y formatos", lang),
                     tr("Files & sources", "Archivos y fuentes", lang),
-                    if (manga) "suwayomi server local mode mihon tachiyomi extension repo shelf category queue update" else "calibre opds shelfmark server pdf epub only",
+                    if (manga) "suwayomi server local mode mihon tachiyomi extension repo shelf category queue pull refresh sync update" else "calibre opds shelfmark server pdf epub only",
                 ),
             )
             add(DesktopSettingsSearchHit(DesktopSettingsCategory.DOWNLOADS, tr("Downloads folder & offline cleanup", "Carpeta de descargas y limpieza", lang), tr("Downloads", "Descargas", lang), "downloads folder open remove delete clear storage cache"))
@@ -714,14 +714,14 @@ fun DesktopSettingsView(
                                         DesktopActionRow(
                                             t("Rescan local folders", "Reescanear carpetas locales"),
                                             Symbols.Refresh,
-                                            t("Also runs when clicking Refresh alongside Calibre-Web", "También se ejecuta al pulsar Actualizar junto con Calibre-Web"),
+                                            t("Also runs when clicking Refresh in Library", "También se ejecuta al pulsar Actualizar en la Biblioteca"),
                                             onClick = onRescanBookFolders,
                                         )
                                     }
 
                                     HorizontalDivider(Modifier.padding(vertical = 18.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
-                                    DesktopSettingsEyebrow(t("Library & servers", "Biblioteca y servidores"))
+                                    DesktopSettingsEyebrow(t("Library & sources", "Biblioteca y fuentes"))
                                     Spacer(Modifier.height(6.dp))
                                     DesktopConnectionStatusRow(
                                         title = t("Manage Calibre servers", "Gestionar servidores Calibre"),
@@ -1096,7 +1096,7 @@ private fun DesktopEditorialSearchField(
 }
 
 @Composable
-private fun DesktopConnectionStatusRow(
+internal fun DesktopConnectionStatusRow(
     title: String,
     subtitle: String,
     connected: Boolean,

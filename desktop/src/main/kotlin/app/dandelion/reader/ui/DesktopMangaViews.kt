@@ -1601,18 +1601,33 @@ private fun MangaSeriesInspectorPanel(
 
             val customShelves = remember(categories) { categories.filterNot { it.isDefault && it.id == 0 } }
             if (series.inLibrary && customShelves.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
+                Text(t("Shelves", "Estanterías"), style = MaterialTheme.typography.labelMedium, color = Ink.Muted)
+                Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(customShelves, key = { "shelf:${it.id}" }) { cat ->
                         val assigned = cat.id in selectedCategoryIds
-                        MangaBrowsePill(
-                            label = cat.name,
-                            selected = assigned,
-                            onClick = {
-                                val next = if (assigned) selectedCategoryIds - cat.id else selectedCategoryIds + cat.id
-                                onAssignCategories(next)
-                            },
-                        )
+                        val tagShape = RoundedCornerShape(6.dp)
+                        Box(
+                            modifier = Modifier
+                                .clip(tagShape)
+                                .background(if (assigned) Ink.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .border(0.5.dp, if (assigned) Ink.Accent.copy(alpha = 0.65f) else Ink.Line.copy(alpha = 0.6f), tagShape)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable {
+                                    val next = if (assigned) selectedCategoryIds - cat.id else selectedCategoryIds + cat.id
+                                    onAssignCategories(next)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                cat.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (assigned) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (assigned) Ink.Accent else Ink.Muted,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

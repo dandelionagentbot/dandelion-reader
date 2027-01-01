@@ -1765,13 +1765,6 @@ fun AndroidEpubReaderScreen(
                         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
 
                         ReaderSettingsSwitchRow(
-                            t("Tap zones", "Zonas táctiles"),
-                            t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"),
-                            preferences.pdfTapZones,
-                            vm::setTapZones,
-                        )
-                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
-                        ReaderSettingsSwitchRow(
                             t("Double-page in landscape", "Doble página en horizontal"),
                             t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"),
                             preferences.pdfDoublePageLandscape,
@@ -1786,13 +1779,6 @@ fun AndroidEpubReaderScreen(
                                 vm::setDoublePageRtl,
                             )
                         }
-                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
-                        ReaderSettingsSwitchRow(
-                            t("Keep screen awake", "Mantener pantalla encendida"),
-                            t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
-                            preferences.keepAwake,
-                            vm::setKeepAwake,
-                        )
                     }
 
                     else -> {
@@ -1815,6 +1801,24 @@ fun AndroidEpubReaderScreen(
                                 vm.setDrawingColor(argb)
                             },
                             title = t("Drawing pen", "Lápiz de dibujo"),
+                        )
+
+                        HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+
+                        AndroidSettingsEyebrow(t("Controls", "Controles"))
+                        Spacer(Modifier.height(4.dp))
+                        ReaderSettingsSwitchRow(
+                            t("Tap zones", "Zonas táctiles"),
+                            t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"),
+                            preferences.pdfTapZones,
+                            vm::setTapZones,
+                        )
+                        HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                        ReaderSettingsSwitchRow(
+                            t("Keep screen awake", "Mantener pantalla encendida"),
+                            t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"),
+                            preferences.keepAwake,
+                            vm::setKeepAwake,
                         )
                     }
                 }

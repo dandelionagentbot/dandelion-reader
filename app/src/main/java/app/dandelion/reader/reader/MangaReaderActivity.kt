@@ -2330,14 +2330,17 @@ private fun MangaReaderSettingsSheet(
                 .padding(top = 18.dp, bottom = 24.dp),
         ) {
             if (tab == "display") {
-                AndroidSettingsEyebrow(t("Reading mode", "Modo de lectura"))
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    if (isLandscapeAutoDouble) t("Auto double-page in landscape", "Doble página automática en horizontal")
-                    else t("Saved for this series", "Guardado para esta serie"),
-                    color = Ink.Muted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    AndroidSettingsEyebrow(t("Reading mode", "Modo de lectura"), modifier = Modifier.weight(1f))
+                    Text(
+                        if (isLandscapeAutoDouble) t("Auto double-page", "Doble página auto.")
+                        else t("Saved for this series", "Guardado para esta serie"),
+                        color = Ink.Muted,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 MangaReaderModePicker(mode, onMode)
 
@@ -2378,11 +2381,27 @@ private fun MangaReaderSettingsSheet(
                 HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
 
                 ReaderSettingsSwitchRow(
-                    t("Crop borders", "Recortar bordes"),
+                    t("Crop white borders", "Recortar bordes blancos"),
                     t("Trim solid white or black edges", "Recorta bordes sólidos blancos o negros"),
                     prefs.mangaCropBorders,
                     onCropBorders,
                 )
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                ReaderSettingsSwitchRow(
+                    t("Double-page in landscape", "Doble página en horizontal"),
+                    t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"),
+                    prefs.mangaDoublePageLandscape,
+                    onDoublePageLandscape,
+                )
+                if (mode == MangaReaderMode.DOUBLE_PAGE || prefs.mangaDoublePageLandscape) {
+                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
+                    ReaderSettingsSwitchRow(
+                        t("Right-to-left spreads", "Doble página de derecha a izquierda"),
+                        t("Order paired pages right to left", "Ordena las páginas emparejadas de derecha a izquierda"),
+                        prefs.mangaDoublePageRtl,
+                        onDoublePageRtl,
+                    )
+                }
             } else {
                 AndroidSettingsEyebrow(t("Preload pages ahead (${prefs.mangaPreloadPages})", "Precargar páginas siguientes (${prefs.mangaPreloadPages})"))
                 Spacer(Modifier.height(8.dp))
@@ -2395,20 +2414,9 @@ private fun MangaReaderSettingsSheet(
 
                 HorizontalDivider(Modifier.padding(vertical = 14.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
 
-                AndroidSettingsEyebrow(t("Behavior & privacy", "Comportamiento y privacidad"))
+                AndroidSettingsEyebrow(t("Controls", "Controles"))
                 Spacer(Modifier.height(4.dp))
                 ReaderSettingsSwitchRow(t("Tap zones", "Zonas táctiles"), t("Tap left/right edges to turn pages", "Pulsa los bordes izquierdo o derecho para pasar página"), prefs.mangaTapZones, onTapZones)
-                HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
-                ReaderSettingsSwitchRow(t("Double-page in landscape", "Doble página en horizontal"), t("Auto-pair pages side-by-side on wide screens", "Empareja páginas automáticamente en pantallas anchas"), prefs.mangaDoublePageLandscape, onDoublePageLandscape)
-                if (mode == MangaReaderMode.DOUBLE_PAGE || prefs.mangaDoublePageLandscape) {
-                    HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
-                    ReaderSettingsSwitchRow(
-                        t("Right-to-left spreads", "Doble página de derecha a izquierda"),
-                        t("Turn off for Western comics or left-to-right double pages", "Desactívalo para cómics occidentales o doble página de izquierda a derecha"),
-                        prefs.mangaDoublePageRtl,
-                        onDoublePageRtl,
-                    )
-                }
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)
                 ReaderSettingsSwitchRow(t("Keep screen awake", "Mantener pantalla encendida"), t("Prevent display sleep while reading", "Evita que la pantalla se apague mientras lees"), prefs.keepAwake, onKeepAwake)
                 HorizontalDivider(color = Ink.Line.copy(alpha = 0.3f), thickness = 0.5.dp)

@@ -62,6 +62,15 @@ internal fun MangaReadingSettings(p: DesktopAppPreferences, change: ChangeSettin
 
     Spacer(Modifier.height(20.dp))
     DesktopSettingsEyebrow(t("Fallback reader mode", "Modo de lectura alternativo"))
+    Spacer(Modifier.height(8.dp))
+    CleanSegmentedTray(
+        MangaReaderMode.entries,
+        p.mangaReaderMode,
+        { SharedLabels.mangaReaderMode(it.name, lang) },
+        { mode -> change { it.copy(mangaReaderMode = mode) } },
+        Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(6.dp))
     Text(
         t(
             "Manhwa and Manhua use Webtoon. Manga reads right to left. Series overrides take priority.",
@@ -69,14 +78,6 @@ internal fun MangaReadingSettings(p: DesktopAppPreferences, change: ChangeSettin
         ),
         color = Ink.Muted,
         style = MaterialTheme.typography.bodySmall,
-    )
-    Spacer(Modifier.height(10.dp))
-    CleanSegmentedTray(
-        MangaReaderMode.entries,
-        p.mangaReaderMode,
-        { SharedLabels.mangaReaderMode(it.name, lang) },
-        { mode -> change { it.copy(mangaReaderMode = mode) } },
-        Modifier.fillMaxWidth(),
     )
 
     Spacer(Modifier.height(20.dp))
@@ -236,9 +237,9 @@ internal fun MangaLocalFilesSettings(
         )
         Spacer(Modifier.height(4.dp))
     } else {
-        comicLocalFolders.forEach { folder ->
+        comicLocalFolders.forEachIndexed { idx, folder ->
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Symbols.Folder, null, tint = Ink.Accent, modifier = Modifier.size(18.dp))
@@ -264,8 +265,11 @@ internal fun MangaLocalFilesSettings(
                     Icon(Symbols.Delete, t("Remove folder", "Quitar carpeta"), tint = Ink.Muted, modifier = Modifier.size(17.dp))
                 }
             }
+            if (idx < comicLocalFolders.lastIndex) {
+                HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+            }
         }
-        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
+        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
     }
     DesktopActionRow(
         t("Import local comic", "Importar cómic local"),
@@ -381,9 +385,27 @@ internal fun MangaLibraryAndSourcesSettings(
             LocalMangaRefreshAction(repo, categories.firstOrNull { it.id == selectedShelf })
         }
     } else {
-        DesktopActionRow(t("Manage Suwayomi servers", "Gestionar servidores Suwayomi"), Symbols.Server, server?.displayName, onClick = openServers)
+        HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+        DesktopConnectionStatusRow(
+            title = t("Manage Suwayomi servers", "Gestionar servidores Suwayomi"),
+            subtitle = server?.let { "${it.displayName} · ${it.endpoint}" } ?: t("Not connected", "Sin conectar"),
+            connected = server != null,
+            icon = Symbols.Server,
+            onClick = openServers,
+        )
         if (server != null && repo != null) {
+            HorizontalDivider(color = Ink.Line.copy(alpha = 0.32f), thickness = 0.5.dp)
+            DesktopSettingsSwitchRow(
+                title = t("Update Suwayomi on refresh", "Actualizar Suwayomi al actualizar"),
+                subtitle = if (p.mangaPullUpdatesServer) {
+                    t("Updates sources on Suwayomi, then syncs your library", "Actualiza las fuentes en Suwayomi y luego sincroniza tu biblioteca")
+                } else {
+                    t("Only syncs your library with Suwayomi", "Solo sincroniza tu biblioteca con Suwayomi")
+                },
+                checked = p.mangaPullUpdatesServer,
+            ) { v -> change { it.copy(mangaPullUpdatesServer = v) } }
             ShelfSettings(p, change, categories, library, repo, localMode = false)
+            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Ink.Line.copy(alpha = 0.4f), thickness = 0.5.dp)
             MangaServerActions(repo, server.id, categories.firstOrNull { it.id == selectedShelf })
         }
     }
@@ -402,7 +424,9 @@ private fun LocalRepoSettings(
     val submit = {
         if (repoUrl.isNotBlank() && !repoBusy) onAddLocalRepo(repoUrl) { repoUrl = "" }
     }
-    DesktopSectionLabel(t("Extension repositories", "Repositorios de extensiones"), topPadding = 12.dp)
+    HorizontalDivider(Modifier.padding(vertical = 14.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+    DesktopSettingsEyebrow(t("Extension repositories", "Repositorios de extensiones"))
+    Spacer(Modifier.height(6.dp))
     Text(
         t(
             "Add Mihon or Tachiyomi repository URLs (index.pb or index.min.json) to install sources locally.",
@@ -534,7 +558,9 @@ private fun ShelfSettings(
             }
         }
     }
-    DesktopSectionLabel(t("Manage shelves", "Gestionar estanterías"), topPadding = 12.dp)
+    HorizontalDivider(Modifier.padding(vertical = 14.dp), color = Ink.Line.copy(alpha = 0.42f), thickness = 0.5.dp)
+    DesktopSettingsEyebrow(t("Shelves", "Estanterías"))
+    Spacer(Modifier.height(4.dp))
     DesktopSettingsSwitchRow(t("Show “All” shelf", "Mostrar estantería «Todos»"), t("Combine all categories, including hidden shelves", "Combina todas las categorías, incluidas las ocultas"), p.mangaShowAllShelf) { v -> change { it.copy(mangaShowAllShelf = v) } }
     Spacer(Modifier.height(6.dp))
     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -565,7 +591,13 @@ private fun ShelfSettings(
         Spacer(Modifier.height(6.dp))
         Text(it, color = Ink.Error, style = MaterialTheme.typography.bodySmall)
     }
-    DesktopSectionLabel(t("Visible shelves on this computer", "Estanterías visibles en este ordenador"), topPadding = 14.dp)
+    Spacer(Modifier.height(14.dp))
+    Text(
+        t("Visible shelves on this computer", "Estanterías visibles en este ordenador"),
+        style = MaterialTheme.typography.labelMedium,
+        color = Ink.Muted,
+    )
+    Spacer(Modifier.height(4.dp))
     LazyColumn(Modifier.heightIn(max = 260.dp)) {
         items(categories, key = { it.id }) { cat ->
             Row(Modifier.fillMaxWidth().clickable { repo.db.setMangaCategoryHidden(cat.serverId, cat.id, !cat.hidden) }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {

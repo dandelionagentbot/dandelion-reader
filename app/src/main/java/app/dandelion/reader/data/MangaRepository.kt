@@ -355,7 +355,7 @@ class MangaRepository(
             msg.contains("not found", ignoreCase = true) || msg.contains("invalid JSON", ignoreCase = true)
     }
 
-    @Synchronized fun refreshLibrary(userInitiated: Boolean = false) {
+    @Synchronized fun refreshLibrary(userInitiated: Boolean = false, categoryId: Int? = null) {
         if (refreshJob?.isActive == true || mutableSync.value.active) return
         mutableSync.value = MangaSyncStatus(active = true)
         refreshJob = scope.launch {
@@ -363,18 +363,34 @@ class MangaRepository(
                 val local = isLocalMode()
                 if (local) {
                     val notify = userInitiated && runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
-                    refreshLocalLibraryFromSources(categoryId = null, notifyOnFinish = notify)
+                    refreshLocalLibraryFromSources(categoryId = categoryId, notifyOnFinish = notify)
                 } else {
-                    if (store.connection.value == null) {
+                    val connection = store.connection.value
+                    if (connection == null) {
                         val folders = withContext(Dispatchers.IO) { libraryDao.localFolders(LOCAL_FOLDER_SCOPE_MANGA) }
                         if (folders.isNotEmpty()) {
                             scanLocalComicFolders()
                         }
                         return@launch
                     }
-                    synchronizeLibrary(awaitCovers = false)
-                    if (userInitiated) {
-                        val notify = runCatching { preferences.values.first().mangaNotifyNewChapters }.getOrDefault(false)
+                    val prefs = runCatching { preferences.values.first() }.getOrElse { AppPreferences() }
+                    val notify = userInitiated && prefs.mangaNotifyNewChapters
+                    if (userInitiated && prefs.mangaPullUpdatesServer) {
+                        withFailover(connection) { _, client ->
+                            client.triggerLibraryUpdate(categoryId?.let { listOf(it) })
+                        }
+                        val initialStatus = runCatching { fetchLibraryUpdateStatus() }.getOrElse {
+                            SuwayomiLibraryUpdateStatus(isRunning = true)
+                        }
+                        mutableServerUpdateStatus.value = initialStatus
+                        synchronizeLibrary(awaitCovers = false)
+                        if (initialStatus.isRunning) {
+                            pollServerLibraryUpdateUntilDone(notifyOnFinish = notify)
+                        } else if (notify) {
+                            runCatching { refreshUpdates(notifyIfNew = true) }
+                        }
+                    } else {
+                        synchronizeLibrary(awaitCovers = false)
                         if (notify) {
                             runCatching { refreshUpdates(notifyIfNew = true) }
                         }

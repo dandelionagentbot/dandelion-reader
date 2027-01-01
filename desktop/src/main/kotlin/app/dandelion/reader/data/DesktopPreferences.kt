@@ -141,6 +141,7 @@ data class DesktopAppPreferences(
     val mangaLastSync: Long = 0L,
     val mangaSyncKey: String = "",
     val mangaNotifyNewChapters: Boolean = false,
+    val mangaPullUpdatesServer: Boolean = false,
     val mangaSelectedCategoryId: Int? = null,
     val shelfmarkFormatFilter: String = "ALL",
     val shelfmarkReleaseSort: String = "PDF_FIRST",
@@ -312,6 +313,7 @@ class DesktopPreferences(private val file: File) {
                 mangaLastSync = j.optLong("mangaLastSync", 0L),
                 mangaSyncKey = j.optString("mangaSyncKey", ""),
                 mangaNotifyNewChapters = j.optBoolean("mangaNotifyNewChapters", false),
+                mangaPullUpdatesServer = j.optBoolean("mangaPullUpdatesServer", false),
                 mangaSelectedCategoryId = if (j.has("mangaSelectedCategoryId") && !j.isNull("mangaSelectedCategoryId")) j.optInt("mangaSelectedCategoryId") else null,
                 shelfmarkFormatFilter = j.optString("shelfmarkFormatFilter", "ALL"),
                 shelfmarkReleaseSort = j.optString("shelfmarkReleaseSort", "PDF_FIRST"),
@@ -402,6 +404,7 @@ class DesktopPreferences(private val file: File) {
             .put("mangaLastSync", p.mangaLastSync)
             .put("mangaSyncKey", p.mangaSyncKey)
             .put("mangaNotifyNewChapters", p.mangaNotifyNewChapters)
+            .put("mangaPullUpdatesServer", p.mangaPullUpdatesServer)
             .put("mangaSelectedCategoryId", p.mangaSelectedCategoryId ?: JSONObject.NULL)
             .put("shelfmarkFormatFilter", p.shelfmarkFormatFilter)
             .put("shelfmarkReleaseSort", p.shelfmarkReleaseSort)

@@ -1177,7 +1177,9 @@ class DesktopMangaRepository(
             }
         }
 
-    suspend fun syncLibrary(categoryId: Int? = null): Result<Int> = withContext(Dispatchers.IO) {
+    private var suwayomiUpdatePollJob: Job? = null
+
+    suspend fun syncLibrary(categoryId: Int? = null, userInitiated: Boolean = false): Result<Int> = withContext(Dispatchers.IO) {
         if (isLocalMode) {
             return@withContext refreshLocalLibraryFromSources(categoryId)
         }
@@ -1190,7 +1192,13 @@ class DesktopMangaRepository(
         try {
             coroutineScope {
                 val remoteDeferred = if (rawConn != null) {
-                    async { syncSuwayomiInternal(rawConn) }
+                    async {
+                        syncSuwayomiInternal(
+                            rawConn = rawConn,
+                            triggerServerUpdate = userInitiated && preferences.current.mangaPullUpdatesServer,
+                            categoryId = categoryId,
+                        )
+                    }
                 } else null
                 val foldersDeferred = if (comicFolders.isNotEmpty()) {
                     async {
@@ -1231,13 +1239,39 @@ class DesktopMangaRepository(
         }
     }
 
-    private suspend fun syncSuwayomiInternal(rawConn: SuwayomiConnection): Result<Int> = try {
+    private fun pollSuwayomiUpdateUntilDone(serverId: String) {
+        suwayomiUpdatePollJob?.cancel()
+        suwayomiUpdatePollJob = scope.launch(Dispatchers.IO) {
+            repeat(45) {
+                delay(2_000L)
+                val conn = connections.connection.value?.takeIf { it.id == serverId } ?: return@launch
+                val status = runCatching { activeClient(serverId).fetchLibraryUpdateStatus() }.getOrNull() ?: return@launch
+                if (!status.isRunning) {
+                    runCatching { syncSuwayomiInternal(conn) }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private suspend fun syncSuwayomiInternal(
+        rawConn: SuwayomiConnection,
+        triggerServerUpdate: Boolean = false,
+        categoryId: Int? = null,
+    ): Result<Int> = try {
         val conn = SuwayomiClient(rawConn).authenticateIfNeeded()
         if (conn.bearerToken != rawConn.bearerToken) {
             connections.save(conn, makeActive = true)
         }
         val client = SuwayomiClient(conn)
         flushPendingSync(conn, client)
+        if (triggerServerUpdate) {
+            client.triggerLibraryUpdate(categoryId?.let(::listOf))
+            val status = runCatching { client.fetchLibraryUpdateStatus() }.getOrNull()
+            if (status?.isRunning == true) {
+                pollSuwayomiUpdateUntilDone(conn.id)
+            }
+        }
         val remoteCategories = client.fetchCategories()
         val catEntities = remoteCategories.map {
             MangaCategoryEntity(

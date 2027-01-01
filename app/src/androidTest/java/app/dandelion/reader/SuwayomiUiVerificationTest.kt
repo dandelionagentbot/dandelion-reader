@@ -411,6 +411,8 @@ class SuwayomiUiVerificationTest {
             SystemClock.sleep(400)
 
             // 5. Open Jujutsu Kaisen entry detail -> verify refined pills, bottom-right Resume FAB & swipe-right mark read!
+            val w = device.displayWidth
+            val h = device.displayHeight
             val jjk = device.wait(Until.findObject(By.text("Jujutsu Kaisen")), 10_000)
             assertNotNull("Jujutsu Kaisen entry should be visible", jjk)
             val jjkBounds = jjk.visibleBounds

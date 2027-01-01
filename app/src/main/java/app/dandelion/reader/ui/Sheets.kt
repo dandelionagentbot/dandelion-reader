@@ -1149,7 +1149,7 @@ fun SettingsSheet(
 
                 HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Ink.Line.copy(alpha = 0.45f), thickness = 0.5.dp)
 
-                AndroidSettingsEyebrow(t("Library & servers", "Biblioteca y servidores"))
+                AndroidSettingsEyebrow(t("Library & sources", "Biblioteca y fuentes"))
                 Spacer(Modifier.height(10.dp))
                 if (connection == null) {
                     Text(t("No Calibre-Web server connected", "Ningún servidor Calibre-Web conectado"), color = Ink.Muted, style = MaterialTheme.typography.bodySmall)
@@ -2026,7 +2026,7 @@ private fun formatSessionDate(epochMs: Long, lang: AppLanguage): String =
     formatLocalizedRelativeDate(epochMs, includeYear = false, lang = lang)
 
 @Composable
-private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
+internal fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, color = Ink.Text, style = MaterialTheme.typography.titleMedium)
         Text(label, color = Ink.Muted, style = MaterialTheme.typography.labelSmall)
